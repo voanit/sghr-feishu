@@ -54,6 +54,14 @@ class SyncResult:
     skipped_duplicates: int
 
 
+def _parse_allowlist(raw: str | None) -> list[str] | None:
+    """解析逗号分隔的发件人白名单，过滤空值。"""
+    if not raw or not raw.strip():
+        return None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    return parts if parts else None
+
+
 def _content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:32]
 
@@ -73,6 +81,7 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
         password=password,
         folder=account.folder,
         since=account.last_synced_at,
+        sender_allowlist=_parse_allowlist(account.sender_allowlist),
     )
 
     store = build_object_store()

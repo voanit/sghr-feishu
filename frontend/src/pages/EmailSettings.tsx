@@ -23,6 +23,7 @@ type Account = {
   imap_port: number;
   imap_ssl: boolean;
   folder: string;
+  sender_allowlist: string | null;
   is_enabled: boolean;
   password_masked: string;
   last_synced_at: string | null;
@@ -211,6 +212,7 @@ function AccountRow({
           <span>{account.imap_host}:{account.imap_port}</span>
           <span>·</span>
           <span>{account.folder}</span>
+          {account.sender_allowlist && <><span>·</span><span title="白名单">{account.sender_allowlist}</span></>}
           <span>·</span>
           <span>{account.password_masked}</span>
         </div>
@@ -312,6 +314,7 @@ function AccountModal({
   const [port, setPort] = useState(993);
   const [ssl, setSsl] = useState(true);
   const [folder, setFolder] = useState("INBOX");
+  const [senderAllowlist, setSenderAllowlist] = useState("");
   const [password, setPassword] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -324,6 +327,7 @@ function AccountModal({
         setPort(account.imap_port);
         setSsl(account.imap_ssl);
         setFolder(account.folder);
+        setSenderAllowlist(account.sender_allowlist ?? "");
         setPassword("");
         setEnabled(account.is_enabled);
       } else {
@@ -332,6 +336,7 @@ function AccountModal({
         setPort(993);
         setSsl(true);
         setFolder("INBOX");
+        setSenderAllowlist("");
         setPassword("");
         setEnabled(true);
       }
@@ -353,6 +358,7 @@ function AccountModal({
         imap_port: port,
         imap_ssl: ssl,
         folder: folder.trim() || "INBOX",
+            sender_allowlist: senderAllowlist.trim() || null,
         password: password.trim() || null,
         is_enabled: enabled,
       };
@@ -472,6 +478,12 @@ function AccountModal({
           value={folder}
           onChange={(e) => setFolder(e.target.value)}
           placeholder="INBOX"
+        />
+        <Input
+          label="发件人白名单（逗号分隔，留空拉取全部）"
+          value={senderAllowlist}
+          onChange={(e) => setSenderAllowlist(e.target.value)}
+          placeholder="hr@company.com, @example.com"
         />
         <Input
           label={isEdit ? "密码 / 授权码 (留空则不变)" : "密码 / 授权码"}

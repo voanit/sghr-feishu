@@ -493,6 +493,7 @@ class EmailAccount(Base):
     imap_ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     password_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     folder: Mapped[str] = mapped_column(String(64), nullable=False, default="INBOX")
+    sender_allowlist: Mapped[str | None] = mapped_column(Text, nullable=True, comment="发件人白名单，逗号分隔，支持 @domain 通配")
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)

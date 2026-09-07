@@ -28,6 +28,26 @@ _MAX_MESSAGES = 200
 _MAX_ATT_BYTES = 30 * 1024 * 1024
 
 
+def _match_sender(sender: str, allowlist: list[str]) -> bool:
+    """检查发件人是否匹配白名单，支持完整邮箱或 @domain 通配。"""
+    if not allowlist:
+        return True
+    sender_lower = sender.lower()
+    for entry in allowlist:
+        e = entry.strip().lower()
+        if not e:
+            continue
+        if e.startswith("@"):
+            # @domain 通配
+            if e in sender_lower:
+                return True
+        else:
+            # 完整邮箱匹配
+            if sender_lower == e or sender_lower.endswith(f"<{e}>"):
+                return True
+    return False
+
+
 class EmailFetchError(RuntimeError):
     """所有 IMAP 错误的统一封装(连接失败 / 认证失败 / 文件夹不存在等)。"""
 
@@ -102,6 +122,7 @@ def fetch_resume_attachments(
     password: str,
     folder: str = "INBOX",
     since: datetime | None = None,
+    sender_allowlist: list[str] | None = None,
 ) -> list[AttachmentBundle]:
     """拉取 ``since`` 之后(或全量)的简历附件。
 
@@ -127,6 +148,12 @@ def fetch_resume_attachments(
             if count > _MAX_MESSAGES:
                 logger.warning("IMAP 拉取超过 %d 封,本轮截断", _MAX_MESSAGES)
                 break
+
+            # 发件人白名单过滤
+            if sender_allowlist:
+                sender = (msg.from_ or "").strip()
+                if not _match_sender(sender, sender_allowlist):
+                    continue
 
             atts: list[Attachment] = []
             total_bytes = 0

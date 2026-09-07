@@ -31,6 +31,7 @@ class EmailIn(BaseModel):
     imap_port: int = Field(993, ge=1, le=65535)
     imap_ssl: bool = True
     folder: str = Field("INBOX", max_length=64)
+    sender_allowlist: str | None = Field(None, max_length=1024, description="发件人白名单，逗号分隔，支持 @domain 通配")
     password: str | None = Field(None, description="留空表示保留原密码")
     is_enabled: bool = True
 
@@ -42,6 +43,7 @@ class EmailOut(BaseModel):
     imap_port: int
     imap_ssl: bool
     folder: str
+    sender_allowlist: str | None
     is_enabled: bool
     password_masked: str
     last_synced_at: datetime | None
@@ -59,6 +61,7 @@ def _to_out(a: EmailAccount) -> EmailOut:
         imap_port=a.imap_port,
         imap_ssl=a.imap_ssl,
         folder=a.folder,
+        sender_allowlist=a.sender_allowlist,
         is_enabled=a.is_enabled,
         password_masked=mask_secret(decrypt(a.password_encrypted)),
         last_synced_at=a.last_synced_at,
@@ -99,6 +102,7 @@ def create_account(
         imap_port=body.imap_port,
         imap_ssl=body.imap_ssl,
         folder=body.folder.strip() or "INBOX",
+        sender_allowlist=body.sender_allowlist.strip() if body.sender_allowlist else None,
         password_encrypted=encrypt(body.password),
         is_enabled=body.is_enabled,
         created_by=current.id,
@@ -125,6 +129,7 @@ def update_account(
     a.imap_port = body.imap_port
     a.imap_ssl = body.imap_ssl
     a.folder = body.folder.strip() or "INBOX"
+    a.sender_allowlist = body.sender_allowlist.strip() if body.sender_allowlist else None
     a.is_enabled = body.is_enabled
     if body.password:
         a.password_encrypted = encrypt(body.password)
