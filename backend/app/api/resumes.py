@@ -60,6 +60,11 @@ class CandidateOut(BaseModel):
     name: str
     display_email: str | None
     display_phone: str | None
+    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    job_title: str | None = None
+    city: str | None = None
+    salary: str | None = None
+    work_years: str | None = None
 
 
 class ResumeOut(BaseModel):
@@ -74,6 +79,11 @@ class ResumeOut(BaseModel):
     # pending / parsing / done / failed,UI 据此显示"解析中"/"解析失败"
     parse_status: str
     parse_error: str | None = None
+    # 这份简历自己的画像(来自文件名解析)
+    job_title: str | None = None
+    city: str | None = None
+    salary: str | None = None
+    work_years: str | None = None
 
 
 class ResumeDetailOut(ResumeOut):
@@ -98,10 +108,18 @@ def _serialize(r: Resume, c: Candidate) -> ResumeOut:
             name=c.name,
             display_email=c.display_email,
             display_phone=c.display_phone,
+            job_title=c.job_title,
+            city=c.city,
+            salary=c.salary,
+            work_years=c.work_years,
         ),
         skills=skills,
         parse_status=r.parse_status,
         parse_error=r.parse_error,
+        job_title=r.job_title,
+        city=r.city,
+        salary=r.salary,
+        work_years=r.work_years,
     )
 
 
@@ -119,6 +137,10 @@ def _serialize_detail(r: Resume, c: Candidate) -> ResumeDetailOut:
             name=c.name,
             display_email=c.display_email,
             display_phone=c.display_phone,
+            job_title=c.job_title,
+            city=c.city,
+            salary=c.salary,
+            work_years=c.work_years,
         ),
         skills=pd.get("skills") or [],
         parse_status=r.parse_status,
@@ -126,6 +148,10 @@ def _serialize_detail(r: Resume, c: Candidate) -> ResumeDetailOut:
         parsed_text=r.parsed_text,
         email=pd.get("email"),
         phone=pd.get("phone"),
+        job_title=r.job_title,
+        city=r.city,
+        salary=r.salary,
+        work_years=r.work_years,
     )
 
 
@@ -172,14 +198,22 @@ async def upload(
         quick = None
 
     # 3. 候选人 upsert(没解析到联系信息也照常占位创建)
+    meta = quick.meta if quick else None
     candidate = upsert_candidate(
         db,
         tenant_id=current.tenant_id,
         # 新候选人继承上传者的组织节点;命中已有候选人不会变更归属
         org_unit_id=current.org_unit_id,
-        name=(quick.name_hint if quick else None) or "未识别",
+        # 优先干净人名;解析失败退回 name_hint / 未识别占位
+        name=(meta.person_name if meta else None)
+        or (quick.name_hint if quick else None)
+        or "未识别",
         email=quick.email if quick else None,
         phone=quick.phone if quick else None,
+        job_title=meta.job_title if meta else None,
+        city=meta.city if meta else None,
+        salary=meta.salary if meta else None,
+        work_years=meta.work_years if meta else None,
     )
 
     # 4. 简历入库 (parse_status=pending,等 worker 跑全文解析)
@@ -198,6 +232,12 @@ async def upload(
             "skills": [],
             "name_hint": quick.name_hint if quick else None,
         },
+        # 文件名解析出的结构化画像留档在简历行(候选人行由 upsert 更新)
+        job_title=meta.job_title if meta else None,
+        city=meta.city if meta else None,
+        salary=meta.salary if meta else None,
+        work_years=meta.work_years if meta else None,
+        person_name=meta.person_name if meta else None,
         parse_status="pending",
         uploaded_by=current.id,
     )
@@ -504,6 +544,87 @@ async def download_resume(
         content=data,
         media_type=r.file_mime or "application/octet-stream",
         headers=headers,
+    )
+
+
+@router.post("/{resume_id}/preview-session")
+async def create_preview_session(
+    resume_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """签发仅用于此文件的短期 HttpOnly cookie，原生阅读器无需在 URL 中携带登录凭据。"""
+    from datetime import UTC, timedelta
+    from jose import jwt
+    from app.config import settings
+
+    # 复用预览的文件、租户及组织权限校验，失败不创建预览会话。
+    await preview_resume(resume_id, db, current)
+    token = jwt.encode(
+        {"uid": current.id, "resume_id": resume_id, "purpose": "resume-preview",
+         "exp": datetime.now(UTC) + timedelta(minutes=15)},
+        settings.jwt_secret, algorithm="HS256",
+    )
+    path = f"/api/resumes/{resume_id}/preview-file"
+    response.set_cookie(
+        "resume_preview", token, max_age=900, httponly=True,
+        secure=request.url.scheme == "https", samesite="strict", path=path,
+    )
+    return {"url": path}
+
+
+@router.get("/{resume_id}/preview-file")
+async def preview_resume_file(
+    resume_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.infra.security import decode_token
+
+    payload = decode_token(request.cookies.get("resume_preview", ""))
+    if not payload or payload.get("purpose") != "resume-preview" or payload.get("resume_id") != resume_id:
+        raise HTTPException(401, "预览会话已过期，请重新点击预览")
+    current = db.get(User, payload.get("uid"))
+    if not current or current.status == "disabled":
+        raise HTTPException(403, "账号不可用")
+    result = await preview_resume(resume_id, db, current)
+    r = db.get(Resume, resume_id)
+    # 原生 PDF 阅读器从响应头获取中文原文件名，预览及另存为均不再使用 Blob UUID。
+    result.headers["Content-Disposition"] = (
+        f"inline; filename=\"resume.pdf\"; filename*=UTF-8''{quote(r.file_name, safe='')}"
+    )
+    return result
+
+
+@router.get("/{resume_id}/preview")
+async def preview_resume(
+    resume_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> Response:
+    """按查看范围预览 PDF；不把未知二进制或 Office 文件交给浏览器触发下载。"""
+    r = db.get(Resume, resume_id)
+    if not r or r.tenant_id != current.tenant_id:
+        raise HTTPException(404, "简历不存在")
+    c = db.get(Candidate, r.candidate_id)
+    if not c:
+        raise HTTPException(500, "候选人记录缺失,数据不一致")
+    ensure_can_see(get_org_scope(db, current), c.org_unit_id)
+    if not (r.file_name or "").lower().endswith(".pdf"):
+        raise HTTPException(415, "该格式暂不支持在线预览，可查看解析内容或点击下载原文件")
+    try:
+        data = await build_object_store().get(r.storage_key)
+    except ObjectNotFoundError:
+        raise HTTPException(410, "原文件已被清理或丢失") from None
+    # 邮件附件可能记录为 octet-stream，结合文件签名确认 PDF 后纠正响应类型。
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(415, "文件不是有效的 PDF，无法在线预览")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "inline", "Cache-Control": "no-store"},
     )
 
 

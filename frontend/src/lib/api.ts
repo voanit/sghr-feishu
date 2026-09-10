@@ -84,3 +84,77 @@ export async function fetchJSON<T = unknown>(
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+/**
+ * 触发简历原文件下载。
+ *
+ * 后端返回 ``Content-Disposition: attachment; filename*=UTF-8''...``,
+ * 前端用 fetch + blob + a[download] 是因为我们的 token 在 localStorage
+ * (Bearer header),不能像 cookie 那样靠浏览器自动带上 — 直接 a.href
+ * 链到 /api/... 会丢 Authorization 头被 401 弹回登录。
+ */
+/**
+ * 拉取简历原文件字节流。
+ *
+ * 按用途调用独立下载或预览接口；预览由后端校正 PDF MIME，避免
+ * iframe 把 octet-stream 当作附件下载。fetch 本身不触发浏览器下载。
+ * 用 fetch + Bearer header 而不是直接 a.href 链到 /api/...,是因为 token 在
+ * localStorage,浏览器不会自动带上,直接链会被 401 弹回登录。
+ */
+async function fetchResumeBlob(id: string, purpose: "download" | "preview" = "download"): Promise<Blob> {
+  const token = getToken();
+  const res = await fetch(`/api/resumes/${id}/${purpose}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (res.status === 401) {
+    setToken(null);
+    if (location.pathname !== "/login") location.href = "/login";
+    throw new ApiError(401, "未授权");
+  }
+  if (!res.ok) {
+    let detail: unknown = undefined;
+    try {
+      detail = await res.json();
+    } catch {
+      // 二进制响应失败时通常没有 JSON body
+    }
+    const msg =
+      typeof detail === "object" && detail && "detail" in detail
+        ? String((detail as { detail: unknown }).detail)
+        : `HTTP ${res.status}`;
+    throw new ApiError(res.status, msg, detail);
+  }
+  return await res.blob();
+}
+
+/** 触发简历原文件下载。 */
+export async function downloadResumeFile(
+  id: string,
+  filename: string,
+): Promise<void> {
+  const blob = await fetchResumeBlob(id);
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "resume";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * 取简历原文件的 object URL,用于在线预览(iframe 内嵌)。
+ * 调用方负责在关闭预览时 ``URL.revokeObjectURL(url)`` 释放。
+ */
+export async function fetchResumeBlobUrl(id: string): Promise<string> {
+  const blob = await fetchResumeBlob(id, "preview");
+  // 未知二进制类型进入 iframe 会触发下载，预览只允许已确认的 PDF。
+  if (blob.type !== "application/pdf") {
+    throw new ApiError(415, "该文件暂不支持在线预览，请使用下载按钮");
+  }
+  return URL.createObjectURL(blob);
+}

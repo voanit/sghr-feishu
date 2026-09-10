@@ -27,7 +27,7 @@ import io
 import logging
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -53,12 +53,46 @@ _GARBLED_SHORT_RATIO = 0.30
 
 
 @dataclass
+class FileMeta:
+    """简历文件名里携带的结构化信息。
+
+    线上简历命名形如 ``【python高级开发工程师 北京 30 50K】张卓 5年.pdf``:
+    - ``job_title``  — 【】内第一个空格前的岗位名
+    - ``city``       — 【】内第二个 token(城市)
+    - ``salary``     - 【】内剩余 token 用 ``-`` 连回薪资区间(如 ``30-50K``)
+    - ``person_name`` — 【】后的第一个 token(干净人名)
+    - ``work_years`` — 人名之后的年限表达(如 ``5年`` / ``一年以内``)
+
+    全部按原始字符串保存,不强行转数字,避免丢失「一年以内」「30-50K」等表达。
+    没有中括号的文件名只尝试拆人名与年限,其余字段为 ``None``。
+    """
+
+    job_title: str | None = None
+    city: str | None = None
+    salary: str | None = None
+    person_name: str | None = None
+    work_years: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {
+            "job_title": self.job_title,
+            "city": self.city,
+            "salary": self.salary,
+            "person_name": self.person_name,
+            "work_years": self.work_years,
+        }
+
+
+@dataclass
 class ParseResult:
     raw_text: str
     email: str | None
     phone: str | None
     name_hint: str | None
     skills: list[str]
+    # 从文件名解析出的结构化元数据(岗位/城市/薪资/年限/干净姓名),
+    # 供候选人、简历两行分别落库;旧调用方不传时自动建空对象,完全向后兼容。
+    meta: FileMeta = field(default_factory=FileMeta)
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +384,59 @@ def _name_hint_from_filename(file_name: str) -> str | None:
     return stem[:32] if stem else None
 
 
+# 【】内的元数据段:岗位 城市 薪资(薪资可能带 - 或 ~)
+_BRACKET_META_RE = re.compile(r"【([^】]+)】")
+# 年限表达:5年 / 12年 / 一年以内 / 一年以上 / 1-3年 等。
+# 注意「一年以内」的「以」后面还跟「内/上」,中文年限必须在「年」后允许后缀,
+# 且整体不与「N年前」「3年经验」等非后缀场景混淆 — 这里只做**尾部锚定**。
+_WORK_YEARS_RE = re.compile(r"(一?[0-9一二三四五六七八九十]+\s*[-~到]?\s*[0-9一二三四五六七八九十]*\s*年(?:以内|以上|内|上)?)\s*$")
+
+
+def parse_filename_meta(file_name: str) -> FileMeta:
+    """从简历文件名拆出结构化元数据(岗位/城市/薪资/姓名/年限)。
+
+    真实文件名存在两种分隔风格:空格(「【岗位 北京 30 50K】张卓 5年」)与
+    下划线/横线(「【python高级开发工程师_北京_30-50K】张卓_5年」),
+    统一归一为空格再拆。薪资「30 50K」「30-50K」归一为「30-50K」。
+    解析失败时各字段留空,不抛错 — 文件名只是信息来源之一。
+    """
+    stem = Path(file_name).stem
+    # 归一分隔符:下划线/横线 → 空格(中括号内外统一处理)
+    stem = stem.replace("_", " ").replace("-", " ")
+    stem = re.sub(r"\s+", " ", stem).strip()
+
+    meta = FileMeta()
+    rest = stem
+
+    m = _BRACKET_META_RE.search(stem)
+    if m:
+        tokens = [t for t in m.group(1).split(" ") if t.strip()]
+        if tokens:
+            meta.job_title = tokens[0][:128] or None
+        if len(tokens) > 1:
+            meta.city = tokens[1][:64]
+        if len(tokens) > 2:
+            # 薪资段被空格拆开(「30 50K」),用 - 连回「30-50K」
+            meta.salary = "-".join(tokens[2:])[:64]
+        # 【】之后的部分才是人名 + 年限
+        rest = stem[m.end():].strip()
+
+    rest = re.sub(r"\s+", " ", rest).strip()
+    if not rest:
+        return meta
+
+    # 剥年限后缀 → 剩余第一段当作人名
+    body = _WORK_YEARS_RE.sub("", rest).strip() or rest
+    parts = [p for p in body.split(" ") if p.strip()]
+    if parts:
+        meta.person_name = parts[0][:128] or None
+    # 年限取原表达(归一空白),便于直接展示
+    ym = _WORK_YEARS_RE.search(rest)
+    if ym:
+        meta.work_years = re.sub(r"\s+", "", ym.group(1))[:32]
+    return meta
+
+
 def _extract_email_phone(text: str) -> tuple[str | None, str | None]:
     """从文本里抽 email/phone,先扫原文,失败则在「去空白压缩版」再扫一次。
 
@@ -400,6 +487,7 @@ def parse_resume(file_name: str, mime: str, data: bytes) -> ParseResult:
         phone=phone,
         name_hint=_name_hint_from_filename(file_name),
         skills=_extract_skills(text),
+        meta=parse_filename_meta(file_name),
     )
 
 
@@ -421,4 +509,5 @@ def parse_quick(file_name: str, mime: str, data: bytes) -> ParseResult:
         phone=phone,
         name_hint=_name_hint_from_filename(file_name),
         skills=_extract_skills(text),
+        meta=parse_filename_meta(file_name),
     )

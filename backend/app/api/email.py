@@ -177,6 +177,7 @@ def test_account(
         ssl=a.imap_ssl,
         email=a.email,
         password=password,
+        timeout=settings.email_sync_imap_timeout_seconds,
     )
     return TestResult(ok=ok, message=msg)
 

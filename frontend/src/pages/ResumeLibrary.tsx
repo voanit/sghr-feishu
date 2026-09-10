@@ -23,9 +23,14 @@ import { useConfirm } from "@/components/ui/confirm";
 import { Select } from "@/components/ui/select";
 import { SearchInput } from "@/components/ui/search-input";
 import { Pagination } from "@/components/ui/pagination";
-import { ApiError, fetchJSON, getToken } from "@/lib/api";
+import {
+  ApiError,
+  fetchJSON,
+  downloadResumeFile,
+  fetchResumeBlobUrl,
+} from "@/lib/api";
 import { usePagedQuery, PAGE_SIZE, type Page } from "@/lib/usePagedQuery";
-import { formatBytes, formatRelative } from "@/lib/format";
+import { cleanPersonName, formatBytes, formatRelative } from "@/lib/format";
 import { MatchBadge } from "@/components/match/MatchBadge";
 
 type Candidate = {
@@ -33,6 +38,11 @@ type Candidate = {
   name: string;
   display_email: string | null;
   display_phone: string | null;
+  // 结构化画像(后端从简历文件名解析拆分;历史数据由迁移回填)
+  job_title: string | null;
+  city: string | null;
+  salary: string | null;
+  work_years: string | null;
 };
 
 type Resume = {
@@ -47,6 +57,11 @@ type Resume = {
   // upload 后立即返回 pending,worker 解析完转 done
   parse_status: "pending" | "parsing" | "done" | "failed";
   parse_error: string | null;
+  // 这份简历自己的画像(来自文件名解析)
+  job_title: string | null;
+  city: string | null;
+  salary: string | null;
+  work_years: string | null;
 };
 
 type ResumeDetail = Resume & {
@@ -272,6 +287,9 @@ function ResumeRow({
   if (c.display_email) tail.push(c.display_email);
   if (c.display_phone) tail.push(c.display_phone);
   const meta = `${formatBytes(resume.file_size)} · ${resume.file_name}`;
+  // 岗位画像副行:岗位 · 城市 · 薪资 · 年限(来自文件名解析,而非复合姓名)
+  const profileBits = [resume.job_title, resume.city, resume.salary, resume.work_years]
+    .filter(Boolean) as string[];
   return (
     <div
       className={`flex items-center gap-4 px-6 py-4 group hover:bg-[var(--color-bg-muted)] cursor-pointer transition-colors ${
@@ -281,13 +299,13 @@ function ResumeRow({
     >
       <div className="w-9 h-9 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center shrink-0">
         <span className="text-[12px] font-heading font-semibold text-[var(--color-text-primary)]">
-          {c.name.slice(0, 2)}
+          {cleanPersonName(c.name).slice(0, 2)}
         </span>
       </div>
       <div className="flex flex-col flex-1 min-w-0 gap-1">
         <div className="flex items-center gap-2.5">
           <span className="font-medium text-sm text-[var(--color-text-primary)] font-body truncate">
-            {c.name}
+            {cleanPersonName(c.name)}
           </span>
           <ParseStatusChip status={resume.parse_status} />
           {tail.length > 0 && (
@@ -296,6 +314,23 @@ function ResumeRow({
             </span>
           )}
         </div>
+        {profileBits.length > 0 && (
+          <div className="flex items-center gap-1.5 min-w-0">
+            {profileBits.map((v, i) => (
+              <span
+                key={`${v}-${i}`}
+                className={`text-[11px] font-body truncate ${
+                  i === 0
+                    ? "text-[var(--color-text-primary)] font-medium"
+                    : "text-[var(--color-text-tertiary)]"
+                }`}
+              >
+                {i > 0 && <span className="mr-1.5 text-[var(--color-border-row)]">·</span>}
+                {v}
+              </span>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap gap-1.5 items-center">
           {resume.skills.slice(0, 6).map((s) => (
             <span
@@ -363,6 +398,40 @@ function ResumeDrawer({
   const [downloading, setDownloading] = useState(false);
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
 
+  // 抽屉打开即拉取简历原文件,内联预览 PDF(与人才详情页体验一致)。
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewErr, setPreviewErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!resumeId) return;
+    let cancelled = false;
+    let url: string | null = null;
+    setPreviewLoading(true);
+    setPreviewErr(null);
+    setPreviewUrl(null);
+    fetchResumeBlobUrl(resumeId)
+      .then((u) => {
+        if (cancelled) {
+          URL.revokeObjectURL(u);
+          return;
+        }
+        url = u;
+        setPreviewUrl(u);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setPreviewErr(e instanceof ApiError ? e.message : "预览失败");
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [resumeId]);
+
   async function handleDownload() {
     if (!data) return;
     setDownloadErr(null);
@@ -380,7 +449,7 @@ function ResumeDrawer({
     <Drawer
       open={!!resumeId}
       onClose={onClose}
-      title={data?.candidate.name ?? "候选人"}
+      title={data ? cleanPersonName(data.candidate.name) : "候选人"}
       description={
         data ? `${data.file_name} · ${formatBytes(data.file_size)}` : ""
       }
@@ -417,6 +486,54 @@ function ResumeDrawer({
               </span>
             )}
           </div>
+
+          {/* 简历预览 — 内联渲染 PDF 原件,不会触发浏览器下载 */}
+          <Section title="简历预览（不会下载）">
+            {previewLoading ? (
+              <div className="flex items-center gap-2 text-[13px] text-[var(--color-text-secondary)] font-body">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                加载中…
+              </div>
+            ) : previewErr ? (
+              <div className="text-[12px] text-[var(--color-danger)] bg-[var(--color-danger-soft)] px-3 py-2 rounded-md font-body">
+                {previewErr}
+              </div>
+            ) : previewUrl ? (
+              <iframe
+                src={previewUrl}
+                title="简历预览"
+                className="w-full h-[60vh] rounded-lg border border-[var(--color-border-subtle)] bg-white"
+              />
+            ) : null}
+          </Section>
+
+          {/* 岗位画像 — 文件名解析出的结构化字段(只读展示) */}
+          {(data.job_title || data.city || data.salary || data.work_years) && (
+            <Section title="岗位画像">
+              <div className="grid grid-cols-2 gap-3">
+                {[
+                  { label: "岗位", value: data.job_title },
+                  { label: "城市", value: data.city },
+                  { label: "薪资", value: data.salary },
+                  { label: "工作年限", value: data.work_years },
+                ]
+                  .filter((f) => f.value)
+                  .map((f) => (
+                    <div
+                      key={f.label}
+                      className="flex flex-col gap-0.5 px-3 py-2 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
+                    >
+                      <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                        {f.label}
+                      </span>
+                      <span className="text-[13px] text-[var(--color-text-primary)] font-body">
+                        {f.value}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </Section>
+          )}
 
           {/* 联系信息 — 解析失败时手工补全 */}
           <Section title="候选人信息">
@@ -520,50 +637,6 @@ function ResumeDrawer({
       )}
     </Drawer>
   );
-}
-
-/**
- * 触发简历原文件下载。
- *
- * 后端返回 ``Content-Disposition: attachment; filename*=UTF-8''...``,
- * 前端用 fetch + blob + a[download] 是因为我们的 token 在 localStorage
- * (Bearer header),不能像 cookie 那样靠浏览器自动带上 — 直接 a.href
- * 链到 /api/... 会丢 Authorization 头被 401 弹回登录。
- */
-async function downloadResumeFile(id: string, filename: string): Promise<void> {
-  const token = getToken();
-  const res = await fetch(`/api/resumes/${id}/download`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (res.status === 401) {
-    if (location.pathname !== "/login") location.href = "/login";
-    throw new ApiError(401, "未授权");
-  }
-  if (!res.ok) {
-    let detail: unknown = undefined;
-    try {
-      detail = await res.json();
-    } catch {
-      // 二进制响应失败时通常没有 JSON body
-    }
-    const msg =
-      typeof detail === "object" && detail && "detail" in detail
-        ? String((detail as { detail: unknown }).detail)
-        : `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg, detail);
-  }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  try {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename || "resume";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 /**

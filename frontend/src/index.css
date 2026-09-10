@@ -34,6 +34,7 @@
   --color-info-soft: #eff6fF;
   --color-danger: #ef4444;
   --color-danger-soft: #fef2f2;
+  --app-content-max-width: 1600px;
 }
 
 @layer base {
@@ -49,6 +50,12 @@
     font-family: "Inter", system-ui, -apple-system, "PingFang SC",
       "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
+  }
+
+  /* 后台业务页统一使用可用宽度，页面自身不再单独决定内容上限。 */
+  .app-content > main {
+    width: 100%;
+    max-width: var(--app-content-max-width) !important;
   }
 
   /*
@@ -94,6 +101,9 @@
     top: 0;
     width: 100%;
     padding: 24px !important;
+    max-width: none !important;
+  }
+  .app-content > main.print-area {
     max-width: none !important;
   }
   .print-hide {

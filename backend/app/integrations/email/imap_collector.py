@@ -70,6 +70,13 @@ class Attachment:
     data: bytes
 
 
+@dataclass
+class AttachmentFetchResult:
+    bundles: list[AttachmentBundle]
+    last_uid: int
+    uid_validity: str | None
+
+
 _IMAP_ID_ARGS = (
     '("name" "shiguang-hr" '
     '"version" "1.0" '
@@ -102,15 +109,32 @@ def _send_imap_id(mb) -> None:
         logger.warning("IMAP ID 命令发送失败 host=%s err=%s", getattr(mb, "_host", "?"), e)
 
 
-def _open_mailbox(*, host: str, port: int, ssl: bool, email: str, password: str):
+def _open_mailbox(
+    *,
+    host: str,
+    port: int,
+    ssl: bool,
+    email: str,
+    password: str,
+    timeout: int | None = None,
+):
     cls = MailBox if ssl else MailBoxUnencrypted
     try:
-        mb = cls(host, port=port)
+        mb = cls(host, port=port, timeout=timeout)
         mb.login(email, password)
     except Exception as e:  # noqa: BLE001 — imap_tools 抛多种异常
         raise EmailFetchError(f"IMAP 登录失败: {e}") from e
     _send_imap_id(mb)
     return mb
+
+
+def _get_uid_validity(mb) -> str | None:
+    """读取当前文件夹 UIDVALIDITY，用于判断持久化 UID 游标是否仍可用。"""
+    response = mb.client.response("UIDVALIDITY")
+    if not response or not response[1] or not response[1][0]:
+        return None
+    value = response[1][0]
+    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 def fetch_resume_attachments(
@@ -123,32 +147,69 @@ def fetch_resume_attachments(
     folder: str = "INBOX",
     since: datetime | None = None,
     sender_allowlist: list[str] | None = None,
-) -> list[AttachmentBundle]:
-    """拉取 ``since`` 之后(或全量)的简历附件。
+    timeout: int | None = None,
+    last_uid: int | None = None,
+    cursor_uid_validity: str | None = None,
+) -> AttachmentFetchResult:
+    """按 IMAP UID 增量拉取简历附件。
 
-    ``since`` 为 ``None`` 时只取最近 7 天,避免首次同步把 5 年的邮件全拉下来。
+    有有效游标时只下载 UID 更大的新邮件；首次同步或 UIDVALIDITY 变化时，
+    仍按 ``since`` 日期做一次补偿扫描，避免漏掉尚未入库的邮件。
     """
-    mb = _open_mailbox(host=host, port=port, ssl=ssl, email=email, password=password)
+    mb = _open_mailbox(
+        host=host,
+        port=port,
+        ssl=ssl,
+        email=email,
+        password=password,
+        timeout=timeout,
+    )
     bundles: list[AttachmentBundle] = []
+    next_uid = last_uid or 0
+    uid_validity: str | None = None
     try:
         try:
             mb.folder.set(folder)
         except Exception as e:  # noqa: BLE001
             raise EmailFetchError(f"无法打开邮箱文件夹 {folder!r}: {e}") from e
 
-        if since is None:
-            # 首次同步保守拉 7 天
-            since = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-            since = since.replace(day=max(1, since.day - 7))
-        criteria = AND(date_gte=since.date())
+        uid_validity = _get_uid_validity(mb)
+        all_uids = sorted((str(uid) for uid in mb.uids("ALL")), key=int)
+        current_max_uid = int(all_uids[-1]) if all_uids else 0
+        cursor_valid = (
+            last_uid is not None
+            and uid_validity is not None
+            and cursor_uid_validity == uid_validity
+        )
 
-        count = 0
-        for msg in mb.fetch(criteria=criteria, mark_seen=False, bulk=True):
-            count += 1
-            if count > _MAX_MESSAGES:
-                logger.warning("IMAP 拉取超过 %d 封,本轮截断", _MAX_MESSAGES)
-                break
+        if cursor_valid:
+            candidate_uids = [uid for uid in all_uids if int(uid) > last_uid]
+        else:
+            if since is None:
+                # 首次同步保守拉 7 天，完成后以当前最大 UID 建立增量游标。
+                since = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+                since = since.replace(day=max(1, since.day - 7))
+            candidate_uids = list(mb.uids(AND(date_gte=since.date())))
 
+        candidate_uids = sorted(set(candidate_uids), key=int)
+        selected_uids = candidate_uids[:_MAX_MESSAGES]
+        if len(candidate_uids) > _MAX_MESSAGES:
+            logger.warning("IMAP 新邮件超过 %d 封，本轮截断", _MAX_MESSAGES)
+
+        if cursor_valid:
+            next_uid = max([last_uid, *(int(uid) for uid in selected_uids)])
+        elif len(candidate_uids) > _MAX_MESSAGES:
+            next_uid = max(int(uid) for uid in selected_uids)
+        else:
+            # 补偿扫描已覆盖时间窗内全部邮件，可直接追到当前邮箱末尾。
+            next_uid = current_max_uid
+
+        messages = (
+            mb.fetch(uid_list=selected_uids, mark_seen=False, bulk=True)
+            if selected_uids
+            else ()
+        )
+        for msg in messages:
             # 发件人白名单过滤
             if sender_allowlist:
                 sender = (msg.from_ or "").strip()
@@ -186,20 +247,41 @@ def fetch_resume_attachments(
                         attachments=atts,
                     )
                 )
+    except EmailFetchError:
+        raise
+    except Exception as e:  # noqa: BLE001 — socket 超时及服务器异常统一返回给页面
+        raise EmailFetchError(f"IMAP 拉取失败: {e}") from e
     finally:
         try:
             mb.logout()
         except Exception:  # noqa: BLE001
             pass
-    return bundles
+    return AttachmentFetchResult(
+        bundles=bundles,
+        last_uid=next_uid,
+        uid_validity=uid_validity,
+    )
 
 
 def test_connection(
-    *, host: str, port: int, ssl: bool, email: str, password: str
+    *,
+    host: str,
+    port: int,
+    ssl: bool,
+    email: str,
+    password: str,
+    timeout: int | None = None,
 ) -> tuple[bool, str]:
     """轻量探测 IMAP 是否能登录,返回 (ok, message)。"""
     try:
-        mb = _open_mailbox(host=host, port=port, ssl=ssl, email=email, password=password)
+        mb = _open_mailbox(
+            host=host,
+            port=port,
+            ssl=ssl,
+            email=email,
+            password=password,
+            timeout=timeout,
+        )
         try:
             folders = [f.name for f in mb.folder.list()][:5]
             return True, f"登录成功,文件夹示例: {', '.join(folders) or '(无)'}"

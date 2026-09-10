@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Ban,
@@ -18,16 +18,30 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm";
 import { ApiError, fetchJSON } from "@/lib/api";
-import { formatRelative } from "@/lib/format";
-import { usePagedQuery, PAGE_SIZE } from "@/lib/usePagedQuery";
+import { useAuth } from "@/lib/auth";
+import { cleanPersonName, formatRelative } from "@/lib/format";
+import { PERM } from "@/lib/roles";
+import {
+  STAGE_LABEL,
+  STAGE_OPTIONS,
+  stageBadgeClass,
+} from "@/lib/stage";
+import { usePagedQuery, PAGE_SIZE, type Page } from "@/lib/usePagedQuery";
 
 type TalentItem = {
   id: string;
   name: string;
   display_email: string | null;
   display_phone: string | null;
+  // 结构化画像(后端从简历文件名解析拆分;历史数据由迁移回填)
+  job_title: string | null;
+  city: string | null;
+  salary: string | null;
+  work_years: string | null;
   tags: string[];
   status: string;
+  /** 招聘阶段（人工维护），取值见 lib/stage.ts */
+  stage: string;
   is_blacklisted: boolean;
   blacklist_reason: string | null;
   last_active_at: string | null;
@@ -38,6 +52,7 @@ type TalentItem = {
   last_interview_at: string | null;
   top_match_job_title: string | null;
   top_match_score: number | null;
+  groups: string[];
 };
 
 type Group = {
@@ -56,13 +71,91 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export function TalentPool() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [blacklistOnly, setBlacklistOnly] = useState<string>("");
   const [groupFilter, setGroupFilter] = useState<string>("");
+  const stageFilter = searchParams.get("stage") ?? "";
+  const setStageFilter = (stage: string) => {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (stage) next.set("stage", stage);
+      else next.delete("stage");
+      next.delete("page");
+      return next;
+    }, { replace: true });
+  };
+  const [stageError, setStageError] = useState<Record<string, string>>({});
   const [openGroups, setOpenGroups] = useState(false);
+  const { hasPermission } = useAuth();
+  const canSetStage = hasPermission(PERM.WRITE_RESUMES);
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+
+  const setTalentStage = useMutation({
+    mutationFn: ({ id, stage }: { id: string; stage: string }) =>
+      fetchJSON<{ stage: string }>(`/api/talents/${id}/stage`, {
+        method: "PUT",
+        body: JSON.stringify({ stage }),
+      }),
+    onMutate: async ({ id, stage }) => {
+      setStageError((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      await qc.cancelQueries({ queryKey: ["talents"] });
+      const snapshots = qc.getQueriesData<Page<TalentItem>>({
+        queryKey: ["talents"],
+      });
+      // 列表内立即反馈选择结果；失败时按缓存快照恢复。
+      qc.setQueriesData<Page<TalentItem>>({ queryKey: ["talents"] }, (old) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((item) =>
+                item.id === id ? { ...item, stage } : item,
+              ),
+            }
+          : old,
+      );
+      return { snapshots };
+    },
+    onError: (error: unknown, { id }, context) => {
+      context?.snapshots.forEach(([key, value]) => qc.setQueryData(key, value));
+      setStageError((prev) => ({
+        ...prev,
+        [id]: error instanceof ApiError ? error.message : "状态更新失败",
+      }));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    },
+  });
+
+  const deleteTalent = useMutation({
+    mutationFn: (id: string) =>
+      fetchJSON(`/api/talents/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["talent-groups"] });
+    },
+  });
+
+  const handleDelete = async (t: TalentItem) => {
+    await confirm({
+      title: "删除候选人?",
+      description: `将删除「${t.name}」及其名下 ${t.resume_count} 份简历、面试与备注,此操作不可恢复。`,
+      confirmLabel: "删除",
+      tone: "danger",
+    });
+    deleteTalent.mutate(t.id);
+  };
 
   const params = {
     blacklisted: blacklistOnly || undefined,
     group_id: groupFilter || undefined,
+    stage: stageFilter || undefined,
   };
 
   const { data, isLoading, page, pageCount, total, goto, reset, q, setQ } =
@@ -80,7 +173,7 @@ export function TalentPool() {
   useEffect(() => {
     reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blacklistOnly, groupFilter]);
+  }, [blacklistOnly, groupFilter, stageFilter]);
 
   const { data: groups } = useQuery({
     queryKey: ["talent-groups"],
@@ -106,7 +199,7 @@ export function TalentPool() {
         </Button>
       </div>
 
-      <section className="bg-white border border-[var(--color-border-subtle)] rounded-2xl overflow-hidden">
+      <section className="bg-white border border-[var(--color-border-subtle)] rounded-2xl overflow-visible">
         <div className="px-6 py-4 border-b border-[var(--color-border-subtle)] flex flex-wrap items-center gap-3">
           <SearchInput
             value={inputQ}
@@ -142,12 +235,23 @@ export function TalentPool() {
               })),
             ]}
           />
-          {(blacklistOnly || groupFilter || q) && (
+          <Select
+            value={stageFilter}
+            onChange={setStageFilter}
+            placeholder="面试状态"
+            className="w-[150px]"
+            options={[
+              { value: "", label: "全部面试状态" },
+              ...STAGE_OPTIONS,
+            ]}
+          />
+          {(blacklistOnly || groupFilter || stageFilter || q) && (
             <button
               type="button"
               onClick={() => {
                 setBlacklistOnly("");
                 setGroupFilter("");
+                setStageFilter("");
                 setQ("");
                 setInputQ("");
               }}
@@ -178,11 +282,15 @@ export function TalentPool() {
               <thead className="text-[11px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
                 <tr>
                   <th className="text-left px-6 py-2.5 font-medium">候选人</th>
+                  <th className="text-left px-4 py-2.5 font-medium">岗位画像</th>
                   <th className="text-left px-4 py-2.5 font-medium">标签</th>
                   <th className="text-left px-4 py-2.5 font-medium">最近活动</th>
                   <th className="text-left px-4 py-2.5 font-medium">简历 / 面试</th>
                   <th className="text-left px-4 py-2.5 font-medium">最高匹配</th>
-                  <th className="text-left px-4 py-2.5 font-medium">状态</th>
+                  <th className="text-left px-4 py-2.5 font-medium">分组</th>
+                  <th className="text-left px-4 py-2.5 font-medium">面试状态</th>
+                  <th className="text-left px-4 py-2.5 font-medium">档案状态</th>
+                  <th className="text-right px-6 py-2.5 font-medium">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -194,16 +302,35 @@ export function TalentPool() {
                     <td className="px-6 py-3">
                       <Link
                         to={`/talents/${t.id}`}
-                        className="flex flex-col gap-0.5"
+                        className="flex items-center gap-3 min-w-0"
                       >
-                        <span className="font-medium text-[var(--color-text-primary)]">
-                          {t.name}
-                        </span>
-                        <span className="text-[11px] text-[var(--color-text-tertiary)]">
-                          {t.display_email ?? "—"}
-                          {t.display_phone ? ` · ${t.display_phone}` : ""}
-                        </span>
+                        <div className="w-9 h-9 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center shrink-0 text-[12px] font-heading font-semibold text-[var(--color-text-primary)]">
+                          {cleanPersonName(t.name).slice(0, 2)}
+                        </div>
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="font-medium text-[var(--color-text-primary)] truncate">
+                            {cleanPersonName(t.name)}
+                          </span>
+                          <span className="text-[11px] text-[var(--color-text-tertiary)] truncate">
+                            {t.display_email ?? "—"}
+                            {t.display_phone ? ` · ${t.display_phone}` : ""}
+                          </span>
+                        </div>
                       </Link>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--color-text-secondary)]">
+                      {t.job_title || t.city || t.salary || t.work_years ? (
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="text-[13px] text-[var(--color-text-primary)] truncate">
+                            {t.job_title ?? "—"}
+                          </span>
+                          <span className="text-[11px] text-[var(--color-text-tertiary)] truncate">
+                            {[t.city, t.salary, t.work_years].filter(Boolean).join(" · ") || "—"}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[var(--color-text-tertiary)]">—</span>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1">
@@ -253,6 +380,64 @@ export function TalentPool() {
                       )}
                     </td>
                     <td className="px-4 py-3">
+                      {t.groups.length === 0 ? (
+                        <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                          —
+                        </span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {t.groups.slice(0, 2).map((g) => (
+                            <span
+                              key={g}
+                              className="px-1.5 py-0.5 rounded text-[11px] bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]"
+                            >
+                              {g}
+                            </span>
+                          ))}
+                          {t.groups.length > 2 && (
+                            <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                              +{t.groups.length - 2}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 min-w-[150px]">
+                      {canSetStage ? (
+                        <div className="flex flex-col gap-1">
+                          <Select
+                            value={t.stage}
+                            onChange={(stage) =>
+                              setTalentStage.mutate({ id: t.id, stage })
+                            }
+                            options={STAGE_OPTIONS}
+                            disabled={
+                              setTalentStage.isPending &&
+                              setTalentStage.variables?.id === t.id
+                            }
+                            className="w-[140px]"
+                            trailing={
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${stageBadgeClass(t.stage)}`}
+                                aria-hidden="true"
+                              />
+                            }
+                          />
+                          {stageError[t.id] && (
+                            <span className="text-[11px] text-[var(--color-danger)] max-w-[140px]">
+                              {stageError[t.id]}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span
+                          className={`inline-flex px-2 py-1 rounded text-[11px] font-medium ${stageBadgeClass(t.stage)}`}
+                        >
+                          {STAGE_LABEL[t.stage] ?? t.stage}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
                       {t.is_blacklisted ? (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)]">
                           <Ban className="w-3 h-3" />
@@ -264,6 +449,18 @@ export function TalentPool() {
                           活跃
                         </span>
                       )}
+                    </td>
+                    <td className="px-6 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(t)}
+                        disabled={deleteTalent.isPending}
+                        title="删除候选人"
+                        className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        删除
+                      </button>
                     </td>
                   </tr>
                 ))}

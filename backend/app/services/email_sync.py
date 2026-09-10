@@ -31,6 +31,7 @@ from app.config import settings
 from app.domain.models import EmailAccount, Resume
 from app.infra.crypto import decrypt
 from app.infra.locks import redis_lock
+from app.infra.redis_client import get_redis
 from app.infra.storage import build_object_store
 from app.integrations.email.imap_collector import (
     EmailFetchError,
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 # 单账户锁 key 模板。同一账户的后台 loop 同步与 UI 手动触发共用此 key,
 # 让二者互斥。后端启 multi-worker 时,这是按账户去重的最后一道闸。
 ACCOUNT_LOCK_KEY = "shiguang-hr:lock:email-sync:account:{id}"
+ACCOUNT_CURSOR_KEY = "shiguang-hr:email-sync:cursor:{id}"
 
 
 @dataclass
@@ -66,13 +68,47 @@ def _content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:32]
 
 
+def _read_cursor(account_id: str) -> tuple[int | None, str | None]:
+    """读取 IMAP 增量游标；Redis 不可用时退回补偿扫描，不影响正确性。"""
+    try:
+        values = get_redis().hmget(
+            ACCOUNT_CURSOR_KEY.format(id=account_id),
+            "last_uid",
+            "uid_validity",
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[email-sync] 读取 UID 游标失败 account=%s err=%s", account_id, e)
+        return None, None
+    raw_uid, raw_validity = values
+    try:
+        last_uid = int(raw_uid) if raw_uid else None
+    except (TypeError, ValueError):
+        last_uid = None
+    uid_validity = raw_validity.decode() if isinstance(raw_validity, bytes) else raw_validity
+    return last_uid, uid_validity
+
+
+def _write_cursor(account_id: str, last_uid: int, uid_validity: str | None) -> None:
+    """业务数据提交成功后推进 UID 游标；写失败仅导致下次补偿扫描。"""
+    if not uid_validity:
+        return
+    try:
+        get_redis().hset(
+            ACCOUNT_CURSOR_KEY.format(id=account_id),
+            mapping={"last_uid": str(last_uid), "uid_validity": uid_validity},
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[email-sync] 写入 UID 游标失败 account=%s err=%s", account_id, e)
+
+
 async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
     """同步单个账户(异步包装,实际 IMAP 是阻塞的,跑在 thread)。"""
     password = decrypt(account.password_encrypted)
     if not password:
         raise EmailFetchError("无法解密邮箱密码(可能加密 KEY 已变更)")
 
-    bundles = await asyncio.to_thread(
+    last_uid, uid_validity = _read_cursor(account.id)
+    fetch_result = await asyncio.to_thread(
         fetch_resume_attachments,
         host=account.imap_host,
         port=account.imap_port,
@@ -82,7 +118,11 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
         folder=account.folder,
         since=account.last_synced_at,
         sender_allowlist=_parse_allowlist(account.sender_allowlist),
+        timeout=settings.email_sync_imap_timeout_seconds,
+        last_uid=last_uid,
+        cursor_uid_validity=uid_validity,
     )
+    bundles = fetch_result.bundles
 
     store = build_object_store()
     new_count = 0
@@ -98,6 +138,13 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
 
     for b in bundles:
         for a in b.attachments:
+            # 内容哈希去重必须先于 PDF/DOCX 解析。邮箱查询按日期过滤时会重复拉取
+            # 当天邮件，若先解析再去重，每次手动同步都会白白解析全部历史附件。
+            digest = _content_hash(a.data)
+            if any(digest in k for k in existing_keys):
+                skipped += 1
+                continue
+
             try:
                 parsed = parse_resume(a.file_name, a.mime, a.data)
             except Exception as e:  # noqa: BLE001
@@ -106,24 +153,25 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
 
             ext = Path(a.file_name).suffix.lower() or ".bin"
             now = datetime.utcnow()
-            digest = _content_hash(a.data)
             storage_key = (
                 f"resumes/{account.tenant_id}/{now.year:04d}/{now.month:02d}/"
                 f"email-{digest}-{uuid.uuid4().hex[:8]}{ext}"
             )
 
-            # 简单去重:同一份内容(hash 相同)在已有 storage_key 的尾段中出现 → 跳过
-            if any(digest in k for k in existing_keys):
-                skipped += 1
-                continue
-
             await store.put(storage_key, a.data, content_type=a.mime)
             candidate = upsert_candidate(
                 db,
                 tenant_id=account.tenant_id,
-                name=parsed.name_hint or "未识别",
+                # 优先干净人名;解析失败退回 name_hint / 未识别占位
+                name=(parsed.meta.person_name if parsed.meta else None)
+                or parsed.name_hint
+                or "未识别",
                 email=parsed.email,
                 phone=parsed.phone,
+                job_title=parsed.meta.job_title if parsed.meta else None,
+                city=parsed.meta.city if parsed.meta else None,
+                salary=parsed.meta.salary if parsed.meta else None,
+                work_years=parsed.meta.work_years if parsed.meta else None,
             )
             db.add(
                 Resume(
@@ -143,6 +191,12 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
                         "email_subject": b.subject,
                         "email_sender": b.sender,
                     },
+                    # 文件名结构化画像留档在简历行
+                    job_title=parsed.meta.job_title if parsed.meta else None,
+                    city=parsed.meta.city if parsed.meta else None,
+                    salary=parsed.meta.salary if parsed.meta else None,
+                    work_years=parsed.meta.work_years if parsed.meta else None,
+                    person_name=parsed.meta.person_name if parsed.meta else None,
                     # 邮箱拉取走同步全量解析 (上面 parse_resume 已完成),
                     # 直接落终态; 不写会停留默认 pending, UI 永远显示"已入队"。
                     parse_status="done",
@@ -156,6 +210,11 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
     account.last_status = "ok"
     account.last_error = None
     db.commit()
+    _write_cursor(
+        account.id,
+        fetch_result.last_uid,
+        fetch_result.uid_validity,
+    )
     return SyncResult(
         fetched_messages=fetched_messages,
         new_resumes=new_count,

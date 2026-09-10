@@ -1,0 +1,7 @@
+# Python runtime caches
+__pycache__/
+*.py[cod]
+
+# Local verification artifacts and database snapshots
+deploy/*.png
+deploy/backups/

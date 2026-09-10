@@ -179,6 +179,12 @@ class Job(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     approval_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # ---- EPIC-08 招聘全流程:面试轮次配置 ----
+    # JSON 数组,如 [{"round_no":1,"stage":"初试"},{"round_no":2,"stage":"复试"},{"round_no":3,"stage":"终试"}]
+    interview_rounds: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSON, nullable=True
+    )
+
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
@@ -217,6 +223,14 @@ class Candidate(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # ---- 结构化档案字段(2026-09 新增)----
+    # 历史上 name 承载了「【岗位 城市 薪资】姓名 年限」复合串;拆字段后
+    # name 存干净人名,岗位/城市/薪资/年限各归各位。全部可空 — 历史行
+    # 由迁移回填,新行由解析器写入。
+    job_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    salary: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    work_years: Mapped[str | None] = mapped_column(String(32), nullable=True)
     email_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     phone_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     display_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
@@ -226,6 +240,12 @@ class Candidate(Base):
     tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="active", index=True
+    )
+    # 招聘阶段(人工维护)：pending_contact/contacted/scheduled/interviewing/
+    # passed/rejected/offer_pending/onboarded。与 status(active/archived 账号
+    # 生命周期)、interviews.status(单场面试事实)三者语义独立，互不覆盖。
+    stage: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default="pending_contact", index=True
     )
     is_blacklisted: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=sql_false(), index=True
@@ -260,6 +280,14 @@ class Resume(Base):
         String(36), ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, index=True
     )
     file_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    # ---- 简历自身的文件名元数据(2026-09 新增)----
+    # 一个候选人可传多份简历(不同岗位),元数据留在每份简历上,
+    # 候选人行的字段只反映「最近一份」的画像,互不覆盖证据。
+    job_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    salary: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    work_years: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    person_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     # `.docx` 等 Office 新格式 MIME 长度可达 71 字符
     # (application/vnd.openxmlformats-officedocument.wordprocessingml.document),
@@ -362,6 +390,9 @@ class Interview(Base):
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+    # ---- EPIC-08 多轮次:面试所属阶段(初试/复试/终试) ----
+    stage: Mapped[str | None] = mapped_column(String(16), nullable=True, default=None)
 
 
 class InterviewTurn(Base):
@@ -1062,5 +1093,216 @@ class VoiceProvider(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class JobOwner(Base):
+    """需求人(招聘需求方)。EPIC-08 P0。
+
+    一个岗位可关联多个需求人(白板需求:「发布需求会有对应的多个需求人微信」),
+    需要一起看简历、参与面试、收 Offer 通知。``wecom_userid`` 用于后续接
+    企业微信推送(P1);``email`` 用于 Offer /面试通知邮件(P3)。
+    """
+
+    __tablename__ = "job_owners"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    wecom_userid: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class JobOwnerLink(Base):
+    """岗位 ↔ 需求人多对多关联表。"""
+
+    __tablename__ = "job_owner_links"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("job_owners.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("job_id", "owner_id", name="uq_job_owner_link"),
+    )
+
+
+class InterviewRound(Base):
+    """面试轮次(初试 / 复试 / 终试)。EPIC-08 P0。
+
+    一个候选人 + 岗位可有多轮面试,每轮独立记录状态、评分、会议链接与时间。
+    ``stage`` 取值:''initial(初试)'' / ''second(复试)'' / ''final(终试)''。
+    白板②:初试 → 复试 → 终试 逐级推进。
+    """
+
+    __tablename__ = "interview_rounds"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    interview_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interviews.id", ondelete="SET NULL"), nullable=True
+    )
+    stage: Mapped[str] = mapped_column(String(16), nullable=False, default="initial")
+    round_no: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", index=True
+    )  # pending / scheduled / in_progress / passed / failed / cancelled
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    meeting_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    meeting_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("candidate_id", "job_id", "stage", name="uq_round_cand_job_stage"),
+    )
+
+
+class InterviewStage(Base):
+    """候选人招聘环节流水(供各环节数据统计 / 漏斗)。EPIC-08 P0。
+
+    白板⑮「面试各环节数据统计」:每个候选人经过哪些环节、何时进入/退出、结果如何。
+    ``stage`` 取值:
+    - ''screening''   简历筛选
+    - ''interview''   面试(可细分初/复/终,由 round stage 决定)
+    - ''salary''      薪酬沟通(白板⑯)
+    - ''offer''       Offer 发放(白板⑰)
+    - ''onboard''     入职
+    """
+
+    __tablename__ = "interview_stages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=True
+    )
+    stage: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    entered_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    exited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    result: Mapped[str | None] = mapped_column(String(16), nullable=True)  # passed / failed
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class Offer(Base):
+    """Offer 记录(白板⑰⑱:发 Offer → AI 生成 → 邮件)。EPIC-08 P0。
+
+    ``status`` 状态机:
+    - ''draft''     拟发(HR 编辑)
+    - ''sent''      已发送(AI 生成邮件后)
+    - ''accepted''  候选人接受
+    - ''rejected''  候选人拒绝
+    - ''expired''   过期
+
+    ``salary`` 存文本(如 "30-50K")。``offer_letter_storage_key`` 指向生成的
+    Offer 文件(对象存储)。AI 生成邮件由 P3 接 LLM,但状态机 / UI 先行。
+    """
+
+    __tablename__ = "offers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    round_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interview_rounds.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    salary: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    pay_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    offer_letter_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class InterviewSchedule(Base):
+    """面试日程 / 会议占位表。EPIC-08 P0 先留结构,P1/P2 接企微日程/腾讯会议。
+
+    ``channel`` 取值:
+    - ''wecom_calendar''   企业微信日程(P1)
+    - ''tencent_meeting''  腾讯会议(P2)
+    - ''manual''           手动记录(无外部集成)
+
+    ``external_id`` 存外部系统返回的 ID(企微日程 ID / 腾讯会议号),P0 阶段可为空。
+    """
+
+    __tablename__ = "interview_schedules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    interview_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interviews.id", ondelete="CASCADE"), nullable=True
+    )
+    round_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("interview_rounds.id", ondelete="CASCADE"), nullable=True
+    )
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    external_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="scheduled")
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

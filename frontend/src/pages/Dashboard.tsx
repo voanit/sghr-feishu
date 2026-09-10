@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { fetchJSON } from "@/lib/api";
-import { formatRelative } from "@/lib/format";
+import { cleanPersonName, formatRelative } from "@/lib/format";
 
 type Resume = {
   id: string;
@@ -19,6 +19,13 @@ type Resume = {
 };
 
 type Job = { id: string; title: string; status: string };
+
+type RecruitmentDashboard = {
+  candidate_stage_counts: Record<string, number>;
+  interview_rounds: { stage: string; status: string; count: number }[];
+  offers: Record<string, number>;
+  totals: { resumes: number; jobs: number; open_jobs: number };
+};
 
 export function Dashboard() {
   // 最近 5 份简历用于快捷入口;total 给顶部 Stat 卡显示真实总数
@@ -48,6 +55,12 @@ export function Dashboard() {
   const openJobs = openJobsPage?.total ?? 0;
   const allJobsCount = allJobsPage?.total ?? 0;
 
+  // EPIC-08 招聘全流程看板
+  const { data: recruitment } = useQuery({
+    queryKey: ["recruitment", "dashboard"],
+    queryFn: () => fetchJSON<RecruitmentDashboard>("/api/recruitment/dashboard"),
+  });
+
   return (
     <main className="p-8 flex flex-col gap-6 max-w-[1200px] mx-auto w-full">
       <div className="grid grid-cols-4 gap-4">
@@ -65,17 +78,23 @@ export function Dashboard() {
         />
         <Stat
           label="进行中面试"
-          value="0"
-          delta="M1 阶段开放"
+          value={String(
+            recruitment?.interview_rounds
+              .filter((r) => r.status === "in_progress")
+              .reduce((sum, r) => sum + r.count, 0) ?? 0,
+          )}
+          delta="各阶段进行中"
           deltaClass="text-[var(--color-text-tertiary)]"
         />
         <Stat
-          label="已生成报告"
-          value="0"
-          delta="M1 阶段开放"
+          label="已发 Offer"
+          value={String(recruitment?.offers?.sent ?? 0)}
+          delta={`待发 ${recruitment?.offers?.draft ?? 0}`}
           deltaClass="text-[var(--color-text-tertiary)]"
         />
       </div>
+
+      <RecruitmentFunnel data={recruitment} />
 
       <div className="grid grid-cols-[1fr_380px] gap-4">
         <RecentResumes resumes={resumes ?? []} />
@@ -105,6 +124,52 @@ function Stat({
         {value}
       </span>
       <span className={`font-mono text-[11px] ${deltaClass}`}>{delta}</span>
+    </div>
+  );
+}
+
+function RecruitmentFunnel({ data }: { data?: RecruitmentDashboard }) {
+  const stages = data?.candidate_stage_counts ?? {};
+  const funnelItems = [
+    { key: "pending_contact", label: "待沟通" },
+    { key: "contacted", label: "已沟通" },
+    { key: "scheduled", label: "已约面" },
+    { key: "interviewing", label: "面试中" },
+    { key: "passed", label: "已通过" },
+    { key: "rejected", label: "已淘汰" },
+    { key: "offer_pending", label: "待入职" },
+    { key: "onboarded", label: "已入职" },
+  ].map((item) => ({
+    ...item,
+    count: stages[item.key] ?? 0,
+    to: `/talents?stage=${item.key}`,
+  }));
+
+  return (
+    <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-4">
+      <div className="flex items-center justify-between px-1">
+        <h3 className="font-heading font-semibold text-base">招聘流程环节</h3>
+        <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          与人才库面试状态实时同步
+        </span>
+      </div>
+      <div className="grid grid-cols-8 gap-2">
+        {funnelItems.map((item) => (
+          <Link
+            key={item.key}
+            to={item.to}
+            title={`查看${item.label}人才`}
+            className="flex flex-col items-center gap-2 rounded-xl px-2 py-3 hover:bg-[var(--color-bg-subtle)] transition-colors"
+          >
+            <span className="font-heading font-semibold text-xl text-[var(--color-text-primary)]">
+              {item.count}
+            </span>
+            <span className="text-[11px] text-[var(--color-text-secondary)] font-body whitespace-nowrap">
+              {item.label}
+            </span>
+          </Link>
+        ))}
+      </div>
     </div>
   );
 }
@@ -147,7 +212,7 @@ function RecentResumes({ resumes }: { resumes: Resume[] }) {
             >
               <div className="flex flex-col flex-1 min-w-0 gap-0.5">
                 <span className="font-medium text-sm font-body truncate">
-                  {r.candidate.name}
+                  {cleanPersonName(r.candidate.name)}
                 </span>
                 <span className="text-xs text-[var(--color-text-secondary)] font-body truncate">
                   {sub.length > 0 ? sub.join(" · ") : r.file_name}

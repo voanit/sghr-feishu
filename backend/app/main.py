@@ -42,6 +42,7 @@ from app.api import org as org_api
 from app.api import question_library as question_library_api
 from app.api import question_sets as question_sets_api
 from app.api import reports as reports_api
+from app.api import recruitment as recruitment_api
 from app.api import resumes as resumes_api
 from app.api import smtp as smtp_api
 from app.api import sso as sso_api
@@ -274,6 +275,7 @@ def create_app() -> FastAPI:
     app.include_router(question_library_api.router, prefix="/api")
     app.include_router(matches_api.router, prefix="/api")
     app.include_router(reports_api.router, prefix="/api")
+    app.include_router(recruitment_api.router, prefix="/api")
     app.include_router(llm_api.router, prefix="/api")
     app.include_router(email_api.router, prefix="/api")
     app.include_router(smtp_api.router, prefix="/api")

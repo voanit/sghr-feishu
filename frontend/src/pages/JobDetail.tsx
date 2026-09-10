@@ -22,6 +22,15 @@ import { JobGovernancePanel } from "./JobGovernancePanel";
 
 type JobStatus = "open" | "paused" | "closed";
 
+type Owner = {
+  id: string;
+  name: string;
+  wecom_userid: string | null;
+  email: string | null;
+  phone: string | null;
+  created_at: string;
+};
+
 const STATUS_LABEL: Record<JobStatus, string> = {
   open: "招聘中",
   paused: "暂停",
@@ -73,6 +82,71 @@ export function JobDetail() {
     { kind: "edit"; job: Job } | null
   >(null);
   const [statusMenu, setStatusMenu] = useState(false);
+
+  // EPIC-08 需求人管理
+  const [ownerModal, setOwnerModal] = useState<{
+    mode: "create" | "edit";
+    owner?: { id: string; name: string; wecom_userid?: string | null; email?: string | null; phone?: string | null };
+  } | null>(null);
+  const [ownerForm, setOwnerForm] = useState({
+    name: "",
+    wecom_userid: "",
+    email: "",
+    phone: "",
+  });
+
+  const { data: owners } = useQuery({
+    queryKey: ["job-owners"],
+    queryFn: () => fetchJSON<Owner[]>("/api/job-owners"),
+    enabled: !!id,
+  });
+  const { data: jobOwners } = useQuery({
+    queryKey: ["job", id, "owners"],
+    queryFn: () => fetchJSON<Owner[]>(`/api/jobs/${id}/owners`),
+    enabled: !!id,
+  });
+
+  const saveOwner = useMutation({
+    mutationFn: () => {
+      if (ownerModal?.mode === "edit") {
+        return fetchJSON(`/api/job-owners/${ownerModal.owner!.id}`, {
+          method: "PUT",
+          body: JSON.stringify(ownerForm),
+        });
+      }
+      return fetchJSON("/api/job-owners", {
+        method: "POST",
+        body: JSON.stringify(ownerForm),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["job-owners"] });
+      setOwnerModal(null);
+      setOwnerForm({ name: "", wecom_userid: "", email: "", phone: "" });
+    },
+  });
+
+  const deleteOwner = useMutation({
+    mutationFn: (ownerId: string) =>
+      fetchJSON(`/api/job-owners/${ownerId}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["job-owners"] }),
+  });
+
+  const attachOwner = useMutation({
+    mutationFn: (ownerId: string) => {
+      const current = jobOwners?.map((o) => o.id) ?? [];
+      const next = current.includes(ownerId)
+        ? current.filter((x) => x !== ownerId)
+        : [...current, ownerId];
+      return fetchJSON(`/api/jobs/${id}/owners`, {
+        method: "PUT",
+        body: JSON.stringify({ owner_ids: next }),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["job", id, "owners"] });
+    },
+  });
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["job", id],
@@ -299,6 +373,129 @@ export function JobDetail() {
         )}
       </div>
 
+      {/* 需求人 */}
+      <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[var(--color-text-tertiary)]" />
+            <h3 className="font-heading font-semibold text-base text-[var(--color-text-primary)]">
+              需求人
+            </h3>
+          </div>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setOwnerModal({ mode: "create" });
+              setOwnerForm({ name: "", wecom_userid: "", email: "", phone: "" });
+            }}
+          >
+            + 新增需求人
+          </Button>
+        </div>
+        <p className="text-[12px] text-[var(--color-text-tertiary)] font-body">
+          需求人是招聘需求的提出方(用人部门),可关联企业微信,接收面试 / Offer 通知。
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {(owners ?? []).map((o) => {
+            const attached = (jobOwners ?? []).some((x) => x.id === o.id);
+            return (
+              <span
+                key={o.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-body border ${
+                  attached
+                    ? "bg-[var(--color-success-soft)] border-[var(--color-border-subtle)] text-[var(--color-text-primary)]"
+                    : "bg-white border-[var(--color-border-subtle)] text-[var(--color-text-tertiary)]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => attachOwner.mutate(o.id)}
+                  className="inline-flex items-center gap-1"
+                  title={attached ? "点击移出本岗位" : "点击关联到本岗位"}
+                >
+                  <Check className={`w-3.5 h-3.5 ${attached ? "text-[var(--color-success)]" : "text-[var(--color-text-tertiary)]"}`} />
+                  {o.name}
+                  {o.wecom_userid && (
+                    <span className="text-[10px] text-[var(--color-text-tertiary)] font-mono">
+                      @{o.wecom_userid}
+                    </span>
+                  )}
+                </button>
+                <span className="w-px h-3 bg-[var(--color-border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOwnerModal({ mode: "edit", owner: o });
+                    setOwnerForm({
+                      name: o.name,
+                      wecom_userid: o.wecom_userid ?? "",
+                      email: o.email ?? "",
+                      phone: o.phone ?? "",
+                    });
+                  }}
+                  className="text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
+                  title="编辑"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      await confirm({
+                        title: "删除需求人?",
+                        description: `将删除「${o.name}」,其岗位关联一并移除。`,
+                        tone: "danger",
+                        confirmLabel: "删除",
+                      })
+                    ) {
+                      deleteOwner.mutate(o.id);
+                    }
+                  }}
+                  className="text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
+                  title="删除"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </span>
+            );
+          })}
+          {(owners ?? []).length === 0 && (
+            <span className="text-[13px] text-[var(--color-text-tertiary)] font-body">
+              还没有需求人。点击「新增需求人」创建。
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* 需求人新建/编辑弹窗 */}
+      {ownerModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-[440px] p-6 flex flex-col gap-4 shadow-xl">
+            <h3 className="font-heading font-semibold text-lg text-[var(--color-text-primary)]">
+              {ownerModal.mode === "edit" ? "编辑需求人" : "新增需求人"}
+            </h3>
+            <div className="flex flex-col gap-3">
+              <DetailField label="姓名" value={ownerForm.name} onChange={(v) => setOwnerForm((f) => ({ ...f, name: v }))} placeholder="如: 张需求" />
+              <DetailField label="企业微信 userid" value={ownerForm.wecom_userid} onChange={(v) => setOwnerForm((f) => ({ ...f, wecom_userid: v }))} placeholder="如: zhang_xu" />
+              <DetailField label="邮箱" value={ownerForm.email} onChange={(v) => setOwnerForm((f) => ({ ...f, email: v }))} placeholder="用于接收 Offer 邮件" />
+              <DetailField label="手机号" value={ownerForm.phone} onChange={(v) => setOwnerForm((f) => ({ ...f, phone: v }))} placeholder="可选" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setOwnerModal(null)}>
+                取消
+              </Button>
+              <Button
+                onClick={() => saveOwner.mutate()}
+                disabled={!ownerForm.name.trim() || saveOwner.isPending}
+              >
+                {saveOwner.isPending ? "保存中…" : "保存"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 岗位描述 */}
       <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-3">
         <h3 className="font-heading font-semibold text-base text-[var(--color-text-primary)]">
@@ -319,5 +516,31 @@ export function JobDetail() {
 
       <JobFormModal mode={editMode} onClose={() => setEditMode(null)} />
     </main>
+  );
+}
+
+function DetailField({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <label className="flex flex-col gap-1">
+      <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+        {label}
+      </span>
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+      />
+    </label>
   );
 }

@@ -112,17 +112,30 @@ def parse_resume_task(self: Any, resume_id: str) -> dict[str, Any]:
         resume.parse_status = "done"
         resume.parse_finished_at = _utcnow_naive()
 
+        # 文件名结构化画像落简历行(upload 阶段已写,这里兜底补齐/覆盖)
+        meta = parsed.meta
+        resume.job_title = meta.job_title or resume.job_title
+        resume.city = meta.city or resume.city
+        resume.salary = meta.salary or resume.salary
+        resume.work_years = meta.work_years or resume.work_years
+        resume.person_name = meta.person_name or resume.person_name
+
         # 候选人字段补全:upload 时写的是占位(name=name_hint or "未识别"),
-        # 这里把 email/phone 补上(若候选人当前还没填)。不动 name,避免
-        # 跟用户手工编辑过的覆盖。
+        # 这里把 email/phone 补上(若候选人当前还没填)。name 只在占位态
+        # (空 / "未识别" / 复合文件名串)时用干净人名覆盖,避免动用户手工编辑值。
         cand = db.get(Candidate, resume.candidate_id)
         if cand:
             if not cand.display_email and parsed.email:
                 cand.display_email = parsed.email
             if not cand.display_phone and parsed.phone:
                 cand.display_phone = parsed.phone
-            if cand.name in ("", "未识别") and parsed.name_hint:
-                cand.name = parsed.name_hint
+            if cand.name in ("", "未识别") and (meta.person_name or parsed.name_hint):
+                cand.name = meta.person_name or parsed.name_hint or cand.name
+            # 结构化画像兜底补齐(候选人行存「最近一份简历」的画像)
+            cand.job_title = meta.job_title or cand.job_title
+            cand.city = meta.city or cand.city
+            cand.salary = meta.salary or cand.salary
+            cand.work_years = meta.work_years or cand.work_years
 
         db.commit()
         logger.info(

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
+  Download,
   FileText,
   GitBranch,
   ListChecks,
@@ -16,14 +17,19 @@ import {
   Users,
   Video,
   X,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Modal } from "@/components/ui/modal";
 import { useConfirm } from "@/components/ui/confirm";
-import { ApiError, fetchJSON } from "@/lib/api";
+import {
+  ApiError,
+  fetchJSON,
+  downloadResumeFile,
+} from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatRelative } from "@/lib/format";
+import { cleanPersonName, formatRelative } from "@/lib/format";
 
 type TalentDetail = {
   id: string;
@@ -31,6 +37,11 @@ type TalentDetail = {
   display_email: string | null;
   display_phone: string | null;
   org_unit_id: string | null;
+  // 结构化画像(后端从简历文件名解析拆分;历史数据由迁移回填)
+  job_title: string | null;
+  city: string | null;
+  salary: string | null;
+  work_years: string | null;
   tags: string[];
   status: string;
   is_blacklisted: boolean;
@@ -100,6 +111,60 @@ type TimelineEvent = {
   ref: Record<string, string> | null;
 };
 
+type Round = {
+  id: string;
+  candidate_id: string;
+  job_id: string;
+  interview_id: string | null;
+  stage: string;
+  round_no: number;
+  status: string;
+  scheduled_at: string | null;
+  meeting_url: string | null;
+  meeting_no: string | null;
+  score: number | null;
+  summary: Record<string, unknown> | null;
+  created_at: string;
+};
+
+type Offer = {
+  id: string;
+  candidate_id: string;
+  job_id: string;
+  round_id: string | null;
+  status: string;
+  salary: string | null;
+  pay_date: string | null;
+  note: string | null;
+  sent_at: string | null;
+  responded_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+const ROUND_STAGE_LABEL: Record<string, string> = {
+  initial: "初试",
+  second: "复试",
+  final: "终试",
+};
+
+const ROUND_STATUS_LABEL: Record<string, string> = {
+  pending: "待安排",
+  scheduled: "已排期",
+  in_progress: "进行中",
+  passed: "通过",
+  failed: "未通过",
+  cancelled: "已取消",
+};
+
+const OFFER_STATUS_LABEL: Record<string, string> = {
+  draft: "拟发",
+  sent: "已发送",
+  accepted: "已接受",
+  rejected: "已拒绝",
+  expired: "已过期",
+};
+
 const STATUS_LABEL: Record<string, string> = {
   in_progress: "进行中",
   done: "已完成",
@@ -136,6 +201,68 @@ export function TalentDetail() {
     queryKey: ["talent-groups"],
     queryFn: () => fetchJSON<Group[]>("/api/talent-groups"),
   });
+  const { data: rounds } = useQuery<Round[]>({
+    queryKey: ["talent-rounds", id],
+    queryFn: () =>
+      fetchJSON<Round[]>(`/api/candidates/${id}/rounds`).catch(() => []),
+    enabled: !!id,
+  });
+  const { data: offers } = useQuery<Offer[]>({
+    queryKey: ["talent-offers", id],
+    queryFn: () =>
+      fetchJSON<Offer[]>(`/api/offers`).then((all) =>
+        all.filter((o) => o.candidate_id === id),
+      ),
+    enabled: !!id,
+  });
+
+  const [dlId, setDlId] = useState<string | null>(null);
+  const [dlErr, setDlErr] = useState<Record<string, string>>({});
+
+  async function handleDownload(r: ResumeRow) {
+    setDlErr((p) => {
+      const n = { ...p };
+      delete n[r.id];
+      return n;
+    });
+    setDlId(r.id);
+    try {
+      await downloadResumeFile(r.id, r.file_name);
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : "下载失败";
+      setDlErr((p) => ({ ...p, [r.id]: msg }));
+    } finally {
+      setDlId(null);
+    }
+  }
+
+  async function handlePreview(r: ResumeRow) {
+    setDlErr((p) => {
+      const n = { ...p };
+      delete n[r.id];
+      return n;
+    });
+    setDlId(r.id);
+    // 在点击事件内先开标签，避免异步获取文件后被浏览器拦截弹出窗口。
+    const tab = window.open("about:blank", "_blank");
+    try {
+      if (!tab) throw new ApiError(400, "新标签页被浏览器拦截，请允许弹出窗口后重试");
+      tab.opener = null;
+      tab.document.title = "正在加载简历…";
+      tab.document.body.textContent = "正在加载简历，请稍候…";
+      // 使用受限 HttpOnly 会话直接打开 PDF 响应，阅读器下载时可保留原文件名。
+      const { url } = await fetchJSON<{ url: string }>(
+        `/api/resumes/${r.id}/preview-session`, { method: "POST" },
+      );
+      if (!tab.closed) tab.location.replace(url);
+    } catch (e) {
+      tab?.close();
+      const msg = e instanceof ApiError ? e.message : "预览失败";
+      setDlErr((p) => ({ ...p, [r.id]: msg }));
+    } finally {
+      setDlId(null);
+    }
+  }
 
   if (isLoading) {
     return (
@@ -180,12 +307,12 @@ export function TalentDetail() {
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-start gap-4 min-w-0">
           <div className="w-12 h-12 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center text-base font-heading font-semibold shrink-0">
-            {c.name.slice(0, 2)}
+            {cleanPersonName(c.name).slice(0, 2)}
           </div>
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-heading font-semibold text-2xl text-[var(--color-text-primary)]">
-                {c.name}
+                {cleanPersonName(c.name)}
               </h2>
               {c.is_blacklisted ? (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)] font-body">
@@ -203,6 +330,24 @@ export function TalentDetail() {
               {c.display_email ?? "—"}
               {c.display_phone ? ` · ${c.display_phone}` : ""}
             </span>
+            {/* 结构化画像行:岗位 · 城市 · 薪资 · 年限(全部来自简历文件名解析) */}
+            {(c.job_title || c.city || c.salary || c.work_years) && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {c.job_title && (
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--color-accent-soft,var(--color-bg-subtle))] text-[12px] font-medium text-[var(--color-text-primary)] font-body">
+                    {c.job_title}
+                  </span>
+                )}
+                {[c.city, c.salary, c.work_years].filter(Boolean).map((v) => (
+                  <span
+                    key={v as string}
+                    className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-secondary)] font-body"
+                  >
+                    {v}
+                  </span>
+                ))}
+              </div>
+            )}
             <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
               入库 {formatRelative(c.created_at)}
               {c.last_active_at && ` · 最近活跃 ${formatRelative(c.last_active_at)}`}
@@ -249,12 +394,25 @@ export function TalentDetail() {
                     }`}
                   >
                     <div className="flex-1 flex flex-col gap-0.5 min-w-0">
-                      <span className="font-medium text-sm text-[var(--color-text-primary)]">
-                        {r.file_name}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void handlePreview(r);
+                        }}
+                        disabled={dlId === r.id}
+                        className="font-medium text-sm text-[var(--color-text-primary)] hover:underline text-left truncate disabled:opacity-50"
+                        title="在新标签页预览简历（不会下载）"
+                      >
+                        预览：{r.file_name}
+                      </button>
                       <span className="text-[11px] text-[var(--color-text-tertiary)]">
                         {r.source} · {formatRelative(r.created_at)} · {r.parse_status}
                       </span>
+                      {dlErr[r.id] && (
+                        <span className="text-[11px] text-red-500">{dlErr[r.id]}</span>
+                      )}
                       {r.skills.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-1">
                           {r.skills.slice(0, 8).map((s) => (
@@ -268,6 +426,23 @@ export function TalentDetail() {
                         </div>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void handleDownload(r);
+                      }}
+                      disabled={dlId === r.id}
+                      title="下载简历原文件"
+                      className="shrink-0 mt-0.5 p-1.5 rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)] disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      {dlId === r.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -351,6 +526,22 @@ export function TalentDetail() {
             )}
           </Section>
 
+          <RoundsCard
+            candidateId={c.id}
+            rounds={rounds ?? []}
+            jobs={c.matches.map((m) => ({ id: m.job_id, title: m.job_title }))}
+            canWrite={canWrite}
+            qc={qc}
+          />
+
+          <OffersCard
+            candidateId={c.id}
+            offers={offers ?? []}
+            jobs={c.matches.map((m) => ({ id: m.job_id, title: m.job_title }))}
+            canWrite={canWrite}
+            qc={qc}
+          />
+
           <NotesCard
             candidateId={c.id}
             notes={c.recent_notes}
@@ -407,6 +598,7 @@ export function TalentDetail() {
           )}
         </Section>
       </div>
+
     </main>
   );
 }
@@ -793,6 +985,359 @@ function NotesCard({
           ))}
         </ul>
       )}
+    </Section>
+  );
+}
+
+function RoundsCard({
+  candidateId,
+  rounds,
+  jobs,
+  canWrite,
+  qc,
+}: {
+  candidateId: string;
+  rounds: Round[];
+  jobs: { id: string; title: string | null }[];
+  canWrite: boolean;
+  qc: any;
+}) {
+  const [open, setOpen] = useState(false);
+  const [stage, setStage] = useState("initial");
+  const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
+  const [scheduledAt, setScheduledAt] = useState("");
+
+  const createRound = useMutation({
+    mutationFn: () =>
+      fetchJSON<Round>(
+        `/api/candidates/${candidateId}/jobs/${jobId}/round`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            stage,
+            round_no: rounds.filter((r) => r.stage === stage).length + 1,
+            scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
+      setOpen(false);
+      setScheduledAt("");
+    },
+  });
+
+  const updateStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      fetchJSON<Round>(`/api/rounds/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    },
+  });
+
+  const ordered = ["initial", "second", "final"];
+
+  return (
+    <Section icon={Video} title="面试轮次">
+      {rounds.length === 0 ? (
+        <Empty
+          icon={Video}
+          title="还没有面试轮次"
+          description="为候选人安排初试 / 复试 / 终试"
+        />
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {rounds.map((r) => (
+            <li
+              key={r.id}
+              className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
+            >
+              <span className="px-2 py-0.5 rounded text-[11px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+                {ROUND_STAGE_LABEL[r.stage] ?? r.stage}
+              </span>
+              <div className="flex-1 flex flex-col gap-0.5 min-w-0">
+                <span className="text-[13px] text-[var(--color-text-primary)] font-body">
+                  第 {r.round_no} 轮
+                </span>
+                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                  {ROUND_STATUS_LABEL[r.status] ?? r.status}
+                  {r.scheduled_at &&
+                    ` · ${new Date(r.scheduled_at).toLocaleString("zh-CN")}`}
+                  {r.score !== null && ` · 评分 ${r.score}`}
+                </span>
+              </div>
+              {canWrite && r.status === "pending" && (
+                <button
+                  type="button"
+                  onClick={() => updateStatus.mutate({ id: r.id, status: "scheduled" })}
+                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
+                >
+                  排期
+                </button>
+              )}
+              {canWrite && r.status === "scheduled" && (
+                <button
+                  type="button"
+                  onClick={() => updateStatus.mutate({ id: r.id, status: "in_progress" })}
+                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
+                >
+                  开始
+                </button>
+              )}
+              {canWrite &&
+                (r.status === "in_progress" || r.status === "scheduled") && (
+                  <button
+                    type="button"
+                    onClick={() => updateStatus.mutate({ id: r.id, status: "passed" })}
+                    className="text-[12px] text-[var(--color-success)] hover:underline shrink-0"
+                  >
+                    通过
+                  </button>
+                )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canWrite && (
+        <Button variant="secondary" onClick={() => setOpen(true)} className="self-start">
+          <Plus className="w-4 h-4" />
+          新增轮次
+        </Button>
+      )}
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="新增面试轮次"
+        description="为该候选人安排一轮面试"
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              岗位
+            </span>
+            <select
+              value={jobId}
+              onChange={(e) => setJobId(e.target.value)}
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            >
+              {jobs.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.title ?? "未知岗位"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              阶段
+            </span>
+            <select
+              value={stage}
+              onChange={(e) => setStage(e.target.value)}
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            >
+              {ordered.map((s) => (
+                <option key={s} value={s}>
+                  {ROUND_STAGE_LABEL[s]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              预约时间
+            </span>
+            <input
+              type="datetime-local"
+              value={scheduledAt}
+              onChange={(e) => setScheduledAt(e.target.value)}
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => createRound.mutate()}
+              disabled={!jobId || createRound.isPending}
+            >
+              {createRound.isPending ? "创建中…" : "创建"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </Section>
+  );
+}
+
+function OffersCard({
+  candidateId,
+  offers,
+  jobs,
+  canWrite,
+  qc,
+}: {
+  candidateId: string;
+  offers: Offer[];
+  jobs: { id: string; title: string | null }[];
+  canWrite: boolean;
+  qc: any;
+}) {
+  const [open, setOpen] = useState(false);
+  const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
+  const [salary, setSalary] = useState("");
+  const [note, setNote] = useState("");
+
+  const createOffer = useMutation({
+    mutationFn: () =>
+      fetchJSON<Offer>("/api/offers", {
+        method: "POST",
+        body: JSON.stringify({
+          candidate_id: candidateId,
+          job_id: jobId,
+          salary: salary || null,
+          note: note || null,
+        }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      setOpen(false);
+      setSalary("");
+      setNote("");
+    },
+  });
+
+  const updateStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      fetchJSON<Offer>(`/api/offers/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    },
+  });
+
+  return (
+    <Section icon={ClipboardList} title="Offer">
+      {offers.length === 0 ? (
+        <Empty
+          icon={ClipboardList}
+          title="还没有 Offer"
+          description="面试通过后可发起 Offer"
+        />
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {offers.map((o) => (
+            <li
+              key={o.id}
+              className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
+            >
+              <span className="px-2 py-0.5 rounded text-[11px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+                {OFFER_STATUS_LABEL[o.status] ?? o.status}
+              </span>
+              <div className="flex-1 flex flex-col gap-0.5 min-w-0">
+                <span className="text-[13px] text-[var(--color-text-primary)] font-body">
+                  {o.salary ?? "—"}
+                </span>
+                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                  {o.note ?? "无备注"}
+                </span>
+              </div>
+              {canWrite && o.status === "draft" && (
+                <button
+                  type="button"
+                  onClick={() => updateStatus.mutate({ id: o.id, status: "sent" })}
+                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
+                >
+                  发送
+                </button>
+              )}
+              {canWrite && o.status === "sent" && (
+                <button
+                  type="button"
+                  onClick={() => updateStatus.mutate({ id: o.id, status: "accepted" })}
+                  className="text-[12px] text-[var(--color-success)] hover:underline shrink-0"
+                >
+                  接受
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canWrite && (
+        <Button variant="secondary" onClick={() => setOpen(true)} className="self-start">
+          <Plus className="w-4 h-4" />
+          发起 Offer
+        </Button>
+      )}
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="发起 Offer"
+        description="填写薪酬,草拟 Offer 后发送"
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              岗位
+            </span>
+            <select
+              value={jobId}
+              onChange={(e) => setJobId(e.target.value)}
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            >
+              {jobs.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.title ?? "未知岗位"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              薪酬
+            </span>
+            <input
+              value={salary}
+              onChange={(e) => setSalary(e.target.value)}
+              placeholder="如: 30-50K"
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              备注
+            </span>
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder="如: 入职日期 / 试用期"
+              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => createOffer.mutate()}
+              disabled={!jobId || createOffer.isPending}
+            >
+              {createOffer.isPending ? "创建中…" : "创建"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </Section>
   );
 }

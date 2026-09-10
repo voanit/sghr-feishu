@@ -84,8 +84,14 @@ def fetch_call_counter(monkeypatch: pytest.MonkeyPatch):
     counter = {"fetch": 0, "parse": 0}
 
     def stub_fetch(**_kwargs):
+        from app.integrations.email.imap_collector import AttachmentFetchResult
+
         counter["fetch"] += 1
-        return []  # 0 封新邮件 — sync 后续不会写 Resume
+        return AttachmentFetchResult(
+            bundles=[],
+            last_uid=0,
+            uid_validity="test-uid-validity",
+        )  # 0 封新邮件 — sync 后续不会写 Resume
 
     def stub_parse(file_name, mime, data):  # noqa: ARG001
         counter["parse"] += 1

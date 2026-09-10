@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useQuery, type QueryKey } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { fetchJSON } from "@/lib/api";
@@ -107,6 +107,11 @@ export function usePagedQuery<T>(opts: PagedQueryOpts<T>): PagedQueryResult<T> {
 
   const queryKey: QueryKey = [...opts.key, { q, page, extra: extraEntries }];
 
+  // 防抖定时器句柄——必须放在稳定引用上,否则每次渲染重建的 setQ 会拿不到
+  // 上一次的 timer id,导致 clearTimeout 失效、多个定时器叠加把 q 反复回写,
+  // 受控输入框(尤其中文 IME)会出现吞字 / 跳光标。
+  const debounceRef = useRef<number | undefined>(undefined);
+
   const query = useQuery<Page<T>>({
     queryKey,
     queryFn: () => fetchJSON<Page<T>>(`${opts.url}?${queryString}`),
@@ -144,25 +149,25 @@ export function usePagedQuery<T>(opts: PagedQueryOpts<T>): PagedQueryResult<T> {
     patchParams((sp) => sp.delete(pageKey));
   }
 
-  // setQ — 外部直接传最新输入字符串,内部做 debounce,期间不触发网络
+  // setQ — 外部直接传最新输入字符串,内部做 debounce,期间不触发网络。
+  // 用 debounceRef 保存 timer 句柄,保证每次输入取消上一次定时器。
   function setQ(s: string) {
-    // 直接用 setTimeout 简化;重复调用的旧 timer 靠 effect 清;
-    // 这里用独立 queue 也行,但 UI 场景一次一个输入框,简单点
-    clearTimeout((setQ as unknown as { _t?: number })._t);
-    (setQ as unknown as { _t?: number })._t = window.setTimeout(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = window.setTimeout(() => {
       patchParams((sp) => {
         if (s) sp.set(qKey, s);
         else sp.delete(qKey);
         // q 变了必须回第 1 页,不然第 5 页被清空会摸不着头脑
         sp.delete(pageKey);
       });
+      debounceRef.current = undefined;
     }, Q_DEBOUNCE_MS);
   }
 
   // 组件卸载时清 debounce,避免在已卸载组件里 setSearchParams
   useEffect(() => {
     return () => {
-      clearTimeout((setQ as unknown as { _t?: number })._t);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

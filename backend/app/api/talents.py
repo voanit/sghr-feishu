@@ -44,8 +44,10 @@ from app.domain.models import (
     User,
 )
 from app.infra.db import get_db
+from app.infra.storage import build_object_store
 from app.services.audit import write_audit
 from app.services.permissions import (
+    PERM_DELETE_RESUMES,
     PERM_VIEW_REPORTS,
     PERM_WRITE_RESUMES,
     apply_org_filter,
@@ -58,6 +60,19 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/talents", tags=["talents"])
 groups_router = APIRouter(prefix="/talent-groups", tags=["talents"])
+
+# 招聘阶段(人工维护)。与 candidates.status(active/archived)、
+# interviews.status(单场面试事实)语义独立,前端展示中文标签。
+STAGES: tuple[str, ...] = (
+    "pending_contact",  # 待沟通
+    "contacted",  # 已沟通
+    "scheduled",  # 已约面
+    "interviewing",  # 面试中
+    "passed",  # 已通过
+    "rejected",  # 已淘汰
+    "offer_pending",  # 待入职
+    "onboarded",  # 已入职
+)
 
 
 def _utcnow_naive() -> datetime:
@@ -91,6 +106,20 @@ class TagsIn(BaseModel):
         return out
 
 
+class StageIn(BaseModel):
+    """人工设置候选人招聘阶段,仅接受 STAGES 内的取值。"""
+
+    stage: str
+
+    @field_validator("stage")
+    @classmethod
+    def _known_stage(cls, v: str) -> str:
+        s = (v or "").strip()
+        if s not in STAGES:
+            raise ValueError(f"未知招聘阶段: {s}")
+        return s
+
+
 class BlacklistIn(BaseModel):
     reason: str = Field(default="", max_length=512)
 
@@ -119,8 +148,15 @@ class TalentListItem(BaseModel):
     display_email: str | None
     display_phone: str | None
     org_unit_id: str | None
+    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    job_title: str | None = None
+    city: str | None = None
+    salary: str | None = None
+    work_years: str | None = None
     tags: list[str]
     status: str
+    # 人工维护的招聘阶段,见 STAGES
+    stage: str
     is_blacklisted: bool
     blacklist_reason: str | None
     last_active_at: datetime | None
@@ -131,6 +167,7 @@ class TalentListItem(BaseModel):
     last_interview_at: datetime | None
     top_match_job_title: str | None
     top_match_score: int | None
+    groups: list[str] = []
 
 
 class TalentDetail(BaseModel):
@@ -139,8 +176,15 @@ class TalentDetail(BaseModel):
     display_email: str | None
     display_phone: str | None
     org_unit_id: str | None
+    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    job_title: str | None = None
+    city: str | None = None
+    salary: str | None = None
+    work_years: str | None = None
     tags: list[str]
     status: str
+    # 人工维护的招聘阶段,见 STAGES
+    stage: str
     is_blacklisted: bool
     blacklist_reason: str | None
     blacklisted_at: datetime | None
@@ -265,6 +309,7 @@ def list_talents(
     tag: str | None = Query(default=None, description="标签精确匹配"),
     group_id: str | None = Query(default=None, description="所属分组 id"),
     blacklisted: bool | None = Query(default=None, description="是否黑名单"),
+    stage: str | None = Query(default=None, description="招聘阶段精确匹配"),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> PageOut[TalentListItem]:
@@ -287,6 +332,10 @@ def list_talents(
         stmt = stmt.where(Candidate.is_blacklisted.is_(True))
     elif blacklisted is False:
         stmt = stmt.where(Candidate.is_blacklisted.is_(False))
+    if stage:
+        if stage not in STAGES:
+            raise HTTPException(400, f"未知招聘阶段: {stage}")
+        stmt = stmt.where(Candidate.stage == stage)
     if group_id:
         # exists 子查询:候选人在指定分组里
         sub = select(CandidateGroupMember.candidate_id).where(
@@ -373,6 +422,17 @@ def list_talents(
         top_match_map[cid] = (jid, int(score))
     job_titles = _bulk_job_titles(db, {jid for jid, _ in top_match_map.values()})
 
+    # 分组名 — 列表页要展示候选人所属分组,一次批量查出,避免前端逐个详情请求
+    group_name_rows = db.execute(
+        select(CandidateGroupMember.candidate_id, CandidateGroup.name)
+        .join(CandidateGroup, CandidateGroup.id == CandidateGroupMember.group_id)
+        .where(CandidateGroupMember.candidate_id.in_(cand_ids))
+        .order_by(CandidateGroup.created_at.asc())
+    ).all()
+    groups_map: dict[str, list[str]] = {}
+    for cid, gname in group_name_rows:
+        groups_map.setdefault(cid, []).append(gname)
+
     items = [
         TalentListItem(
             id=r.id,
@@ -380,8 +440,13 @@ def list_talents(
             display_email=r.display_email,
             display_phone=r.display_phone,
             org_unit_id=r.org_unit_id,
+            job_title=r.job_title,
+            city=r.city,
+            salary=r.salary,
+            work_years=r.work_years,
             tags=list(r.tags or []),
             status=r.status,
+            stage=r.stage,
             is_blacklisted=r.is_blacklisted,
             blacklist_reason=r.blacklist_reason,
             last_active_at=r.last_active_at,
@@ -396,6 +461,7 @@ def list_talents(
                 else None
             ),
             top_match_score=top_match_map[r.id][1] if r.id in top_match_map else None,
+            groups=groups_map.get(r.id, []),
         )
         for r in rows
     ]
@@ -448,7 +514,7 @@ def get_talent(
     job_ids.update(m.job_id for m, _ in matches)
     titles = _bulk_job_titles(db, job_ids)
 
-    group_rows = db.execute(
+    group_rows = db.scalars(
         select(CandidateGroup)
         .join(
             CandidateGroupMember,
@@ -484,8 +550,13 @@ def get_talent(
         display_email=c.display_email,
         display_phone=c.display_phone,
         org_unit_id=c.org_unit_id,
+        job_title=c.job_title,
+        city=c.city,
+        salary=c.salary,
+        work_years=c.work_years,
         tags=list(c.tags or []),
         status=c.status,
+        stage=c.stage,
         is_blacklisted=c.is_blacklisted,
         blacklist_reason=c.blacklist_reason,
         blacklisted_at=c.blacklisted_at,
@@ -667,6 +738,44 @@ def set_tags(
     return {"tags": list(c.tags or [])}
 
 
+# ============ 招聘阶段 ============
+
+
+@router.put(
+    "/{candidate_id}/stage",
+    dependencies=[Depends(require_permission(PERM_WRITE_RESUMES))],
+)
+def set_stage(
+    candidate_id: str,
+    body: StageIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict[str, str]:
+    """人工设置候选人招聘阶段(面试进度)。
+
+    只改 ``stage`` 这一列,不触碰 ``status``(档案生命周期)与面试记录,
+    避免人工标记覆盖面试事实。变更写审计便于回溯是谁改的进度。
+    """
+    c = _get_candidate(db, candidate_id=candidate_id, current=current)
+    before = c.stage
+    if before == body.stage:
+        return {"stage": c.stage}
+    c.stage = body.stage
+    _touch_last_active(c)
+    write_audit(
+        db,
+        actor=current,
+        entity_type="candidate",
+        entity_id=c.id,
+        action="update_stage",
+        detail={"before": before, "after": body.stage},
+        request=request,
+    )
+    db.commit()
+    return {"stage": c.stage}
+
+
 # ============ blacklist ============
 
 
@@ -732,6 +841,46 @@ def remove_blacklist(
     )
     db.commit()
     return {"is_blacklisted": False}
+
+
+@router.delete(
+    "/{candidate_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_permission(PERM_DELETE_RESUMES))],
+)
+async def delete_candidate(
+    candidate_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> None:
+    """删除单个候选人及其关联数据(简历/面试/分组/备注,外键 CASCADE)。
+
+    设计:
+    - 先删简历的对象存储文件(数据库外不归 DB 管),再删 candidates 记录,
+      其余关联由 CASCADE 自动清理。
+    - 审计落 ``candidate/delete``。
+    """
+    c = _get_candidate(db, candidate_id=candidate_id, current=current)
+
+    # 1. 先删该候选人名下的简历对象存储文件(数据库外的实体)
+    for r in db.scalars(select(Resume).where(Resume.candidate_id == c.id)).all():
+        try:
+            await build_object_store().delete(r.storage_key)
+        except Exception as e:  # noqa: BLE001 — 存储删除失败不阻塞 DB 删除
+            logger.warning("删除候选人 %s 存储对象失败 resume=%s err=%s", c.id, r.id, e)
+
+    write_audit(
+        db,
+        actor=current,
+        entity_type="candidate",
+        entity_id=c.id,
+        action="delete",
+        detail={"name": c.name},
+        request=request,
+    )
+    db.delete(c)
+    db.commit()
 
 
 # ============ notes ============

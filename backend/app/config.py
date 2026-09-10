@@ -95,6 +95,8 @@ class Settings(BaseSettings):
     # ---- 邮箱后台同步 ----
     # 每隔多少秒拉一次所有启用的邮箱账户。<=0 表示禁用后台同步, 仅支持 UI 手动触发。
     email_sync_interval_seconds: int = 300
+    # IMAP 建连和读写超时,避免邮箱服务器无响应时手动同步永久转圈。
+    email_sync_imap_timeout_seconds: int = 60
 
     # ---- 分布式锁 (Redis SET NX PX) ----
     # 单账户锁 TTL: 覆盖一次 sync_account 最坏耗时 (200 封邮件 + 30MB 附件解析)
