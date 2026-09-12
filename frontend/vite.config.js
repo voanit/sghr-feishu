@@ -13,7 +13,7 @@ export default defineConfig({
     },
     server: {
         host: "0.0.0.0",
-        port: 5173,
+        port: 8888,
         proxy: {
             "/api": {
                 target: (_a = process.env.VITE_API_PROXY) !== null && _a !== void 0 ? _a : "http://backend:8000",
