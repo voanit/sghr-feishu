@@ -60,8 +60,9 @@ class CandidateOut(BaseModel):
     name: str
     display_email: str | None
     display_phone: str | None
-    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    # 结构化画像及最近一份简历对应的真实应聘岗位。
     job_title: str | None = None
+    applied_job_id: str | None = None
     city: str | None = None
     salary: str | None = None
     work_years: str | None = None
@@ -79,8 +80,9 @@ class ResumeOut(BaseModel):
     # pending / parsing / done / failed,UI 据此显示"解析中"/"解析失败"
     parse_status: str
     parse_error: str | None = None
-    # 这份简历自己的画像(来自文件名解析)
+    # 这份简历自己的画像及真实应聘岗位(来自文件名解析)
     job_title: str | None = None
+    applied_job_id: str | None = None
     city: str | None = None
     salary: str | None = None
     work_years: str | None = None
@@ -109,6 +111,7 @@ def _serialize(r: Resume, c: Candidate) -> ResumeOut:
             display_email=c.display_email,
             display_phone=c.display_phone,
             job_title=c.job_title,
+            applied_job_id=c.applied_job_id,
             city=c.city,
             salary=c.salary,
             work_years=c.work_years,
@@ -117,6 +120,7 @@ def _serialize(r: Resume, c: Candidate) -> ResumeOut:
         parse_status=r.parse_status,
         parse_error=r.parse_error,
         job_title=r.job_title,
+        applied_job_id=r.applied_job_id,
         city=r.city,
         salary=r.salary,
         work_years=r.work_years,
@@ -138,6 +142,7 @@ def _serialize_detail(r: Resume, c: Candidate) -> ResumeDetailOut:
             display_email=c.display_email,
             display_phone=c.display_phone,
             job_title=c.job_title,
+            applied_job_id=c.applied_job_id,
             city=c.city,
             salary=c.salary,
             work_years=c.work_years,
@@ -149,6 +154,7 @@ def _serialize_detail(r: Resume, c: Candidate) -> ResumeDetailOut:
         email=pd.get("email"),
         phone=pd.get("phone"),
         job_title=r.job_title,
+        applied_job_id=r.applied_job_id,
         city=r.city,
         salary=r.salary,
         work_years=r.work_years,
@@ -214,6 +220,7 @@ async def upload(
         city=meta.city if meta else None,
         salary=meta.salary if meta else None,
         work_years=meta.work_years if meta else None,
+        actor_user_id=current.id,
     )
 
     # 4. 简历入库 (parse_status=pending,等 worker 跑全文解析)
@@ -232,8 +239,10 @@ async def upload(
             "skills": [],
             "name_hint": quick.name_hint if quick else None,
         },
-        # 文件名解析出的结构化画像留档在简历行(候选人行由 upsert 更新)
+        # 文件名解析出的结构化画像及真实应聘岗位留档在简历行。
         job_title=meta.job_title if meta else None,
+        # 无岗位名的新简历不能误继承候选人上一份简历的岗位。
+        applied_job_id=candidate.applied_job_id if meta and meta.job_title else None,
         city=meta.city if meta else None,
         salary=meta.salary if meta else None,
         work_years=meta.work_years if meta else None,

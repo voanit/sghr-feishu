@@ -26,8 +26,10 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    false as sql_false,
     func,
+)
+from sqlalchemy import (
+    false as sql_false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -79,6 +81,9 @@ class OrgUnit(Base):
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "wecom_userid", name="uq_users_tenant_wecom_userid"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     tenant_id: Mapped[str] = mapped_column(
@@ -107,6 +112,8 @@ class User(Base):
     external_subject: Mapped[str | None] = mapped_column(
         String(256), nullable=True, index=True
     )
+    # 企业微信成员账号，仅用于内部面试官协作，不与候选人建立企微联系人关系。
+    wecom_userid: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
@@ -228,6 +235,10 @@ class Candidate(Base):
     # name 存干净人名,岗位/城市/薪资/年限各归各位。全部可空 — 历史行
     # 由迁移回填,新行由解析器写入。
     job_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 最近一份简历对应的真实应聘岗位；岗位删除时保留 job_title 文字证据。
+    applied_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     city: Mapped[str | None] = mapped_column(String(64), nullable=True)
     salary: Mapped[str | None] = mapped_column(String(64), nullable=True)
     work_years: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -284,6 +295,10 @@ class Resume(Base):
     # 一个候选人可传多份简历(不同岗位),元数据留在每份简历上,
     # 候选人行的字段只反映「最近一份」的画像,互不覆盖证据。
     job_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 文件名岗位解析后创建/复用的真实岗位；SET NULL 避免删岗位时删掉简历证据。
+    applied_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     city: Mapped[str | None] = mapped_column(String(64), nullable=True)
     salary: Mapped[str | None] = mapped_column(String(64), nullable=True)
     work_years: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -670,6 +685,130 @@ class SSOConfig(Base):
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class WeComIntegrationConfig(Base):
+    """租户级企业微信自建应用配置。
+
+    企业 ID、应用 ID 可明文保存；应用 Secret 必须 Fernet 密文落库。该配置只服务
+    企业内部面试官协作，候选人不会成为企业微信成员或日程参与人。
+    """
+
+    __tablename__ = "wecom_integration_configs"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", name="uq_wecom_integration_configs_tenant_id"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    corp_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class WeComInternalGroup(Base):
+    """HR 可选的企业内部面试官群。
+
+    MVP 由管理员手工登记群机器人 Webhook；``provider`` 为后续 API 机器人自动发现
+    会话保留扩展位。Webhook 含密钥，必须加密存储且 API 仅返回是否已配置。
+    """
+
+    __tablename__ = "wecom_internal_groups"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_wecom_groups_tenant_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="webhook"
+    )
+    webhook_url_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_chat_id_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class WeComSendRecord(Base):
+    """企业微信动作发送记录。
+
+    记录群发简历、创建日程、发送 Offer 等外部动作的受理结果，不保存 Secret、
+    Webhook、邮件正文或简历原文。``payload_summary`` 只放可审计的非敏感摘要。
+    """
+
+    __tablename__ = "wecom_send_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "action",
+            "idempotency_key",
+            name="uq_wecom_send_records_idempotency",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    action: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    # 同一租户、同一企微动作内唯一；失败重试复用原记录并只补发未成功步骤。
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    candidate_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("candidates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    resume_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    group_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("wecom_internal_groups.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    external_reference_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), index=True
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()

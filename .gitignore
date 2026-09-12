@@ -2,6 +2,11 @@
 __pycache__/
 *.py[cod]
 
+# Frontend dependencies and build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
 # Local verification artifacts and database snapshots
 deploy/*.png
 deploy/backups/

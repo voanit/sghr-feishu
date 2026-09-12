@@ -11,20 +11,18 @@
 - ``job_title`` / ``city`` / ``salary`` / ``work_years`` 来自简历文件名解析
   (见 ``resume_parser.parse_filename_meta``);候选人行存「最近一次上传」的画像,
   每份简历自己的画像落在 ``resumes`` 行上,互不覆盖证据。
-- 自动分组改从结构化 ``job_title`` 读取;旧复合姓名前缀仅作兜底。
+- ``job_title`` 同时解析为真实 ``Job``；同名岗位不存在时创建待完善草稿岗位，
+  候选人记录最近一份简历对应的 ``applied_job_id``。
 """
 from __future__ import annotations
 
 import hashlib
-import logging
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.domain.models import Candidate
-from app.services.auto_group import auto_group_candidate_by_name
-
-logger = logging.getLogger(__name__)
+from app.services.application_jobs import resolve_application_job
 
 
 def _hash(value: str | None, salt: str) -> str | None:
@@ -45,6 +43,7 @@ def upsert_candidate(
     city: str | None = None,
     salary: str | None = None,
     work_years: str | None = None,
+    actor_user_id: str | None = None,
 ) -> Candidate:
     e_hash = _hash(email, tenant_id)
     p_hash = _hash(phone, tenant_id)
@@ -59,12 +58,21 @@ def upsert_candidate(
     if matchers:
         candidate = db.scalars(stmt.where(or_(*matchers)).limit(1)).first()
 
+    application_job = resolve_application_job(
+        db,
+        tenant_id=tenant_id,
+        job_title=job_title,
+        org_unit_id=candidate.org_unit_id if candidate is not None else org_unit_id,
+        actor_user_id=actor_user_id,
+    )
+
     if candidate is None:
         candidate = Candidate(
             tenant_id=tenant_id,
             org_unit_id=org_unit_id,
             name=name,
             job_title=job_title,
+            applied_job_id=application_job.id if application_job else None,
             city=city,
             salary=salary,
             work_years=work_years,
@@ -75,11 +83,6 @@ def upsert_candidate(
         )
         db.add(candidate)
         db.flush()
-        # 优先按结构化岗位自动分组;名字前缀兜底(auto_group 内部处理)
-        try:
-            auto_group_candidate_by_name(db, candidate=candidate)
-        except Exception:  # noqa: BLE001 — 自动分组失败不应阻塞候选人创建主链路
-            logger.exception("自动分组失败 candidate=%s", candidate.id)
         return candidate
 
     # 合并:用最新一次解析的画像覆盖展示信息(简历行各自留档,这里只更新候选人汇总)。
@@ -96,6 +99,7 @@ def upsert_candidate(
     # 画像字段:新一轮上传带出非空值才覆盖(空解析不抹掉旧画像)
     if job_title:
         candidate.job_title = job_title
+        candidate.applied_job_id = application_job.id if application_job else None
     if city:
         candidate.city = city
     if salary:

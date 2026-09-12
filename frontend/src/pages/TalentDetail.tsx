@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Ban,
+  Briefcase,
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
@@ -12,7 +13,7 @@ import {
   ListChecks,
   MessageCircle,
   Plus,
-  Sparkles,
+  Send,
   Tag,
   Users,
   Video,
@@ -22,6 +23,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Modal } from "@/components/ui/modal";
+import { Select } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm";
 import {
   ApiError,
@@ -30,6 +32,8 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cleanPersonName, formatRelative } from "@/lib/format";
+import { PERM } from "@/lib/roles";
+import { STAGE_OPTIONS, stageBadgeClass } from "@/lib/stage";
 
 type TalentDetail = {
   id: string;
@@ -37,13 +41,17 @@ type TalentDetail = {
   display_email: string | null;
   display_phone: string | null;
   org_unit_id: string | null;
-  // 结构化画像(后端从简历文件名解析拆分;历史数据由迁移回填)
+  // 最近一份简历的原始岗位文字及真实应聘岗位。
   job_title: string | null;
+  applied_job_id: string | null;
+  applied_job_title: string | null;
   city: string | null;
   salary: string | null;
   work_years: string | null;
   tags: string[];
   status: string;
+  /** 招聘阶段（人工维护），取值见 lib/stage.ts */
+  stage: string;
   is_blacklisted: boolean;
   blacklist_reason: string | null;
   blacklisted_at: string | null;
@@ -53,13 +61,15 @@ type TalentDetail = {
   resumes: ResumeRow[];
   interviews: InterviewRow[];
   matches: MatchRow[];
-  groups: { id: string; name: string; description: string | null }[];
   recent_notes: NoteRow[];
 };
 
 type ResumeRow = {
   id: string;
   file_name: string;
+  job_title: string | null;
+  applied_job_id: string | null;
+  applied_job_title: string | null;
   source: string;
   parse_status: string;
   created_at: string;
@@ -96,11 +106,32 @@ type NoteRow = {
   created_at: string;
 };
 
-type Group = {
+type WeComGroup = {
   id: string;
   name: string;
-  description: string | null;
-  member_count: number;
+  provider: string;
+  webhook_set: boolean;
+  is_enabled: boolean;
+};
+
+type WeComOwner = {
+  id: string;
+  name: string;
+  is_wecom_bound: boolean;
+};
+
+type WeComJobReadiness = {
+  job_id: string;
+  job_title: string;
+  owners: WeComOwner[];
+};
+
+type ResumeShareResult = {
+  record_id: string;
+  status: "processing" | "failed" | "success";
+  duplicate: boolean;
+  message: string;
+  steps: { name: "card" | "upload" | "file"; status: string; error: string | null }[];
 };
 
 type TimelineEvent = {
@@ -171,6 +202,18 @@ const STATUS_LABEL: Record<string, string> = {
   abandoned: "已放弃",
 };
 
+const RESUME_SHARE_STEP_LABEL: Record<string, string> = {
+  card: "候选人摘要",
+  upload: "上传原简历",
+  file: "发送原简历",
+};
+
+function newIdempotencyKey() {
+  return typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `resume-share-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 const KIND_LABEL: Record<string, { label: string; tone: string }> = {
   candidate_created: { label: "候选人入库", tone: "neutral" },
   resume_upload: { label: "简历上传", tone: "neutral" },
@@ -178,16 +221,19 @@ const KIND_LABEL: Record<string, { label: string; tone: string }> = {
   interview_done: { label: "面试完成", tone: "success" },
   note: { label: "备注", tone: "neutral" },
   blacklisted: { label: "加入黑名单", tone: "danger" },
-  group_join: { label: "加入分组", tone: "info" },
+  // 旧分组事件只为历史时间线保留，不再作为候选人当前归属入口。
+  group_join: { label: "历史分组", tone: "neutral" },
 };
 
 export function TalentDetail() {
   const { id = "" } = useParams<{ id: string }>();
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
   const canWrite =
     user?.role === "admin" || user?.role === "hr";
+  const canSetStage = hasPermission(PERM.WRITE_RESUMES);
 
   const qc = useQueryClient();
+  const [stageError, setStageError] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery<TalentDetail>({
     queryKey: ["talent", id],
@@ -196,10 +242,6 @@ export function TalentDetail() {
   const { data: timeline } = useQuery<TimelineEvent[]>({
     queryKey: ["talent-timeline", id],
     queryFn: () => fetchJSON<TimelineEvent[]>(`/api/talents/${id}/timeline`),
-  });
-  const { data: allGroups } = useQuery<Group[]>({
-    queryKey: ["talent-groups"],
-    queryFn: () => fetchJSON<Group[]>("/api/talent-groups"),
   });
   const { data: rounds } = useQuery<Round[]>({
     queryKey: ["talent-rounds", id],
@@ -214,6 +256,35 @@ export function TalentDetail() {
         all.filter((o) => o.candidate_id === id),
       ),
     enabled: !!id,
+  });
+
+  const setTalentStage = useMutation({
+    mutationFn: (stage: string) =>
+      fetchJSON<{ stage: string }>(`/api/talents/${id}/stage`, {
+        method: "PUT",
+        body: JSON.stringify({ stage }),
+      }),
+    onMutate: async (stage) => {
+      setStageError(null);
+      await qc.cancelQueries({ queryKey: ["talent", id] });
+      const previous = qc.getQueryData<TalentDetail>(["talent", id]);
+      // 详情头部立即反馈选择结果；接口失败时恢复原状态。
+      qc.setQueryData<TalentDetail>(["talent", id], (old) =>
+        old ? { ...old, stage } : old,
+      );
+      return { previous };
+    },
+    onError: (error: unknown, _stage, context) => {
+      if (context?.previous) {
+        qc.setQueryData(["talent", id], context.previous);
+      }
+      setStageError(error instanceof ApiError ? error.message : "状态更新失败");
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["talent", id] });
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    },
   });
 
   const [dlId, setDlId] = useState<string | null>(null);
@@ -292,7 +363,25 @@ export function TalentDetail() {
   }
 
   const c = data;
-  const inGroupIds = new Set(c.groups.map((g) => g.id));
+  const candidateJobs = Array.from(
+    new Map(
+      [
+        ...(c.applied_job_id
+          ? [{ id: c.applied_job_id, title: c.applied_job_title ?? c.job_title }]
+          : []),
+        // 同一候选人的历史简历可能对应不同岗位，后续面试与 Offer 均应可选。
+        ...c.resumes.flatMap((resume) =>
+          resume.applied_job_id
+            ? [{
+                id: resume.applied_job_id,
+                title: resume.applied_job_title ?? resume.job_title,
+              }]
+            : [],
+        ),
+        ...c.matches.map((m) => ({ id: m.job_id, title: m.job_title })),
+      ].map((job) => [job.id, job]),
+    ).values(),
+  );
 
   return (
     <main className="p-8 flex flex-col gap-6 max-w-[1200px] mx-auto w-full">
@@ -325,19 +414,60 @@ export function TalentDetail() {
                   活跃
                 </span>
               )}
+              <span
+                className="hidden sm:block w-px h-5 bg-[var(--color-border-subtle)] mx-1"
+                aria-hidden="true"
+              />
+              <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+                招聘状态
+              </span>
+              {canSetStage ? (
+                <Select
+                  value={c.stage}
+                  onChange={(stage) => setTalentStage.mutate(stage)}
+                  options={STAGE_OPTIONS}
+                  disabled={setTalentStage.isPending}
+                  className="w-[132px] [&>button]:h-8 [&>button]:rounded-md [&>button]:px-2.5 [&>button]:text-[12px]"
+                  trailing={
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${stageBadgeClass(c.stage)}`}
+                      aria-hidden="true"
+                    />
+                  }
+                />
+              ) : (
+                <span
+                  className={`inline-flex px-2 py-1 rounded text-[11px] font-medium ${stageBadgeClass(c.stage)}`}
+                >
+                  {STAGE_OPTIONS.find((option) => option.value === c.stage)?.label ?? c.stage}
+                </span>
+              )}
             </div>
             <span className="text-[13px] text-[var(--color-text-secondary)] font-body">
               {c.display_email ?? "—"}
               {c.display_phone ? ` · ${c.display_phone}` : ""}
             </span>
-            {/* 结构化画像行:岗位 · 城市 · 薪资 · 年限(全部来自简历文件名解析) */}
-            {(c.job_title || c.city || c.salary || c.work_years) && (
+            {stageError && (
+              <span className="text-[11px] text-[var(--color-danger)] font-body">
+                {stageError}
+              </span>
+            )}
+            {/* 当前应聘岗位来自真实 Job；城市、薪资、年限保留简历文件名画像。 */}
+            {(c.applied_job_title || c.job_title || c.city || c.salary || c.work_years) && (
               <div className="flex items-center gap-1.5 flex-wrap">
-                {c.job_title && (
-                  <span className="px-2 py-0.5 rounded-md bg-[var(--color-accent-soft,var(--color-bg-subtle))] text-[12px] font-medium text-[var(--color-text-primary)] font-body">
+                {c.applied_job_id ? (
+                  <Link
+                    to={`/jobs/${c.applied_job_id}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--color-accent-soft,var(--color-bg-subtle))] text-[12px] font-medium text-[var(--color-text-primary)] font-body hover:underline"
+                  >
+                    <Briefcase className="w-3 h-3" />
+                    {c.applied_job_title ?? c.job_title ?? "未命名岗位"}
+                  </Link>
+                ) : c.job_title ? (
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] font-medium text-[var(--color-text-primary)] font-body">
                     {c.job_title}
                   </span>
-                )}
+                ) : null}
                 {[c.city, c.salary, c.work_years].filter(Boolean).map((v) => (
                   <span
                     key={v as string}
@@ -367,13 +497,9 @@ export function TalentDetail() {
 
           <BlacklistCard cand={c} canWrite={canWrite} qc={qc} />
 
-          <GroupsCard
-            candidateId={c.id}
-            allGroups={allGroups ?? []}
-            joined={inGroupIds}
-            canWrite={canWrite}
-            qc={qc}
-          />
+          <ApplicationJobCard candidate={c} />
+
+          {canSetStage && <ResumeShareCard candidate={c} />}
 
           <Section icon={FileText} title="简历版本">
             {c.resumes.length === 0 ? (
@@ -410,6 +536,21 @@ export function TalentDetail() {
                       <span className="text-[11px] text-[var(--color-text-tertiary)]">
                         {r.source} · {formatRelative(r.created_at)} · {r.parse_status}
                       </span>
+                      {(r.applied_job_title || r.job_title) && (
+                        <span className="text-[11px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
+                          应聘岗位：
+                          {r.applied_job_id ? (
+                            <Link
+                              to={`/jobs/${r.applied_job_id}`}
+                              className="font-medium text-[var(--color-text-primary)] hover:underline"
+                            >
+                              {r.applied_job_title ?? r.job_title}
+                            </Link>
+                          ) : (
+                            r.job_title
+                          )}
+                        </span>
+                      )}
                       {dlErr[r.id] && (
                         <span className="text-[11px] text-red-500">{dlErr[r.id]}</span>
                       )}
@@ -529,7 +670,7 @@ export function TalentDetail() {
           <RoundsCard
             candidateId={c.id}
             rounds={rounds ?? []}
-            jobs={c.matches.map((m) => ({ id: m.job_id, title: m.job_title }))}
+            jobs={candidateJobs}
             canWrite={canWrite}
             qc={qc}
           />
@@ -537,7 +678,7 @@ export function TalentDetail() {
           <OffersCard
             candidateId={c.id}
             offers={offers ?? []}
-            jobs={c.matches.map((m) => ({ id: m.job_id, title: m.job_title }))}
+            jobs={candidateJobs}
             canWrite={canWrite}
             qc={qc}
           />
@@ -843,74 +984,294 @@ function BlacklistCard({
   );
 }
 
-function GroupsCard({
-  candidateId,
-  allGroups,
-  joined,
-  canWrite,
-  qc,
-}: {
-  candidateId: string;
-  allGroups: Group[];
-  joined: Set<string>;
-  canWrite: boolean;
-  qc: any;
-}) {
-  const addMember = useMutation({
-    mutationFn: (groupId: string) =>
-      fetchJSON(`/api/talent-groups/${groupId}/members`, {
-        method: "POST",
-        body: JSON.stringify({ candidate_ids: [candidateId] }),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["talent", candidateId] });
-      qc.invalidateQueries({ queryKey: ["talent-timeline", candidateId] });
-      qc.invalidateQueries({ queryKey: ["talent-groups"] });
-    },
+function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
+  const [open, setOpen] = useState(false);
+  const [resumeId, setResumeId] = useState("");
+  const [groupId, setGroupId] = useState("");
+  const [ownerIds, setOwnerIds] = useState<string[]>([]);
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
+  const [result, setResult] = useState<ResumeShareResult | null>(null);
+
+  const selectedResume = candidate.resumes.find((resume) => resume.id === resumeId);
+  const jobId = selectedResume?.applied_job_id ?? "";
+  const sendableResumes = candidate.resumes.filter((resume) => resume.applied_job_id);
+  const {
+    data: groups = [],
+    isLoading: groupsLoading,
+    error: groupsError,
+  } = useQuery<WeComGroup[]>({
+    queryKey: ["wecom-groups", "enabled"],
+    queryFn: () => fetchJSON<WeComGroup[]>("/api/wecom/groups?enabled_only=true"),
+    enabled: open,
   });
-  const removeMember = useMutation({
-    mutationFn: (groupId: string) =>
-      fetchJSON(
-        `/api/talent-groups/${groupId}/members/${candidateId}`,
-        { method: "DELETE" },
-      ),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["talent", candidateId] });
-      qc.invalidateQueries({ queryKey: ["talent-timeline", candidateId] });
-      qc.invalidateQueries({ queryKey: ["talent-groups"] });
-    },
+  const {
+    data: readiness,
+    isLoading: readinessLoading,
+    error: readinessError,
+  } = useQuery<WeComJobReadiness>({
+    queryKey: ["wecom-job-readiness", jobId],
+    queryFn: () => fetchJSON<WeComJobReadiness>(`/api/wecom/jobs/${jobId}/readiness`),
+    enabled: open && !!jobId,
+  });
+  const boundOwners = readiness?.owners.filter((owner) => owner.is_wecom_bound) ?? [];
+
+  const share = useMutation({
+    mutationFn: () =>
+      fetchJSON<ResumeShareResult>("/api/wecom/resume-shares", {
+        method: "POST",
+        body: JSON.stringify({
+          candidate_id: candidate.id,
+          resume_id: resumeId,
+          group_id: groupId,
+          owner_ids: ownerIds,
+          idempotency_key: idempotencyKey,
+        }),
+      }),
+    onSuccess: (response) => setResult(response),
+    onError: (error: unknown) =>
+      setResult({
+        record_id: "",
+        status: "failed",
+        duplicate: false,
+        message: error instanceof ApiError ? error.message : "发送失败，请稍后重试",
+        steps: [],
+      }),
   });
 
+  function resetAttempt() {
+    setIdempotencyKey(newIdempotencyKey());
+    setResult(null);
+    share.reset();
+  }
+
+  function openModal() {
+    const first = sendableResumes[0];
+    setResumeId(first?.id ?? "");
+    setGroupId("");
+    setOwnerIds([]);
+    resetAttempt();
+    setOpen(true);
+  }
+
+  function closeModal() {
+    if (share.isPending) return;
+    setOpen(false);
+  }
+
   return (
-    <Section icon={Sparkles} title="所在分组">
-      {allGroups.length === 0 ? (
-        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-          租户内还没有分组。先在人才库右上角"人才分组"创建。
-        </span>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          {allGroups.map((g) => {
-            const isIn = joined.has(g.id);
-            return (
-              <button
-                key={g.id}
-                type="button"
-                disabled={!canWrite}
-                onClick={() =>
-                  isIn ? removeMember.mutate(g.id) : addMember.mutate(g.id)
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-body border transition-colors ${
-                  isIn
-                    ? "bg-[var(--color-accent)] text-white border-[var(--color-accent)]"
-                    : "bg-white text-[var(--color-text-secondary)] border-[var(--color-border-subtle)] hover:bg-[var(--color-bg-muted)]"
-                } ${!canWrite ? "cursor-not-allowed opacity-70" : ""}`}
-              >
-                {isIn ? <CheckCircle2 className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                {g.name}
-              </button>
-            );
-          })}
+    <Section icon={Send} title="企业微信协作">
+      <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-4 py-3">
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <span className="text-sm font-medium text-[var(--color-text-primary)]">
+            发到企业微信群
+          </span>
+          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            发送候选人摘要并 @ 岗位需求人，同时附上原简历文件
+          </span>
         </div>
+        <Button
+          variant="secondary"
+          onClick={openModal}
+          disabled={sendableResumes.length === 0}
+          className="shrink-0"
+        >
+          <Send className="w-4 h-4" />
+          发到群聊
+        </Button>
+      </div>
+      {sendableResumes.length === 0 && (
+        <span className="text-[11px] text-[var(--color-warning-text)] font-body">
+          候选人的简历尚未关联真实岗位，暂不能选择岗位需求人
+        </span>
+      )}
+      <Modal
+        open={open}
+        onClose={closeModal}
+        title="发到企业微信群"
+        description="发送候选人摘要卡片及所选原简历，不会改变候选人的招聘状态。"
+        width={600}
+      >
+        <div className="flex flex-col gap-4 pb-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              简历
+            </span>
+            <Select
+              value={resumeId}
+              onChange={(value) => {
+                setResumeId(value);
+                setOwnerIds([]);
+                resetAttempt();
+              }}
+              options={sendableResumes.map((resume) => ({
+                value: resume.id,
+                label: resume.file_name,
+                hint: `应聘岗位：${resume.applied_job_title ?? resume.job_title ?? "未命名岗位"}`,
+              }))}
+              disabled={share.isPending}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              内部群
+            </span>
+            <Select
+              value={groupId}
+              onChange={(value) => {
+                setGroupId(value);
+                resetAttempt();
+              }}
+              options={groups.map((group) => ({
+                value: group.id,
+                label: group.name,
+                hint: group.webhook_set ? "群机器人已配置" : "群机器人未配置",
+                disabled: group.provider !== "webhook" || !group.webhook_set,
+              }))}
+              placeholder={groupsLoading ? "加载内部群…" : "选择已接入内部群"}
+              disabled={groupsLoading || share.isPending}
+            />
+            {groupsError && (
+              <span className="text-[11px] text-[var(--color-danger)]">
+                {groupsError instanceof ApiError ? groupsError.message : "内部群加载失败"}
+              </span>
+            )}
+          </label>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              @ 岗位需求人
+            </span>
+            <div className="rounded-lg border border-[var(--color-border-subtle)] divide-y divide-[var(--color-border-row)]">
+              {readinessLoading ? (
+                <div className="px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">
+                  加载岗位需求人…
+                </div>
+              ) : readinessError ? (
+                <div className="px-3 py-3 text-[12px] text-[var(--color-danger)]">
+                  {readinessError instanceof ApiError
+                    ? readinessError.message
+                    : "岗位需求人加载失败"}
+                </div>
+              ) : boundOwners.length === 0 ? (
+                <div className="px-3 py-3 text-[12px] text-[var(--color-warning-text)]">
+                  该岗位没有已绑定企业微信账号的需求人，请先到岗位详情维护。
+                </div>
+              ) : (
+                boundOwners.map((owner) => (
+                  <label key={owner.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={ownerIds.includes(owner.id)}
+                      disabled={share.isPending}
+                      onChange={(event) => {
+                        setOwnerIds((current) =>
+                          event.target.checked
+                            ? [...current, owner.id]
+                            : current.filter((id) => id !== owner.id),
+                        );
+                        resetAttempt();
+                      }}
+                    />
+                    <span className="text-[var(--color-text-primary)]">{owner.name}</span>
+                    <span className="ml-auto text-[11px] text-[var(--color-success)]">
+                      企业微信已绑定
+                    </span>
+                  </label>
+                ))
+              )}
+            </div>
+          </div>
+          {result && (
+            <div
+              className={`rounded-lg px-3 py-3 text-[12px] font-body ${
+                result.status === "success"
+                  ? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
+                  : "bg-[var(--color-danger-soft)] text-[var(--color-danger)]"
+              }`}
+            >
+              <div className="font-medium">{result.message}</div>
+              {result.steps.length > 0 && (
+                <ul className="mt-2 flex flex-col gap-1">
+                  {result.steps.map((step) => (
+                    <li key={step.name} className="flex items-start justify-between gap-3">
+                      <span>{RESUME_SHARE_STEP_LABEL[step.name] ?? step.name}</span>
+                      <span>
+                        {step.status === "success"
+                          ? "成功"
+                          : step.status === "failed"
+                            ? `失败${step.error ? `：${step.error}` : ""}`
+                            : "待执行"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={closeModal} disabled={share.isPending}>
+              {result?.status === "success" ? "关闭" : "取消"}
+            </Button>
+            {result?.status !== "success" && (
+              <Button
+                onClick={() => share.mutate()}
+                disabled={
+                  !resumeId ||
+                  !groupId ||
+                  ownerIds.length === 0 ||
+                  share.isPending
+                }
+              >
+                {share.isPending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                {share.isPending ? "发送中…" : result?.status === "failed" ? "重试" : "确认发送"}
+              </Button>
+            )}
+          </div>
+        </div>
+      </Modal>
+    </Section>
+  );
+}
+
+function ApplicationJobCard({ candidate }: { candidate: TalentDetail }) {
+  return (
+    <Section icon={Briefcase} title="应聘岗位">
+      {candidate.applied_job_id ? (
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-4 py-3">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <Link
+              to={`/jobs/${candidate.applied_job_id}`}
+              className="text-sm font-medium text-[var(--color-text-primary)] hover:underline truncate"
+            >
+              {candidate.applied_job_title ?? candidate.job_title ?? "未命名岗位"}
+            </Link>
+            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              来自最近一份简历；岗位信息可在岗位详情中继续完善
+            </span>
+          </div>
+          <Link
+            to={`/jobs/${candidate.applied_job_id}`}
+            className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
+          >
+            查看岗位
+          </Link>
+        </div>
+      ) : candidate.job_title ? (
+        <div className="flex flex-col gap-1 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-4 py-3">
+          <span className="text-sm font-medium text-[var(--color-text-primary)]">
+            {candidate.job_title}
+          </span>
+          <span className="text-[11px] text-[var(--color-warning-text)] font-body">
+            尚未关联真实岗位，迁移后会自动创建并关联
+          </span>
+        </div>
+      ) : (
+        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
+          最近一份简历未识别出应聘岗位
+        </span>
       )}
     </Section>
   );

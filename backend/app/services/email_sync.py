@@ -172,6 +172,8 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
                 city=parsed.meta.city if parsed.meta else None,
                 salary=parsed.meta.salary if parsed.meta else None,
                 work_years=parsed.meta.work_years if parsed.meta else None,
+                # 邮箱轮询是系统行为，无当前操作人；岗位仍保留来源为自动创建。
+                actor_user_id=None,
             )
             db.add(
                 Resume(
@@ -191,8 +193,14 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
                         "email_subject": b.subject,
                         "email_sender": b.sender,
                     },
-                    # 文件名结构化画像留档在简历行
+                    # 文件名结构化画像及真实应聘岗位留档在简历行。
                     job_title=parsed.meta.job_title if parsed.meta else None,
+                    # 无岗位名的新简历不能误继承候选人上一份简历的岗位。
+                    applied_job_id=(
+                        candidate.applied_job_id
+                        if parsed.meta and parsed.meta.job_title
+                        else None
+                    ),
                     city=parsed.meta.city if parsed.meta else None,
                     salary=parsed.meta.salary if parsed.meta else None,
                     work_years=parsed.meta.work_years if parsed.meta else None,

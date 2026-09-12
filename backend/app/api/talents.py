@@ -148,8 +148,10 @@ class TalentListItem(BaseModel):
     display_email: str | None
     display_phone: str | None
     org_unit_id: str | None
-    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    # 结构化画像及最近一份简历对应的真实应聘岗位。
     job_title: str | None = None
+    applied_job_id: str | None = None
+    applied_job_title: str | None = None
     city: str | None = None
     salary: str | None = None
     work_years: str | None = None
@@ -176,8 +178,10 @@ class TalentDetail(BaseModel):
     display_email: str | None
     display_phone: str | None
     org_unit_id: str | None
-    # 结构化画像(解析器从文件名拆出;历史行由迁移回填)
+    # 结构化画像及最近一份简历对应的真实应聘岗位。
     job_title: str | None = None
+    applied_job_id: str | None = None
+    applied_job_title: str | None = None
     city: str | None = None
     salary: str | None = None
     work_years: str | None = None
@@ -238,10 +242,14 @@ def _get_candidate(
     return c
 
 
-def _serialize_resume(r: Resume) -> dict[str, Any]:
+def _serialize_resume(r: Resume, applied_job_title: str | None) -> dict[str, Any]:
     return {
         "id": r.id,
         "file_name": r.file_name,
+        "applied_job_id": r.applied_job_id,
+        "applied_job_title": applied_job_title,
+        # job_title 保留简历文件名中的原始岗位文字，岗位改名后仍可追溯。
+        "job_title": r.job_title,
         "source": r.source,
         "parse_status": r.parse_status,
         "created_at": r.created_at,
@@ -307,7 +315,10 @@ def _bulk_job_titles(db: Session, job_ids: set[str]) -> dict[str, str]:
 def list_talents(
     p: tuple[int, int, str | None] = Depends(paginate_params),
     tag: str | None = Query(default=None, description="标签精确匹配"),
-    group_id: str | None = Query(default=None, description="所属分组 id"),
+    job_id: str | None = Query(default=None, description="应聘岗位 id"),
+    group_id: str | None = Query(
+        default=None, description="历史人才分组 id（兼容旧调用）"
+    ),
     blacklisted: bool | None = Query(default=None, description="是否黑名单"),
     stage: str | None = Query(default=None, description="招聘阶段精确匹配"),
     db: Session = Depends(get_db),
@@ -336,13 +347,15 @@ def list_talents(
         if stage not in STAGES:
             raise HTTPException(400, f"未知招聘阶段: {stage}")
         stmt = stmt.where(Candidate.stage == stage)
+    if job_id:
+        stmt = stmt.where(Candidate.applied_job_id == job_id)
     if group_id:
-        # exists 子查询:候选人在指定分组里
-        sub = select(CandidateGroupMember.candidate_id).where(
+        # 旧人才分组只做接口兼容；新页面已统一按真实应聘岗位筛选。
+        member = select(CandidateGroupMember.candidate_id).where(
             CandidateGroupMember.group_id == group_id,
             CandidateGroupMember.candidate_id == Candidate.id,
         )
-        stmt = stmt.where(sub.exists())
+        stmt = stmt.where(member.exists())
 
     total = count_total(db, stmt)
     # 排序:活跃时间倒序,空值排最后(用 created_at fallback 保证有顺序)
@@ -421,8 +434,11 @@ def list_talents(
             continue
         top_match_map[cid] = (jid, int(score))
     job_titles = _bulk_job_titles(db, {jid for jid, _ in top_match_map.values()})
+    applied_job_titles = _bulk_job_titles(
+        db, {r.applied_job_id for r in rows if r.applied_job_id}
+    )
 
-    # 分组名 — 列表页要展示候选人所属分组,一次批量查出,避免前端逐个详情请求
+    # 旧人才分组仅为兼容历史接口保留，列表主归属改用真实应聘岗位。
     group_name_rows = db.execute(
         select(CandidateGroupMember.candidate_id, CandidateGroup.name)
         .join(CandidateGroup, CandidateGroup.id == CandidateGroupMember.group_id)
@@ -441,6 +457,8 @@ def list_talents(
             display_phone=r.display_phone,
             org_unit_id=r.org_unit_id,
             job_title=r.job_title,
+            applied_job_id=r.applied_job_id,
+            applied_job_title=applied_job_titles.get(r.applied_job_id),
             city=r.city,
             salary=r.salary,
             work_years=r.work_years,
@@ -504,6 +522,9 @@ def get_talent(
         .limit(20)
     ).all()
     job_ids = {i.job_id for i in interviews}
+    job_ids.update(r.applied_job_id for r in resumes if r.applied_job_id)
+    if c.applied_job_id:
+        job_ids.add(c.applied_job_id)
     matches = db.execute(
         select(ResumeJobMatch, Resume.candidate_id)
         .join(Resume, ResumeJobMatch.resume_id == Resume.id)
@@ -551,6 +572,8 @@ def get_talent(
         display_phone=c.display_phone,
         org_unit_id=c.org_unit_id,
         job_title=c.job_title,
+        applied_job_id=c.applied_job_id,
+        applied_job_title=titles.get(c.applied_job_id),
         city=c.city,
         salary=c.salary,
         work_years=c.work_years,
@@ -563,7 +586,7 @@ def get_talent(
         blacklisted_by=c.blacklisted_by,
         last_active_at=c.last_active_at,
         created_at=c.created_at,
-        resumes=[_serialize_resume(r) for r in resumes],
+        resumes=[_serialize_resume(r, titles.get(r.applied_job_id)) for r in resumes],
         interviews=[
             _serialize_interview(i, titles.get(i.job_id)) for i in interviews
         ],

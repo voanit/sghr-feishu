@@ -49,6 +49,7 @@ from app.api import sso as sso_api
 from app.api import talents as talents_api
 from app.api import users as users_api
 from app.api import voice as voice_api
+from app.api import wecom as wecom_api
 from app.config import settings
 from app.domain.models import Job, Tenant, User
 from app.infra.db import SessionLocal
@@ -280,6 +281,7 @@ def create_app() -> FastAPI:
     app.include_router(email_api.router, prefix="/api")
     app.include_router(smtp_api.router, prefix="/api")
     app.include_router(voice_api.router, prefix="/api")
+    app.include_router(wecom_api.router, prefix="/api")
 
     return app
 

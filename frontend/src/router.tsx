@@ -26,6 +26,7 @@ import { CandidateSession } from "@/pages/CandidateSession";
 import { CandidateDone } from "@/pages/CandidateDone";
 import { SmtpSettings } from "@/pages/SmtpSettings";
 import { VoiceSettings } from "@/pages/VoiceSettings";
+import { WeComSettings } from "@/pages/WeComSettings";
 import { AppShell } from "@/components/layout/AppShell";
 
 export const router = createBrowserRouter([
@@ -56,6 +57,7 @@ export const router = createBrowserRouter([
       { path: "settings/llm", element: <LLMSettings /> },
       { path: "settings/email", element: <EmailSettings /> },
       { path: "settings/smtp", element: <SmtpSettings /> },
+      { path: "settings/wecom", element: <WeComSettings /> },
       { path: "settings/voice", element: <VoiceSettings /> },
       { path: "settings/license", element: <LicenseSettings /> },
       { path: "settings/team", element: <TeamSettings /> },
