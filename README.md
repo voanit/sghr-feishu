@@ -64,7 +64,7 @@ cd deploy
 docker compose up -d --build
 ```
 
-首次构建通常需要 5-10 分钟。服务启动后访问 <http://localhost:8888>，默认账号如下：
+首次构建通常需要 5-10 分钟。服务启动后访问 <http://localhost:6688>，默认账号如下：
 
 ```text
 邮箱: admin@example.com

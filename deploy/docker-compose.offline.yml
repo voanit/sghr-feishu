@@ -95,7 +95,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "${FREEHIRE_HTTP_PORT:-8888}:80"
+      - "${FREEHIRE_HTTP_PORT:-6688}:80"
 
 volumes:
   pg-data:

@@ -201,7 +201,7 @@ docker compose up -d
 | 现象 | 处理方式 |
 |---|---|
 | `docker compose up` 很慢或拉取失败 | 国内网络可给 build 加镜像源参数，或先确保 Docker 能正常拉基础镜像 |
-| 8888 端口被占 | 修改 `deploy/docker-compose.yml` 中前端映射端口，并同步修改访问地址 |
+| 6688 端口被占 | 修改 `deploy/docker-compose.yml` 中前端映射端口，并同步修改访问地址 |
 | 简历一直是 `pending` | `cd deploy && docker compose logs -f worker`，通常是 worker 未启动或 broker 不通 |
 | 前端打开 502 | 先看 `cd deploy && docker compose ps`，确认 backend 是否健康 |
 | 候选人链接打不开或答题中断 | 邀请已过期、被重发、被取消，或 session 过期；重新生成链接即可 |
@@ -237,7 +237,7 @@ npm install
 npm run dev
 ```
 
-前端默认是 <http://localhost:8888>，`/api` 会自动反代到 8000。
+前端默认是 <http://localhost:6688>，`/api` 会自动反代到 8000。
 
 ## 下一步
 

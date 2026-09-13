@@ -1,6 +1,6 @@
 # 拾光HR 本地 / 自托管部署 compose。
 # 用法:cd deploy && docker compose up -d
-# 端口:8888 = 前端 + /api 反代,5432/6379 仅 docker 网内可见。
+# 端口:6688 = 前端 + /api 反代,5432/6379 仅 docker 网内可见。
 #
 # 对象存储:M0 用本地文件系统(命名卷 object-data),业务代码通过
 # app.infra.storage.ObjectStore 抽象访问。需要分布式/S3 兼容时,
@@ -108,7 +108,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "8888:80"
+      - "6688:80"
 
 volumes:
   pg-data:
