@@ -1,12 +1,6 @@
-"""License 激活与 Community 回退 e2e 测试。
+"""功能状态兼容接口 e2e 测试。
 
-验证:
-- 无 license:永久回退 community
-- 真激活的 license 已过期:source=expired, edition=community
-- 写一个 active 但功能位不含 interview.text 的 license:interview.text=false
-- POST /api/interviews/start 在功能位关闭时返回 402
-
-签名用临时 keypair, 通过 LICENSE_PUBLIC_KEY_PATH 环境变量切换公钥。
+验证旧数据存在、缺失或失效时，私有化部署仍保持全功能和无限额度。
 """
 from __future__ import annotations
 
@@ -123,38 +117,27 @@ def test_expired_license_locks_interview_feature(keypair, db_session):
     body = res.json()
     assert body["source"] == "expired"
     assert body["edition"] == "community"
-    # community 4 项保留(读路径不丢)
-    assert body["features"]["resume.upload"] is True
-    assert body["features"]["interview.text"] is True
-    assert body["features"]["report.export"] is True
-    assert body["features"]["match.evaluate"] is True
-    # 付费档独有功能锁掉
-    assert body["features"]["interview.voice"] is False
-    assert body["features"]["resume.email"] is False
-    assert body["features"]["team.multi"] is False
-    # quotas 跟随 community 档(50 / 1 / 5)
-    assert body["quotas"]["max_resumes_per_month"] == 50
-    assert body["quotas"]["max_hr_users"] == 1
-    assert body["quotas"]["max_jobs"] == 5
+    assert all(body["features"].values())
+    assert all(value == -1 for value in body["quotas"].values())
 
 
-def test_active_license_without_interview_feature(keypair, db_session):
-    """激活但 features 不含 interview.text:仍锁。"""
+def test_active_license_does_not_reduce_private_deployment_features(keypair, db_session):
+    """旧授权文件的功能勾选不影响私有化部署的全功能状态。"""
     _install_license(
         db_session,
         priv=keypair,
         expires_at=datetime.now(UTC) + timedelta(days=30),
-        features=["resume.upload", "resume.email"],  # 无 interview.text
+        features=["resume.upload", "resume.email"],
     )
     client = TestClient(app)
     body = client.get("/api/license/status").json()
     assert body["source"] == "active"
-    assert body["features"]["interview.text"] is False
-    assert body["features"]["resume.upload"] is True
+    assert all(body["features"].values())
+    assert all(value == -1 for value in body["quotas"].values())
 
 
-def test_full_active_license_unlocks_interview(keypair, db_session):
-    """带 interview.text 的有效 license:可用。"""
+def test_full_active_license_preserves_unlimited_private_deployment(keypair, db_session):
+    """有效旧授权存在时，私有化部署仍保持全功能和无限额度。"""
     _install_license(
         db_session,
         priv=keypair,
@@ -164,7 +147,8 @@ def test_full_active_license_unlocks_interview(keypair, db_session):
     client = TestClient(app)
     body = client.get("/api/license/status").json()
     assert body["source"] == "active"
-    assert body["features"]["interview.text"] is True
+    assert all(body["features"].values())
+    assert all(value == -1 for value in body["quotas"].values())
 
 
 def test_no_license_falls_back_to_permanent_community(db_session):
@@ -178,8 +162,5 @@ def test_no_license_falls_back_to_permanent_community(db_session):
     assert body["edition"] == "community"
     assert body["expires_at"] is None
     assert body["days_remaining"] == 0
-    assert body["features"]["interview.text"] is True
-    assert body["features"]["interview.voice"] is False
-    assert body["quotas"]["max_resumes_per_month"] == 50
-    assert body["quotas"]["max_hr_users"] == 1
-    assert body["quotas"]["max_jobs"] == 5
+    assert all(body["features"].values())
+    assert all(value == -1 for value in body["quotas"].values())

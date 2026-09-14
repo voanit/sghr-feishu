@@ -1,7 +1,6 @@
 import { createBrowserRouter, Navigate } from "react-router-dom";
 import { Login } from "@/pages/Login";
 import { Dashboard } from "@/pages/Dashboard";
-import { LicenseSettings } from "@/pages/LicenseSettings";
 import { LLMSettings } from "@/pages/LLMSettings";
 import { EmailSettings } from "@/pages/EmailSettings";
 import { Jobs } from "@/pages/Jobs";
@@ -59,7 +58,6 @@ export const router = createBrowserRouter([
       { path: "settings/smtp", element: <SmtpSettings /> },
       { path: "settings/wecom", element: <WeComSettings /> },
       { path: "settings/voice", element: <VoiceSettings /> },
-      { path: "settings/license", element: <LicenseSettings /> },
       { path: "settings/team", element: <TeamSettings /> },
       { path: "settings/sso", element: <SsoSettings /> },
       { path: "settings/audit", element: <AuditCenter /> },

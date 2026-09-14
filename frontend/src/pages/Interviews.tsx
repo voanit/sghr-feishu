@@ -531,13 +531,7 @@ function StartInterviewModal({
       if (res.invite) onRemoteCreated(res.interview_id, res.invite);
     },
     onError: (e: unknown) =>
-      setError(
-        e instanceof ApiError
-          ? e.status === 402
-            ? "AI 文本面试功能未开启,请先激活对应 license"
-            : e.message
-          : "启动失败",
-      ),
+      setError(e instanceof ApiError ? e.message : "启动失败"),
   });
 
   useEffect(() => {

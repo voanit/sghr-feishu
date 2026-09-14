@@ -42,7 +42,7 @@ FreeAiHR 是一款企业级、人工智能时代下的智能招聘解决方案�
 
 系统默认包含以下角色：
 
-- `admin`：系统管理、团队、审计、License 等全权限操作
+- `admin`：系统管理、团队、审计等全权限操作
 - `hr`：岗位、简历、面试、报告等日常招聘操作
 - `interviewer`：参与面试和查看结果
 - `hiring_manager`：查看职责范围内的岗位与报告，并可编辑岗位
@@ -75,7 +75,7 @@ docker compose up -d --build
 
 - 自动 bootstrap 管理员账号
 - 自动注入示例岗位
-- 默认永久使用 `community` 开源版，无需 License、没有试用倒计时
+- 私有化部署默认开启全部功能，简历、岗位和团队账号数量不设产品配额
 - LLM 默认使用 mock，无需外部 API key 也可跑通主要流程
 
 完整体验步骤见 [`docs/ops/quickstart.md`](docs/ops/quickstart.md)。
@@ -98,28 +98,10 @@ docker compose up -d
 
 支持 OpenAI 兼容 API，包括 OpenAI、阿里通义、自建 vLLM / Ollama 或其他网关。
 
-## License 机制
+## 私有化部署能力
 
-仓库内包含社区版、专业版和企业版相关的 License 机制。当前代码中的能力控制主要由功能位和配额驱动。
-
-功能位示例：
-
-- `resume.upload`
-- `resume.email`
-- `interview.text`
-- `interview.voice`
-- `match.evaluate`
-- `report.export`
-- `team.multi`
-
-默认规则以当前代码实现为准：
-
-- 未激活 `.lic` 时永久使用 `community`，无到期日
-- 激活 `.lic` 后按 `plan` 生效
-- 商业 License 过期或失效时回落到永久 `community`
-- 已有数据不会因版本回落被删除
-
-如果你只是评估或二次开发，可以直接使用仓库默认体验配置。
+拾光HR的私有化部署默认开启全部招聘、面试、匹配、语音和团队协作能力。
+简历数量、岗位数量和 HR / 管理员账号数量不设产品配额；角色权限、组织范围和登录认证仍按系统安全规则执行。
 
 ## 技术栈
 
@@ -134,7 +116,6 @@ backend/        FastAPI 服务、领域模型、任务与测试
 frontend/       React 前端与 E2E 用例
 deploy/         Docker Compose、Dockerfile、Nginx 配置
 docs/           公开运维与部署文档
-license-tool/   License 生成与续期辅助工具
 ```
 
 ## 文档

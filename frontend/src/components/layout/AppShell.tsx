@@ -14,7 +14,6 @@ const TITLE_BY_PATH: Record<string, string> = {
   "/settings/llm": "LLM 配置",
   "/settings/email": "邮箱拉取",
   "/settings/smtp": "SMTP 发件",
-  "/settings/license": "License 设置",
   "/settings/team": "团队与组织",
   "/settings/sso": "SSO 接入",
   "/settings/audit": "审计中心",

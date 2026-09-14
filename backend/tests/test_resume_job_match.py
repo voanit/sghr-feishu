@@ -10,7 +10,6 @@ LLM 走默认 mock provider(``_mock_match_json``),不依赖外部网络。
 4. 重复触发幂等:已 done 的对不重跑
 5. regen 强制重跑
 6. 跨 tenant 隔离
-7. license match.evaluate 关闭时写操作返回 402
 """
 from __future__ import annotations
 
@@ -325,47 +324,3 @@ def test_cross_tenant_isolation(db_session, client):
         db_session.delete(t1)
         db_session.delete(t2)
         db_session.commit()
-
-
-def test_license_match_evaluate_disabled_blocks_writes(
-    client, admin_and_token, db_session, tenant, monkeypatch
-):
-    """license 关闭 match.evaluate 时,写操作返回 402;读操作不受影响。"""
-    _admin, token = admin_and_token
-    h = {"Authorization": f"Bearer {token}"}
-    job = _make_job(db_session, tenant)
-    resume = _make_resume(db_session, tenant)
-
-    # 先让一条 match 处于 done(读测试用)
-    evaluate_matches_for_resume.delay(resume.id).get(timeout=10)
-    db_session.expire_all()
-    m = db_session.query(ResumeJobMatch).filter(
-        ResumeJobMatch.resume_id == resume.id, ResumeJobMatch.job_id == job.id
-    ).first()
-    assert m and m.status == "done"
-
-    # monkeypatch is_feature_enabled 让 match.evaluate 关闭
-    from app.api import license as license_api
-
-    def fake_is_enabled(db, feature):
-        if feature == "match.evaluate":
-            return False
-        return True
-
-    monkeypatch.setattr(license_api, "is_feature_enabled", fake_is_enabled)
-
-    # 写操作 402
-    r = client.post(
-        f"/api/matches/resume/{resume.id}/evaluate-all", headers=h
-    )
-    assert r.status_code == 402, r.text
-
-    r = client.post(f"/api/matches/{m.id}/regen", headers=h)
-    assert r.status_code == 402
-
-    # 读操作仍 200 — 历史评估结果可看
-    r = client.get(f"/api/matches/resume/{resume.id}", headers=h)
-    assert r.status_code == 200
-    body = r.json()
-    assert body["total"] == 1
-    assert len(body["items"]) == 1

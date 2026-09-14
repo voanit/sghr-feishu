@@ -1,20 +1,8 @@
-"""License 状态计算与功能权限判断。
+"""功能状态与资源额度计算。
 
-三种 source(license 来源/有效性):
-- ``none``    : 没有有效 license，永久使用 Community 版
-- ``active``  : 有合法且未过期的 license
-- ``expired`` : 有 license 但已过期
-
-商业化三档 edition(实际生效的版本档,功能 + 配额由此决定):
-- ``community``    : 开源免费版 — 4 个核心功能 + 50 简历/月 / 1 HR / 5 岗位
-- ``professional`` : 专业版 — 7 个功能全开 + 500 简历/月 / 10 HR / 岗位无限
-- ``enterprise``   : 企业版 — 7 个功能 + 全部配额无限
-
-source → edition 映射:
-- ``active``  → 取 payload.plan(老 ``standard`` 自动 alias 为 professional)
-- ``expired`` → ``community``(降级,但已有数据不消失,只是不能加新)
-- ``none``    → ``community``(永久有效，无到期日)
-"""
+当前私有化部署不按版本、授权状态或签发内容限制功能和资源数量。
+保留原有状态结构与调用入口，避免已有数据和部署配置需要迁移；所有已知功能
+始终开启，所有业务配额均表示无限。"""
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
@@ -31,7 +19,7 @@ from app.infra.license.verifier import (
     verify_signature,
 )
 
-# 系统所有已知功能位
+# 系统所有已知功能位。私有化部署全部开启。
 ALL_FEATURES = (
     "resume.upload",
     "resume.email",
@@ -42,35 +30,19 @@ ALL_FEATURES = (
     "team.multi",
 )
 
-# 三档版本预设:每档定义功能位 + 用量配额。-1 表示无限。
-# 配额不进 license payload — 改配额只要发新版客户端,不需要重签所有 lic。
+# 保留版本键以兼容旧数据和 API 响应，但每档统一为全功能、无限额度。
+_UNLIMITED_QUOTAS = {
+    "max_resumes_per_month": -1,
+    "max_hr_users": -1,
+    "max_jobs": -1,
+}
+
 EDITIONS: dict[str, dict] = {
-    "community": {
-        "features": frozenset(
-            {"resume.upload", "interview.text", "match.evaluate", "report.export"}
-        ),
-        "quotas": {
-            "max_resumes_per_month": 50,
-            "max_hr_users": 1,
-            "max_jobs": 5,
-        },
-    },
-    "professional": {
+    edition: {
         "features": frozenset(ALL_FEATURES),
-        "quotas": {
-            "max_resumes_per_month": 500,
-            "max_hr_users": 10,
-            "max_jobs": -1,
-        },
-    },
-    "enterprise": {
-        "features": frozenset(ALL_FEATURES),
-        "quotas": {
-            "max_resumes_per_month": -1,
-            "max_hr_users": -1,
-            "max_jobs": -1,
-        },
-    },
+        "quotas": dict(_UNLIMITED_QUOTAS),
+    }
+    for edition in ("community", "professional", "enterprise")
 }
 
 # 旧 lic 兼容:历史 plan 字段值映射到新 edition。
@@ -150,12 +122,8 @@ def _from_payload(payload: dict) -> LicenseState:
     exp_dt = datetime.fromisoformat(payload["expires_at"].replace("Z", "+00:00"))
     days = max(0, (exp_dt.date() - date.today()).days)
     edition = _resolve_edition(payload["plan"])
-    # features 取交集:payload 显式给的 features ∩ 当前 edition 的功能位。
-    # 这样既尊重签发时的勾选(供应商可能给某客户额外开/关某项),又防止
-    # 老 lic 里出现已下线/未来才有的 feature 名导致前端错乱。
-    payload_features = frozenset(payload.get("features") or [])
-    edition_features = EDITIONS[edition]["features"]
-    enabled = payload_features & edition_features if payload_features else edition_features
+    # 私有化部署不再按签发内容裁剪功能；旧授权文件缺少某功能时也保持全功能可用。
+    enabled = EDITIONS[edition]["features"]
     return LicenseState(
         plan=payload["plan"],
         edition=edition,

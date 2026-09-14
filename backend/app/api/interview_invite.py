@@ -56,7 +56,6 @@ from app.infra.interview_session import (
     verify_session_token,
 )
 from app.infra.invite_tokens import hash_invite_token
-from app.infra.license.state import is_feature_enabled
 from app.infra.storage import build_object_store
 from app.integrations.tts import TTSError
 from app.integrations.tts import synthesize as tts_synthesize
@@ -227,17 +226,8 @@ def _enforce_session(interview: Interview, raw: str | None) -> None:
 
 
 def _ensure_voice_feature(db: Session) -> None:
-    """语音面试相关接口的二次 license 校验。
-
-    路由级 ``require_feature("interview.text")`` 只能 cover 文字位;语音面试
-    需要单独的 ``interview.voice``。这里防 HR 在 voice license 失效后,候选人
-    仍能继续上传录音 / 拉 TTS。
-    """
-    if not is_feature_enabled(db, "interview.voice"):
-        raise HTTPException(
-            status_code=402,
-            detail="功能未启用: interview.voice(请激活含语音面试的 license)",
-        )
+    """兼容已有语音接口调用；私有化部署不再按功能位拦截。"""
+    return None
 
 
 def require_candidate_session_active(

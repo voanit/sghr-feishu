@@ -168,33 +168,10 @@ docker compose up -d
 
 也可以登录后在 **系统 → LLM 配置** 页面直接改。
 
-## Community 版与商业 License
+## 私有化部署能力
 
-代码中的 License 当前有 7 个功能位：
-
-- `resume.upload`
-- `resume.email`
-- `interview.text`
-- `interview.voice`
-- `match.evaluate`
-- `report.export`
-- `team.multi`
-
-版本与配额规则：
-
-| | `community` | `professional` | `enterprise` |
-|---|---|---|---|
-| 功能位 | 4 项核心功能 | 7 项全开 | 7 项全开 |
-| 近 30 天简历数 | 50 | 500 | 无限 |
-| HR / 管理员账号数 | 1 | 10 | 无限 |
-| 岗位数 | 5 | 无限 | 无限 |
-
-默认与授权行为：
-
-- **未导入 License**：永久使用 `community`，无到期日
-- **导入有效 License**：按 `professional` 或 `enterprise` 权限和配额运行
-- **商业 License 过期或失效**：自动回落到永久 `community`
-- **已有数据不删除**：只限制新增，不影响查看历史数据
+私有化部署默认开启全部招聘、面试、匹配、语音和团队协作能力。
+简历数量、岗位数量和 HR / 管理员账号数量不设产品配额；角色权限、组织范围和登录认证仍按系统安全规则执行。
 
 ## 常见问题
 
@@ -205,7 +182,6 @@ docker compose up -d
 | 简历一直是 `pending` | `cd deploy && docker compose logs -f worker`，通常是 worker 未启动或 broker 不通 |
 | 前端打开 502 | 先看 `cd deploy && docker compose ps`，确认 backend 是否健康 |
 | 候选人链接打不开或答题中断 | 邀请已过期、被重发、被取消，或 session 过期；重新生成链接即可 |
-| 发起语音面试返回 402 | 当前 license 未开启 `interview.voice` |
 | 想完全重置数据 | `cd deploy && docker compose down -v` |
 | 看后端日志 | `cd deploy && docker compose logs -f backend` |
 | 看面试 / 解析异步任务日志 | `cd deploy && docker compose logs -f worker` |

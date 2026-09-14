@@ -34,7 +34,6 @@ from app.api.license import require_feature
 from app.domain.models import Candidate, Interview, InterviewTurn, Job, User
 from app.infra.db import get_db
 from app.infra.invite_tokens import generate_invite_token, hash_invite_token
-from app.infra.license.state import is_feature_enabled
 from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.services import interviewer as svc
 from app.services.audit import write_audit
@@ -299,13 +298,6 @@ def start(
     if body.question_count not in ALLOWED_QUESTION_COUNTS:
         raise HTTPException(
             400, f"question_count 必须是 {ALLOWED_QUESTION_COUNTS} 之一"
-        )
-    # 语音面试需要单独的 ``interview.voice`` 功能位 —— 顶部 require_feature 只校 text,
-    # 这里按 modality 二次校验,避免没买 voice 的客户照样发起 voice 面试。
-    if body.modality == "voice" and not is_feature_enabled(db, "interview.voice"):
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="功能未启用: interview.voice(请激活含语音面试的 license)",
         )
     kinds = list(dict.fromkeys(body.kinds))  # 去重保序
     if not kinds:
