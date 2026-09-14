@@ -250,6 +250,96 @@ def test_admin_cannot_delete_self(db_session):
         _cleanup(db_session, t)
 
 
+def test_change_own_password_requires_current_password(db_session):
+    t = _make_tenant(db_session)
+    user = _make_user(db_session, t, role="hr", password="old-pw-12345")
+    client = TestClient(app)
+    try:
+        res = client.post(
+            "/api/auth/change-password",
+            headers=_hdr(user),
+            json={
+                "current_password": "wrong-pw-12345",
+                "new_password": "new-pw-12345",
+                "confirm_password": "new-pw-12345",
+            },
+        )
+        assert res.status_code == 400
+        assert res.json()["detail"] == "当前密码错误"
+    finally:
+        _cleanup(db_session, t)
+
+
+def test_change_own_password_accepts_custom_password(db_session):
+    t = _make_tenant(db_session)
+    user = _make_user(db_session, t, role="hr", password="old-pw-12345")
+    old_hash = user.password_hash
+    client = TestClient(app)
+    try:
+        initial_login = client.post(
+            "/api/auth/login",
+            json={"email": user.email, "password": "old-pw-12345"},
+        )
+        assert initial_login.status_code == 200
+        old_token = initial_login.json()["access_token"]
+
+        res = client.post(
+            "/api/auth/change-password",
+            headers={"Authorization": f"Bearer {old_token}"},
+            json={
+                "current_password": "old-pw-12345",
+                "new_password": "custom-pw-67890",
+                "confirm_password": "custom-pw-67890",
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["message"] == "密码修改成功，请重新登录"
+
+        db_session.refresh(user)
+        assert user.password_hash != old_hash
+        assert verify_password("custom-pw-67890", user.password_hash)
+        assert not verify_password("old-pw-12345", user.password_hash)
+
+        old_session = client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {old_token}"},
+        )
+        assert old_session.status_code == 401
+
+        old_login = client.post(
+            "/api/auth/login",
+            json={"email": user.email, "password": "old-pw-12345"},
+        )
+        assert old_login.status_code == 401
+        new_login = client.post(
+            "/api/auth/login",
+            json={"email": user.email, "password": "custom-pw-67890"},
+        )
+        assert new_login.status_code == 200
+    finally:
+        _cleanup(db_session, t)
+
+
+def test_change_own_password_rejects_mismatch(db_session):
+    t = _make_tenant(db_session)
+    user = _make_user(db_session, t, role="hr", password="old-pw-12345")
+    client = TestClient(app)
+    try:
+        res = client.post(
+            "/api/auth/change-password",
+            headers=_hdr(user),
+            json={
+                "current_password": "old-pw-12345",
+                "new_password": "new-pw-12345",
+                "confirm_password": "different-pw-1",
+            },
+        )
+        assert res.status_code == 400
+        assert res.json()["detail"] == "两次输入的新密码不一致"
+    finally:
+        _cleanup(db_session, t)
+
+
 def test_reset_password_changes_hash(db_session):
     t = _make_tenant(db_session)
     admin = _make_user(db_session, t, role="admin")

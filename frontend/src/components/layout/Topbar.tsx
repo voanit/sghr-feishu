@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, LogOut } from "lucide-react";
+import { Bell, KeyRound, LogOut } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
+import { ApiError, fetchJSON } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatRoleLabel } from "@/lib/roles";
 
@@ -17,8 +21,53 @@ export function Topbar({ title }: { title: string }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [openMenu, setOpenMenu] = useState<"none" | "bell" | "user">("none");
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSubmitting, setPasswordSubmitting] = useState(false);
 
   const initials = user?.email.slice(0, 2).toUpperCase() ?? "—";
+
+  function openChangePassword() {
+    setOpenMenu("none");
+    setPasswordError(null);
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setChangePasswordOpen(true);
+  }
+
+  async function submitChangePassword() {
+    setPasswordError(null);
+    if (newPassword !== confirmPassword) {
+      setPasswordError("两次输入的新密码不一致");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError("新密码至少需要 8 位");
+      return;
+    }
+    setPasswordSubmitting(true);
+    try {
+      await fetchJSON<{ message: string }>("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      });
+      setChangePasswordOpen(false);
+      logout();
+      navigate("/login", { replace: true });
+    } catch (error) {
+      setPasswordError(error instanceof ApiError ? error.message : "密码修改失败");
+    } finally {
+      setPasswordSubmitting(false);
+    }
+  }
 
   return (
     <header className="h-16 bg-white border-b border-[var(--color-border-subtle)] flex items-center justify-between px-6 gap-4 shrink-0 relative">
@@ -76,6 +125,14 @@ export function Topbar({ title }: { title: string }) {
               </div>
               <button
                 type="button"
+                onClick={openChangePassword}
+                className="flex items-center gap-2 w-full px-4 py-2.5 text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-muted)] font-body transition-colors"
+              >
+                <KeyRound className="w-4 h-4" />
+                修改密码
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setOpenMenu("none");
                   logout();
@@ -99,6 +156,65 @@ export function Topbar({ title }: { title: string }) {
           aria-hidden
         />
       )}
+      <Modal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        title="修改密码"
+        description="修改成功后需要重新登录"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setChangePasswordOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={passwordSubmitting}
+              onClick={submitChangePassword}
+            >
+              {passwordSubmitting ? "保存中…" : "保存新密码"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4 pb-4">
+          <Input
+            label="当前密码"
+            type="password"
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="请输入当前密码"
+          />
+          <Input
+            label="新密码"
+            type="password"
+            autoComplete="new-password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="至少 8 位"
+          />
+          <Input
+            label="确认新密码"
+            type="password"
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            placeholder="再次输入新密码"
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitChangePassword();
+            }}
+          />
+          {passwordError && (
+            <p className="text-[13px] text-[var(--color-danger)] bg-[var(--color-danger-soft)] px-3 py-2 rounded-lg font-body">
+              {passwordError}
+            </p>
+          )}
+        </div>
+      </Modal>
     </header>
   );
 }

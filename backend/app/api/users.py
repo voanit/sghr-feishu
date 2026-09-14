@@ -12,8 +12,9 @@
 - 不能改自己的 role / status(防止误锁自己出去)
 - 不能删自己
 - 邮箱全局唯一(model 层 ``unique=True``),冲突返 409
-- 创建 / 重置时密码用 ``secrets.token_urlsafe(12)`` 生成,~16 字符,
+- 创建 / 管理员重置时密码用 ``secrets.token_urlsafe(12)`` 生成,~16 字符,
   仅在响应返回一次,**不**写入日志
+- 用户自助修改密码时只接收当前密码和新密码,只保存 bcrypt 哈希,不记录明文
 """
 from __future__ import annotations
 

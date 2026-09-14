@@ -445,4 +445,11 @@ def provision_user(
 
 
 def issue_local_jwt(user: User) -> str:
-    return create_access_token(subject=user.id, email=user.email, role=user.role)
+    from app.infra.security import password_version
+
+    return create_access_token(
+        subject=user.id,
+        email=user.email,
+        role=user.role,
+        password_version=password_version(user.password_hash),
+    )

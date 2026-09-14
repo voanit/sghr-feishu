@@ -1,22 +1,26 @@
 """认证 API:基于真实 User 表 + bcrypt 校验 + HS256 JWT。
 
-仅提供登录与查询自身,**注册不开放**:M0 Step 2 阶段管理员账号通过
-``BOOTSTRAP_ADMIN_EMAIL`` / ``BOOTSTRAP_ADMIN_PASSWORD`` 环境变量在 lifespan 中注入,
-M0 Step 3 再补 admin 邀请/团队管理 API。
-"""
+提供登录、查询自身和登录用户修改密码；注册不开放。"""
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.domain.models import User
 from app.infra.db import get_db
-from app.infra.security import create_access_token, decode_token, verify_password
+from app.infra.security import (
+    create_access_token,
+    decode_token,
+    hash_password,
+    password_version,
+    verify_password,
+)
+from app.services.audit import write_audit
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
@@ -40,6 +44,23 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("current_password", "new_password", "confirm_password")
+    @classmethod
+    def _password_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("密码不能为空")
+        return value
+
+
+class ChangePasswordResponse(BaseModel):
+    message: str
 
 
 def _user_out(u: User) -> UserOut:
@@ -73,7 +94,12 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
         )
     user.last_login_at = datetime.now(UTC).replace(tzinfo=None)
     db.commit()
-    token = create_access_token(subject=user.id, email=user.email, role=user.role)
+    token = create_access_token(
+        subject=user.id,
+        email=user.email,
+        role=user.role,
+        password_version=password_version(user.password_hash),
+    )
     return LoginResponse(access_token=token, user=_user_out(user))
 
 
@@ -92,6 +118,13 @@ def get_current_user(
     # disabled 后,已签发 JWT 也立即失效
     if user.status == "disabled":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已禁用")
+    # 改密或管理员重置后，改密前签发的令牌立即失效；历史令牌无该声明时兼容放行。
+    token_password_version = payload.get("password_version")
+    if token_password_version and token_password_version != password_version(user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录状态已失效，请重新登录",
+        )
     return user
 
 
@@ -103,6 +136,44 @@ def require_admin(current: User = Depends(get_current_user)) -> User:
             detail="需要管理员权限",
         )
     return current
+
+
+@router.post("/change-password", response_model=ChangePasswordResponse)
+def change_password(
+    body: ChangePasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> ChangePasswordResponse:
+    """登录用户修改自己的密码，修改后由前端清除旧登录态并重新登录。"""
+    if not verify_password(body.current_password, current.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前密码错误",
+        )
+    if body.new_password != body.confirm_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="两次输入的新密码不一致",
+        )
+    if body.new_password == body.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="新密码不能与当前密码相同",
+        )
+
+    current.password_hash = hash_password(body.new_password)
+    write_audit(
+        db,
+        actor=current,
+        entity_type="user",
+        entity_id=current.id,
+        action="change_password",
+        detail={"target_email": current.email},
+        request=request,
+    )
+    db.commit()
+    return ChangePasswordResponse(message="密码修改成功，请重新登录")
 
 
 @router.get("/me", response_model=UserOut)

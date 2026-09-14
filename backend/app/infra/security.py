@@ -5,6 +5,7 @@ JWT_SECRET 必须从环境变量读取;当 environment != dev 且使用了默认
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 from jose import JWTError, jwt
@@ -28,10 +29,23 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(*, subject: str, **claims: object) -> str:
-    """``subject`` 走 JWT 标准的 ``sub`` 声明,语义为 user.id。"""
-    expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
-    payload: dict[str, object] = {"sub": subject, "exp": expire, **claims}
+def password_version(password_hash: str) -> str:
+    """返回密码哈希指纹，不暴露哈希内容，用于主动失效旧 JWT。"""
+    return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()
+
+
+def create_access_token(
+    *, subject: str, issued_at: datetime | None = None, **claims: object
+) -> str:
+    """签发带 ``iat`` 的 JWT，便于密码变更后使旧令牌失效。"""
+    now = issued_at or datetime.now(UTC)
+    expire = now + timedelta(minutes=settings.jwt_expire_minutes)
+    payload: dict[str, object] = {
+        "sub": subject,
+        "iat": int(now.timestamp()),
+        "exp": expire,
+        **claims,
+    }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
