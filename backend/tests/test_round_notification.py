@@ -1,0 +1,291 @@
+"""真人面试排期的邮件、企微日程和群通知测试。"""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import UTC, datetime, timedelta
+
+os.environ.setdefault("MACHINE_FINGERPRINT_OVERRIDE", "test-round-notify")
+os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "true")
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.config import settings  # noqa: E402
+
+settings.machine_fingerprint_override = "test-round-notify"
+settings.celery_task_always_eager = True
+
+from app.domain.models import (  # noqa: E402
+    Candidate,
+    InterviewRound,
+    Job,
+    JobOwner,
+    JobOwnerLink,
+    SMTPAccount,
+    Tenant,
+    User,
+    WeComIntegrationConfig,
+    WeComInternalGroup,
+)
+from app.infra.crypto import encrypt  # noqa: E402
+from app.infra.db import SessionLocal, engine  # noqa: E402
+from app.infra.security import hash_password  # noqa: E402
+from app.main import create_app  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _schema():
+    from app.domain.models import Base
+
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+@pytest.fixture
+def db_session():
+    session = SessionLocal()
+    yield session
+    session.rollback()
+    session.close()
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app())
+
+
+@pytest.fixture
+def context(db_session, client):
+    tenant = Tenant(name=f"round-{uuid.uuid4().hex[:8]}")
+    db_session.add(tenant)
+    db_session.flush()
+    admin = User(
+        tenant_id=tenant.id,
+        email=f"hr-{uuid.uuid4().hex[:8]}@example.com",
+        password_hash=hash_password("test1234"),
+        role="admin",
+    )
+    candidate = Candidate(
+        tenant_id=tenant.id,
+        name="候选人乙",
+        display_email="round-candidate@example.com",
+    )
+    job = Job(
+        tenant_id=tenant.id,
+        title="产品经理",
+        level="intermediate",
+        description="",
+        skills=[],
+    )
+    owner = JobOwner(tenant_id=tenant.id, name="业务负责人", wecom_userid="owner-a")
+    group = WeComInternalGroup(
+        tenant_id=tenant.id,
+        name="面试群",
+        provider="webhook",
+        webhook_url_encrypted=encrypt(
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=round-test"
+        ),
+        is_enabled=True,
+    )
+    wecom = WeComIntegrationConfig(
+        tenant_id=tenant.id,
+        corp_id="corp-test",
+        agent_id="100001",
+        secret_encrypted=encrypt("secret-test"),
+        is_enabled=True,
+    )
+    smtp = SMTPAccount(
+        tenant_id=tenant.id,
+        host="smtp.example.com",
+        port=587,
+        use_tls=True,
+        username="noreply@example.com",
+        password_encrypted=encrypt("secret"),
+        from_email="noreply@example.com",
+        from_name="测试招聘组",
+        is_enabled=True,
+    )
+    db_session.add_all([admin, candidate, job, owner, group, wecom, smtp])
+    db_session.flush()
+    db_session.add(JobOwnerLink(job_id=job.id, owner_id=owner.id))
+    db_session.commit()
+    login = client.post(
+        "/api/auth/login",
+        json={"email": admin.email, "password": "test1234"},
+    )
+    assert login.status_code == 200
+    yield candidate, job, group, login.json()["access_token"]
+
+    db_session.query(InterviewRound).filter(InterviewRound.tenant_id == tenant.id).delete()
+    db_session.query(JobOwnerLink).filter(JobOwnerLink.job_id == job.id).delete()
+    db_session.query(JobOwner).filter(JobOwner.tenant_id == tenant.id).delete()
+    db_session.query(WeComInternalGroup).filter(WeComInternalGroup.tenant_id == tenant.id).delete()
+    db_session.query(WeComIntegrationConfig).filter(WeComIntegrationConfig.tenant_id == tenant.id).delete()
+    db_session.query(SMTPAccount).filter(SMTPAccount.tenant_id == tenant.id).delete()
+    db_session.query(Job).filter(Job.tenant_id == tenant.id).delete()
+    db_session.query(Candidate).filter(Candidate.tenant_id == tenant.id).delete()
+    db_session.query(User).filter(User.tenant_id == tenant.id).delete()
+    db_session.delete(tenant)
+    db_session.commit()
+
+
+def _payload(group_id: str) -> dict:
+    start = datetime.now(UTC) + timedelta(days=1)
+    return {
+        "stage": "initial",
+        "round_no": 1,
+        "scheduled_at": start.isoformat(),
+        "scheduled_end_at": (start + timedelta(hours=1)).isoformat(),
+        "location": "第一会议室",
+        "meeting_url": "https://meeting.example.com/room",
+        "notify_email": "round-candidate@example.com",
+        "group_id": group_id,
+        "notify_candidate_email": True,
+        "notify_group": True,
+    }
+
+
+def test_round_schedule_sends_group_and_email_without_legacy_calendar(
+    client, context, monkeypatch, db_session
+):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        task,
+        "create_schedule",
+        lambda *_a, **_k: pytest.fail("不应创建企微日程"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        task,
+        "update_schedule",
+        lambda *_a, **_k: pytest.fail("不应更新企微日程"),
+        raising=False,
+    )
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: calls.append("group") or (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: calls.append("email"))
+
+    response = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "scheduled"
+    assert body["calendar_status"] == "not_requested"
+    assert body["group_notify_status"] == "success"
+    assert body["candidate_email_status"] == "success"
+    assert calls == ["group", "email"]
+    db_session.expire_all()
+    row = db_session.get(InterviewRound, body["id"])
+    assert row is not None
+    assert row.wecom_schedule_id_encrypted is None
+    assert db_session.get(Candidate, candidate.id).stage == "scheduled"
+
+
+def test_round_reschedule_does_not_update_legacy_calendar(client, context, monkeypatch):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(
+        task,
+        "create_schedule",
+        lambda *_a, **_k: pytest.fail("不应创建企微日程"),
+        raising=False,
+    )
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert created.status_code == 201
+    monkeypatch.setattr(
+        task,
+        "update_schedule",
+        lambda *_a, **_k: pytest.fail("不应更新企微日程"),
+        raising=False,
+    )
+    payload = _payload(group.id)
+    payload.pop("stage")
+    payload.pop("round_no")
+    response = client.post(
+        f"/api/rounds/{created.json()['id']}/reschedule",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["calendar_status"] == "not_requested"
+
+
+def test_cancel_deletes_only_legacy_app_calendar(
+    client, context, monkeypatch, db_session
+):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert created.status_code == 201
+    deleted: list[str] = []
+    monkeypatch.setattr(task, "delete_schedule", lambda *_a, **_k: deleted.append("legacy"))
+    row = db_session.get(InterviewRound, created.json()["id"])
+    assert row is not None
+    row.calendar_source = "legacy_app"
+    row.calendar_status = "success"
+    row.wecom_schedule_id_encrypted = encrypt("legacy-schedule")
+    db_session.commit()
+    cancelled = client.post(
+        f"/api/rounds/{created.json()['id']}/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["calendar_status"] == "cancelled"
+    assert deleted == ["legacy"]
+
+
+def test_cancel_workbuddy_calendar_requires_manual_wecom_action(
+    client, context, monkeypatch, db_session
+):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert created.status_code == 201
+    row = db_session.get(InterviewRound, created.json()["id"])
+    assert row is not None
+    row.calendar_source = "workbuddy"
+    row.calendar_status = "success"
+    row.wecom_schedule_id_encrypted = encrypt("workbuddy-schedule")
+    db_session.commit()
+    monkeypatch.setattr(
+        task,
+        "delete_schedule",
+        lambda *_a, **_k: pytest.fail("WorkBuddy 日程不应使用旧应用删除"),
+    )
+
+    cancelled = client.post(
+        f"/api/rounds/{created.json()['id']}/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["calendar_status"] == "success"
+    assert cancelled.json()["calendar_error"] == "该日程由 WorkBuddy 创建，请在企业微信中取消"

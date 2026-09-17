@@ -128,6 +128,38 @@ async function fetchResumeBlob(id: string, purpose: "download" | "preview" = "do
 }
 
 /** 触发简历原文件下载。 */
+export async function openProtectedPdf(path: string, title: string): Promise<void> {
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) throw new ApiError(0, "浏览器阻止了新窗口，请允许弹窗后重试");
+  tab.document.title = "正在加载…";
+  tab.document.body.textContent = "正在加载文件，请稍候…";
+  try {
+    const token = getToken();
+    const response = await fetch(path, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`;
+      try {
+        const detail = await response.json();
+        if (detail && typeof detail === "object" && "detail" in detail) {
+          message = String(detail.detail);
+        }
+      } catch {
+        // 二进制接口失败时可能没有 JSON body。
+      }
+      throw new ApiError(response.status, message);
+    }
+    const blobUrl = URL.createObjectURL(await response.blob());
+    tab.document.title = title;
+    tab.location.replace(blobUrl);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
+}
+
 export async function downloadResumeFile(
   id: string,
   filename: string,

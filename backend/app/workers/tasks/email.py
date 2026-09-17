@@ -25,13 +25,18 @@ License 校验:本任务由业务流入队,不重复校验 license — 若 licen
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from app.api.smtp import _account_to_config, get_active_account
 from app.config import settings
-from app.domain.models import Candidate, Interview, Job
+from app.domain.models import Candidate, Interview, Job, Offer
+from app.infra.crypto import decrypt
 from app.infra.db import SessionLocal
+from app.infra.invite_tokens import hash_invite_token
 from app.integrations.email.smtp_sender import SMTPSendError, send_email
+from app.services.email_templates import render_template
+from app.services.offer_delivery import prepare_offer_document
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -169,75 +174,153 @@ def _format_done_html(
     max_retries=0,
 )
 def send_invite_email(
-    self: Any, interview_id: str, plaintext_token: str
+    self: Any, interview_id: str, plaintext_token: str | None = None
 ) -> dict[str, Any]:
-    """给候选人发邀请邮件。失败 silent log,不影响 HR 复制链接兜底。"""
+    """给候选人发送邀请邮件，并把真实结果写回当前面试。"""
     db = SessionLocal()
     try:
         interview = db.get(Interview, interview_id)
         if interview is None or interview.mode != "remote":
             logger.warning("send_invite_email: interview %s not remote", interview_id)
             return {"ok": False, "reason": "not_remote"}
-        if not interview.notify_email:
-            logger.info("send_invite_email: no notify_email for %s", interview_id)
-            return {"ok": False, "reason": "no_recipient"}
+        now = datetime.now(UTC).replace(tzinfo=None)
+        interview.invite_email_status = "sending"
+        interview.invite_email_attempts = (interview.invite_email_attempts or 0) + 1
+        interview.invite_email_last_attempt_at = now
+        interview.invite_email_error = None
+        db.commit()
 
+        def fail(reason: str, message: str) -> dict[str, Any]:
+            interview.invite_email_status = "failed"
+            interview.invite_email_error = message[:2000]
+            db.commit()
+            return {"ok": False, "reason": reason, "error": message}
+
+        if not interview.notify_email:
+            return fail("no_recipient", "候选人没有可用的收件邮箱")
         smtp = get_active_account(db, interview.tenant_id)
         if smtp is None:
-            logger.info(
-                "send_invite_email: tenant %s has no SMTP config, skip",
-                interview.tenant_id,
-            )
-            return {"ok": False, "reason": "smtp_not_configured"}
+            return fail("smtp_not_configured", "当前租户未配置或未启用 SMTP")
         cfg = _account_to_config(smtp)
         if cfg is None:
-            logger.warning("send_invite_email: SMTP password decrypt failed")
-            return {"ok": False, "reason": "decrypt_failed"}
+            return fail("decrypt_failed", "SMTP 密码无法解密，请重新保存 SMTP 配置")
 
+        token = plaintext_token or decrypt(interview.invite_token_encrypted or "")
+        if not token or hash_invite_token(token) != interview.invite_token_hash:
+            return fail("invite_token_unavailable", "邀请链接凭据不可用，请重新生成邀请")
         job = db.get(Job, interview.job_id)
         cand = db.get(Candidate, interview.candidate_id)
         if not job or not cand:
-            return {"ok": False, "reason": "missing_relations"}
+            return fail("missing_relations", "面试关联的候选人或岗位不存在")
 
-        invite_url = f"{_public_origin()}/i/{plaintext_token}"
-        expires_label = (
-            interview.expires_at.strftime("%Y-%m-%d %H:%M")
-            if interview.expires_at
-            else "(无截止时间)"
+        rendered = render_template(
+            db,
+            interview.tenant_id,
+            "interview_invite",
+            {
+                "candidate_name": cand.name,
+                "job_title": job.title,
+                "invite_url": f"{_public_origin()}/i/{token}",
+                "expires_at": interview.expires_at.strftime("%Y-%m-%d %H:%M")
+                if interview.expires_at
+                else "无截止时间",
+                "question_count": interview.question_count,
+                "interview_mode": "语音 AI 面试"
+                if interview.modality == "voice"
+                else "文字 AI 面试",
+                "interview_details": "候选人通过专属链接在线完成答题。",
+                "sender_name": smtp.from_name or "拾光HR 招聘小组",
+            },
         )
-        kwargs = {
-            "candidate_name": cand.name,
-            "job_title": job.title,
-            "invite_url": invite_url,
-            "expires_at_label": expires_label,
-            "question_count": interview.question_count,
-            "sender_name": smtp.from_name,
-        }
         try:
             send_email(
                 cfg,
                 to=interview.notify_email,
-                subject=f"[面试邀请] {job.title}",
-                text=_format_invite_text(**kwargs),
-                html=_format_invite_html(**kwargs),
+                subject=rendered.subject,
+                text=rendered.text,
+                html=rendered.html,
             )
-        except SMTPSendError as e:
+        except SMTPSendError as exc:
             logger.warning(
-                "send_invite_email failed interview=%s err=%s", interview_id, e
+                "send_invite_email failed interview=%s err=%s", interview_id, exc
             )
             smtp.last_status = "error"
-            smtp.last_error = str(e)[:2000]
-            db.commit()
-            return {"ok": False, "reason": "send_failed", "error": str(e)}
+            smtp.last_error = str(exc)[:2000]
+            return fail("send_failed", str(exc))
 
+        interview.invite_email_status = "sent"
+        interview.invite_email_error = None
+        interview.invite_email_sent_at = datetime.now(UTC).replace(tzinfo=None)
         smtp.last_status = "ok"
         smtp.last_error = None
         db.commit()
-        logger.info(
-            "send_invite_email ok interview=%s to=%s",
-            interview_id,
-            interview.notify_email,
-        )
+        logger.info("send_invite_email ok interview=%s", interview_id)
+        return {"ok": True}
+    finally:
+        db.close()
+
+
+@celery_app.task(
+    name="app.workers.tasks.email.send_offer_email",
+    bind=True,
+    autoretry_for=(),
+    max_retries=0,
+)
+def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
+    """生成 Offer PDF 并发送邮件；只有 SMTP 成功后才进入 sent。"""
+    db = SessionLocal()
+    try:
+        offer = db.get(Offer, offer_id)
+        if offer is None:
+            return {"ok": False, "reason": "not_found"}
+        if offer.status in ("accepted", "rejected", "expired"):
+            return {"ok": False, "reason": "closed"}
+        if offer.delivery_status == "sent":
+            return {"ok": True, "duplicate": True}
+        offer.delivery_status = "sending"
+        offer.delivery_attempts = (offer.delivery_attempts or 0) + 1
+        offer.delivery_last_attempt_at = datetime.now(UTC).replace(tzinfo=None)
+        offer.delivery_error = None
+        db.commit()
+
+        def fail(reason: str, message: str) -> dict[str, Any]:
+            offer.delivery_status = "failed"
+            offer.delivery_error = message[:2000]
+            db.commit()
+            return {"ok": False, "reason": reason, "error": message}
+
+        smtp = get_active_account(db, offer.tenant_id)
+        if smtp is None:
+            return fail("smtp_not_configured", "当前租户未配置或未启用 SMTP")
+        cfg = _account_to_config(smtp)
+        if cfg is None:
+            return fail("decrypt_failed", "SMTP 密码无法解密，请重新保存 SMTP 配置")
+        try:
+            pdf = prepare_offer_document(db, offer, smtp=smtp)
+            db.commit()
+            send_email(
+                cfg,
+                to=offer.recipient_email or "",
+                subject=offer.subject_snapshot or "录用通知",
+                text=offer.text_snapshot or "",
+                html=offer.html_snapshot,
+                attachments=[("Offer.pdf", pdf, "application/pdf")],
+            )
+        except (SMTPSendError, ValueError) as exc:
+            smtp.last_status = "error"
+            smtp.last_error = str(exc)[:2000]
+            return fail("send_failed", str(exc))
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        offer.delivery_status = "sent"
+        offer.delivery_error = None
+        offer.status = "sent"
+        offer.sent_at = now
+        offer.updated_at = now
+        smtp.last_status = "ok"
+        smtp.last_error = None
+        db.commit()
+        logger.info("send_offer_email ok offer=%s", offer_id)
         return {"ok": True}
     finally:
         db.close()

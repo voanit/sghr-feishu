@@ -26,6 +26,7 @@ import { CandidateDone } from "@/pages/CandidateDone";
 import { SmtpSettings } from "@/pages/SmtpSettings";
 import { VoiceSettings } from "@/pages/VoiceSettings";
 import { WeComSettings } from "@/pages/WeComSettings";
+import { OfferResponse } from "@/pages/OfferResponse";
 import { AppShell } from "@/components/layout/AppShell";
 
 export const router = createBrowserRouter([
@@ -35,6 +36,7 @@ export const router = createBrowserRouter([
   { path: "/i/:token", element: <CandidateInvite /> },
   { path: "/i/:token/session", element: <CandidateSession /> },
   { path: "/i/:token/done", element: <CandidateDone /> },
+  { path: "/o/:token", element: <OfferResponse /> },
   {
     path: "/",
     element: <AppShell />,

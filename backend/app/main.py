@@ -37,12 +37,14 @@ from app.api import jobs as jobs_api
 from app.api import license as license_api
 from app.api import llm as llm_api
 from app.api import matches as matches_api
+from app.api import mcp_tokens as mcp_tokens_api
 from app.api import metrics as metrics_api
+from app.api import offer_response as offer_response_api
 from app.api import org as org_api
 from app.api import question_library as question_library_api
 from app.api import question_sets as question_sets_api
-from app.api import reports as reports_api
 from app.api import recruitment as recruitment_api
+from app.api import reports as reports_api
 from app.api import resumes as resumes_api
 from app.api import smtp as smtp_api
 from app.api import sso as sso_api
@@ -57,6 +59,8 @@ from app.infra.json_response import UTCJSONResponse
 from app.infra.locks import redis_lock
 from app.infra.security import hash_password
 from app.integrations.llm.registry import seed_from_env
+from app.mcp.auth import McpBearerAuthMiddleware
+from app.mcp.server import mcp, mcp_http_app
 from app.services.email_sync import sync_all_enabled
 
 logger = logging.getLogger("shiguang-hr.bootstrap")
@@ -185,25 +189,27 @@ def _seed_demo_data() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
-    _check_jwt_secret()
-    _check_bootstrap_admin_credentials()
-    _bootstrap_admin()
-    _seed_demo_data()
-    db = SessionLocal()
-    try:
-        seed_from_env(db)
-    finally:
-        db.close()
-    # 启动后台邮箱同步任务
-    task = asyncio.create_task(_email_sync_loop())
-    try:
-        yield
-    finally:
-        task.cancel()
+    # MCP 会话管理器必须覆盖整个 ASGI 生命周期，避免流式请求使用未启动的会话。
+    async with mcp.session_manager.run():
+        _check_jwt_secret()
+        _check_bootstrap_admin_credentials()
+        _bootstrap_admin()
+        _seed_demo_data()
+        db = SessionLocal()
         try:
-            await task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
+            seed_from_env(db)
+        finally:
+            db.close()
+        # 启动后台邮箱同步任务
+        task = asyncio.create_task(_email_sync_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
 
 
 async def _email_sync_loop() -> None:
@@ -259,6 +265,7 @@ def create_app() -> FastAPI:
 
     app.include_router(healthz.router, prefix="/api")
     app.include_router(metrics_api.router, prefix="/api")
+    app.include_router(mcp_tokens_api.router, prefix="/api")
     app.include_router(auth_api.router, prefix="/api")
     app.include_router(sso_api.router, prefix="/api")
     app.include_router(users_api.router, prefix="/api")
@@ -272,6 +279,7 @@ def create_app() -> FastAPI:
     app.include_router(resumes_api.router, prefix="/api")
     app.include_router(interviews_api.router, prefix="/api")
     app.include_router(interview_invite_api.router, prefix="/api")
+    app.include_router(offer_response_api.router, prefix="/api")
     app.include_router(question_sets_api.router, prefix="/api")
     app.include_router(question_library_api.router, prefix="/api")
     app.include_router(matches_api.router, prefix="/api")
@@ -282,6 +290,7 @@ def create_app() -> FastAPI:
     app.include_router(smtp_api.router, prefix="/api")
     app.include_router(voice_api.router, prefix="/api")
     app.include_router(wecom_api.router, prefix="/api")
+    app.mount("/api/mcp", McpBearerAuthMiddleware(mcp_http_app))
 
     return app
 

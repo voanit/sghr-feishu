@@ -226,15 +226,14 @@ class ResumeShareIn(BaseModel):
     candidate_id: str = Field(..., min_length=1, max_length=36)
     resume_id: str = Field(..., min_length=1, max_length=36)
     group_id: str = Field(..., min_length=1, max_length=36)
-    owner_ids: list[str] = Field(..., min_length=1, max_length=100)
+    # 群发本身不依赖岗位需求人；只有需要定向提醒时才传 owner_ids。
+    owner_ids: list[str] = Field(default_factory=list, max_length=100)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("owner_ids")
     @classmethod
     def _unique_owner_ids(cls, value: list[str]) -> list[str]:
         ids = [item.strip() for item in value if item.strip()]
-        if not ids:
-            raise ValueError("至少选择一位岗位需求人")
         if len(ids) != len(set(ids)):
             raise ValueError("岗位需求人不能重复")
         return ids
@@ -352,20 +351,25 @@ def _resume_share_markdown(
 ) -> str:
     skills = (resume.parsed_data or {}).get("skills") or []
     skill_text = "、".join(_markdown_text(skill) for skill in skills[:8]) or "未填写"
-    mentions = " ".join(f"<@{owner.wecom_userid}>" for owner in owners)
-    return "\n".join(
-        [
-            "**拾光HR · 候选人简历**",
-            f"> 姓名：{_markdown_text(candidate.name)}",
-            f"> 应聘岗位：{_markdown_text(job.title)}",
-            f"> 工作年限：{_markdown_text(resume.work_years or candidate.work_years)}",
-            f"> 城市：{_markdown_text(resume.city or candidate.city)}",
-            f"> 核心技能：{skill_text}",
-            f"> 原简历：{_markdown_text(resume.file_name)}",
-            "",
-            f"请岗位需求人查收并反馈：{mentions}",
-        ]
+    owner_names = "、".join(_markdown_text(owner.name) for owner in owners)
+    mentions = " ".join(
+        f"<@{owner.wecom_userid}>" for owner in owners if owner.wecom_userid
     )
+    lines = [
+        "**拾光HR · 候选人简历**",
+        f"> 姓名：{_markdown_text(candidate.name)}",
+        f"> 应聘岗位：{_markdown_text(job.title)}",
+        f"> 工作年限：{_markdown_text(resume.work_years or candidate.work_years)}",
+        f"> 城市：{_markdown_text(resume.city or candidate.city)}",
+        f"> 核心技能：{skill_text}",
+        f"> 原简历：{_markdown_text(resume.file_name)}",
+    ]
+    if owner_names:
+        recipient_line = f"请岗位需求人查收并反馈：{owner_names}"
+        if mentions:
+            recipient_line += f" {mentions}"
+        lines.extend(["", recipient_line])
+    return "\n".join(lines)
 
 
 @router.get("/config", response_model=WeComConfigOut | None)
@@ -823,17 +827,15 @@ async def share_resume_to_group(
     ).all()
     if len(owners) != len(body.owner_ids):
         raise HTTPException(400, "存在不属于该岗位或当前租户的需求人")
-    missing_owner_names = [owner.name for owner in owners if not owner.wecom_userid]
-    if missing_owner_names:
-        raise HTTPException(
-            400,
-            f"以下岗位需求人尚未绑定企业微信账号：{'、'.join(missing_owner_names)}",
-        )
+    # 需求人可以只维护姓名；有 UserID 时才执行企业微信 @，没有也不阻塞群发。
     invalid_owner_names = [
         owner.name
         for owner in owners
-        if not _WECOM_USERID_RE.fullmatch(owner.wecom_userid or "")
-        or (owner.wecom_userid or "").lower() == "all"
+        if owner.wecom_userid
+        and (
+            not _WECOM_USERID_RE.fullmatch(owner.wecom_userid)
+            or owner.wecom_userid.lower() == "all"
+        )
     ]
     if invalid_owner_names:
         raise HTTPException(

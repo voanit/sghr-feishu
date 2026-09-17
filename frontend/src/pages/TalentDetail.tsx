@@ -13,6 +13,7 @@ import {
   ListChecks,
   MessageCircle,
   Plus,
+  Pencil,
   Send,
   Tag,
   Users,
@@ -29,6 +30,7 @@ import {
   ApiError,
   fetchJSON,
   downloadResumeFile,
+  openProtectedPdf,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cleanPersonName, formatRelative } from "@/lib/format";
@@ -151,8 +153,19 @@ type Round = {
   round_no: number;
   status: string;
   scheduled_at: string | null;
+  scheduled_end_at: string | null;
+  location: string | null;
   meeting_url: string | null;
   meeting_no: string | null;
+  notify_email: string | null;
+  group_id: string | null;
+  calendar_status: string;
+  calendar_error: string | null;
+  group_notify_status: string;
+  group_notify_error: string | null;
+  candidate_email_status: string;
+  candidate_email_error: string | null;
+  notification_attempts: number;
   score: number | null;
   summary: Record<string, unknown> | null;
   created_at: string;
@@ -166,7 +179,15 @@ type Offer = {
   status: string;
   salary: string | null;
   pay_date: string | null;
+  work_location: string | null;
+  probation: string | null;
+  recipient_email: string | null;
   note: string | null;
+  has_pdf: boolean;
+  delivery_status: string;
+  delivery_error: string | null;
+  delivery_attempts: number;
+  response_expires_at: string | null;
   sent_at: string | null;
   responded_at: string | null;
   created_at: string;
@@ -178,6 +199,24 @@ const ROUND_STAGE_LABEL: Record<string, string> = {
   second: "复试",
   final: "终试",
 };
+
+function roundNotifyLabel(status: string): string {
+  if (status === "success") return "成功";
+  if (status === "failed") return "失败";
+  if (status === "queued" || status === "sending") return "处理中";
+  if (status === "cancelled") return "已取消";
+  return "未启用";
+}
+
+function calendarStatusLabel(status: string): string {
+  if (status === "not_requested") return "待 WorkBuddy 创建";
+  if (status === "success") return "已创建";
+  if (status === "uncertain") return "需核对";
+  if (status === "sending") return "创建中";
+  if (status === "failed") return "创建失败";
+  if (status === "cancelled") return "已取消";
+  return status;
+}
 
 const ROUND_STATUS_LABEL: Record<string, string> = {
   pending: "待安排",
@@ -253,9 +292,15 @@ export function TalentDetail() {
     queryKey: ["talent-offers", id],
     queryFn: () =>
       fetchJSON<Offer[]>(`/api/offers`).then((all) =>
-        all.filter((o) => o.candidate_id === id),
+        all.filter((offer) => offer.candidate_id === id),
       ),
     enabled: !!id,
+    refetchInterval: (query) =>
+      (query.state.data as Offer[] | undefined)?.some((offer) =>
+        ["queued", "sending"].includes(offer.delivery_status),
+      )
+        ? 1500
+        : false,
   });
 
   const setTalentStage = useMutation({
@@ -495,8 +540,6 @@ export function TalentDetail() {
             qc={qc}
           />
 
-          <BlacklistCard cand={c} canWrite={canWrite} qc={qc} />
-
           <ApplicationJobCard candidate={c} />
 
           {canSetStage && <ResumeShareCard candidate={c} />}
@@ -584,6 +627,15 @@ export function TalentDetail() {
                         <Download className="h-4 w-4" />
                       )}
                     </button>
+                    <Link
+                      to={`/resumes?resumeId=${encodeURIComponent(r.id)}`}
+                      title="在简历库查看并修改简历信息"
+                      aria-label={`在简历库修改${r.file_name}`}
+                      className="shrink-0 mt-0.5 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)]"
+                    >
+                      <Pencil className="h-4 w-4" />
+                      编辑
+                    </Link>
                   </li>
                 ))}
               </ul>
@@ -671,6 +723,7 @@ export function TalentDetail() {
             candidateId={c.id}
             rounds={rounds ?? []}
             jobs={candidateJobs}
+            candidateEmail={c.display_email}
             canWrite={canWrite}
             qc={qc}
           />
@@ -679,6 +732,7 @@ export function TalentDetail() {
             candidateId={c.id}
             offers={offers ?? []}
             jobs={candidateJobs}
+            candidateEmail={c.display_email}
             canWrite={canWrite}
             qc={qc}
           />
@@ -740,6 +794,7 @@ export function TalentDetail() {
         </Section>
       </div>
 
+      <BlacklistCard cand={c} canWrite={canWrite} qc={qc} />
     </main>
   );
 }
@@ -1013,7 +1068,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
     queryFn: () => fetchJSON<WeComJobReadiness>(`/api/wecom/jobs/${jobId}/readiness`),
     enabled: open && !!jobId,
   });
-  const boundOwners = readiness?.owners.filter((owner) => owner.is_wecom_bound) ?? [];
+  const availableOwners = readiness?.owners ?? [];
 
   const share = useMutation({
     mutationFn: () =>
@@ -1066,7 +1121,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
             发到企业微信群
           </span>
           <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
-            发送候选人摘要并 @ 岗位需求人，同时附上原简历文件
+            发送候选人摘要和原简历，可选 @ 岗位需求人
           </span>
         </div>
         <Button
@@ -1138,7 +1193,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
           </label>
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              @ 岗位需求人
+              @ 岗位需求人（可选）
             </span>
             <div className="rounded-lg border border-[var(--color-border-subtle)] divide-y divide-[var(--color-border-row)]">
               {readinessLoading ? (
@@ -1151,32 +1206,43 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
                     ? readinessError.message
                     : "岗位需求人加载失败"}
                 </div>
-              ) : boundOwners.length === 0 ? (
-                <div className="px-3 py-3 text-[12px] text-[var(--color-warning-text)]">
-                  该岗位没有已绑定企业微信账号的需求人，请先到岗位详情维护。
+              ) : availableOwners.length === 0 ? (
+                <div className="px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">
+                  该岗位暂未设置需求人，可直接发送到群聊。
                 </div>
               ) : (
-                boundOwners.map((owner) => (
-                  <label key={owner.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={ownerIds.includes(owner.id)}
-                      disabled={share.isPending}
-                      onChange={(event) => {
-                        setOwnerIds((current) =>
-                          event.target.checked
-                            ? [...current, owner.id]
-                            : current.filter((id) => id !== owner.id),
-                        );
-                        resetAttempt();
-                      }}
-                    />
-                    <span className="text-[var(--color-text-primary)]">{owner.name}</span>
-                    <span className="ml-auto text-[11px] text-[var(--color-success)]">
-                      企业微信已绑定
-                    </span>
-                  </label>
-                ))
+                <>
+                  {availableOwners.map((owner) => (
+                    <label key={owner.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={ownerIds.includes(owner.id)}
+                        disabled={share.isPending}
+                        onChange={(event) => {
+                          setOwnerIds((current) =>
+                            event.target.checked
+                              ? [...current, owner.id]
+                              : current.filter((id) => id !== owner.id),
+                          );
+                          resetAttempt();
+                        }}
+                      />
+                      <span className="text-[var(--color-text-primary)]">{owner.name}</span>
+                      <span
+                        className={`ml-auto text-[11px] ${
+                          owner.is_wecom_bound
+                            ? "text-[var(--color-success)]"
+                            : "text-[var(--color-text-tertiary)]"
+                        }`}
+                      >
+                        {owner.is_wecom_bound ? "可提醒" : "仅显示姓名"}
+                      </span>
+                    </label>
+                  ))}
+                  <div className="px-3 py-2 text-[11px] text-[var(--color-text-tertiary)]">
+                    不勾选也可以发送；有企业微信账号的需求人可被提醒，没有账号时仅显示姓名。
+                  </div>
+                </>
               )}
             </div>
           </div>
@@ -1217,7 +1283,6 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
                 disabled={
                   !resumeId ||
                   !groupId ||
-                  ownerIds.length === 0 ||
                   share.isPending
                 }
               >
@@ -1354,12 +1419,14 @@ function RoundsCard({
   candidateId,
   rounds,
   jobs,
+  candidateEmail,
   canWrite,
   qc,
 }: {
   candidateId: string;
   rounds: Round[];
   jobs: { id: string; title: string | null }[];
+  candidateEmail: string | null;
   canWrite: boolean;
   qc: any;
 }) {
@@ -1367,6 +1434,31 @@ function RoundsCard({
   const [stage, setStage] = useState("initial");
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [scheduledAt, setScheduledAt] = useState("");
+  const [scheduledEndAt, setScheduledEndAt] = useState("");
+  const [location, setLocation] = useState("");
+  const [meetingUrl, setMeetingUrl] = useState("");
+  const [notifyEmail, setNotifyEmail] = useState(candidateEmail ?? "");
+  const [groupId, setGroupId] = useState("");
+  const [notifyCandidate, setNotifyCandidate] = useState(true);
+  const [notifyGroup, setNotifyGroup] = useState(true);
+  const [editingRoundId, setEditingRoundId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const { data: groups = [] } = useQuery<WeComGroup[]>({
+    queryKey: ["wecom-groups", "enabled"],
+    queryFn: () => fetchJSON<WeComGroup[]>("/api/wecom/groups?enabled_only=true"),
+    enabled: open,
+  });
+
+  const schedulePayload = () => ({
+    scheduled_at: new Date(scheduledAt).toISOString(),
+    scheduled_end_at: new Date(scheduledEndAt).toISOString(),
+    location: location || null,
+    meeting_url: meetingUrl || null,
+    notify_email: notifyEmail || null,
+    group_id: notifyGroup ? groupId : null,
+    notify_candidate_email: notifyCandidate,
+    notify_group: notifyGroup,
+  });
 
   const createRound = useMutation({
     mutationFn: () =>
@@ -1376,18 +1468,45 @@ function RoundsCard({
           method: "POST",
           body: JSON.stringify({
             stage,
-            round_no: rounds.filter((r) => r.stage === stage).length + 1,
-            scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
+            round_no: rounds.filter((round) => round.stage === stage).length + 1,
+            ...schedulePayload(),
           }),
         },
       ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       setOpen(false);
+      setEditingRoundId(null);
       setScheduledAt("");
+      setScheduledEndAt("");
+      setActionError(null);
     },
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "面试排期失败"),
   });
 
+  const reschedule = useMutation({
+    mutationFn: (roundId: string) =>
+      fetchJSON<Round>(`/api/rounds/${roundId}/reschedule`, {
+        method: "POST",
+        body: JSON.stringify(schedulePayload()),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
+      setOpen(false);
+      setEditingRoundId(null);
+      setActionError(null);
+    },
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "改期失败"),
+  });
+  const notifyAction = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "notify" | "cancel" }) =>
+      fetchJSON<Round>(`/api/rounds/${id}/${action}`, { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    },
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "通知操作失败"),
+  });
   const updateStatus = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       fetchJSON<Round>(`/api/rounds/${id}`, {
@@ -1426,19 +1545,38 @@ function RoundsCard({
                 </span>
                 <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
                   {ROUND_STATUS_LABEL[r.status] ?? r.status}
-                  {r.scheduled_at &&
-                    ` · ${new Date(r.scheduled_at).toLocaleString("zh-CN")}`}
+                  {r.scheduled_at && ` · ${new Date(r.scheduled_at).toLocaleString("zh-CN")}`}
                   {r.score !== null && ` · 评分 ${r.score}`}
                 </span>
+                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                  邮件 {roundNotifyLabel(r.candidate_email_status)} · 日程 {calendarStatusLabel(r.calendar_status)} · 群通知 {roundNotifyLabel(r.group_notify_status)}
+                </span>
+                {(r.candidate_email_error || r.calendar_error || r.group_notify_error) && (
+                  <span className="text-[11px] text-[var(--color-danger)] font-body">
+                    {r.candidate_email_error || r.calendar_error || r.group_notify_error}
+                  </span>
+                )}
               </div>
               {canWrite && r.status === "pending" && (
-                <button
-                  type="button"
-                  onClick={() => updateStatus.mutate({ id: r.id, status: "scheduled" })}
-                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
-                >
-                  排期
-                </button>
+                <button type="button" onClick={() => notifyAction.mutate({ id: r.id, action: "notify" })} className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0">重试通知</button>
+              )}
+              {canWrite && ["pending", "scheduled"].includes(r.status) && (
+                <button type="button" onClick={() => {
+                  setEditingRoundId(r.id);
+                  setJobId(r.job_id);
+                  setScheduledAt(r.scheduled_at?.slice(0, 16) ?? "");
+                  setScheduledEndAt(r.scheduled_end_at?.slice(0, 16) ?? "");
+                  setLocation(r.location ?? "");
+                  setMeetingUrl(r.meeting_url ?? "");
+                  setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
+                  setGroupId(r.group_id ?? "");
+                  setNotifyCandidate(r.candidate_email_status !== "not_requested");
+                  setNotifyGroup(r.group_notify_status !== "not_requested");
+                  setOpen(true);
+                }} className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0">改期</button>
+              )}
+              {canWrite && ["pending", "scheduled"].includes(r.status) && (
+                <button type="button" onClick={() => notifyAction.mutate({ id: r.id, action: "cancel" })} className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0">取消</button>
               )}
               {canWrite && r.status === "scheduled" && (
                 <button
@@ -1464,7 +1602,11 @@ function RoundsCard({
         </ul>
       )}
       {canWrite && (
-        <Button variant="secondary" onClick={() => setOpen(true)} className="self-start">
+        <Button variant="secondary" onClick={() => {
+          setEditingRoundId(null);
+          setNotifyEmail(candidateEmail ?? "");
+          setOpen(true);
+        }} className="self-start">
           <Plus className="w-4 h-4" />
           新增轮次
         </Button>
@@ -1472,8 +1614,8 @@ function RoundsCard({
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="新增面试轮次"
-        description="为该候选人安排一轮面试"
+        title={editingRoundId ? "修改面试排期" : "新增面试排期"}
+        description="保存后按所选渠道通知候选人和内部面试人员"
       >
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1">
@@ -1508,26 +1650,48 @@ function RoundsCard({
               ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              预约时间
-            </span>
-            <input
-              type="datetime-local"
-              value={scheduledAt}
-              onChange={(e) => setScheduledAt(e.target.value)}
-              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
-            />
-          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">开始时间</span><input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">结束时间</span><input type="datetime-local" value={scheduledEndAt} onChange={(e) => setScheduledEndAt(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">地点</span><input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="会议室或线上" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">会议链接（可选）</span><input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="腾讯会议等链接" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          </div>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={notifyEmail} onChange={(e) => setNotifyEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">内部面试群</span><select value={groupId} onChange={(e) => setGroupId(e.target.value)} disabled={!notifyGroup} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm"><option value="">— 请选择 —</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+          <div className="flex flex-col gap-2 rounded-lg bg-[var(--color-bg-muted)] p-3 text-[12px] text-[var(--color-text-secondary)]">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={notifyCandidate} onChange={(e) => setNotifyCandidate(e.target.checked)} />给候选人发送面试邀约邮件</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={notifyGroup} onChange={(e) => setNotifyGroup(e.target.checked)} />向内部面试群发送排期摘要</label>
+            {groups.length === 0 && <span className="text-[var(--color-warning-text)]">尚未配置内部面试群，群通知不可用。</span>}
+            {groups.length === 0 && notifyGroup && <span className="text-[var(--color-warning-text)]">请取消勾选群通知，或先到企业微信设置添加内部面试群。</span>}
+          </div>
+          {actionError && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{actionError}</div>}
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setOpen(false)}>
-              取消
-            </Button>
+            <Button variant="secondary" onClick={() => setOpen(false)}>取消</Button>
             <Button
-              onClick={() => createRound.mutate()}
-              disabled={!jobId || createRound.isPending}
+              onClick={() => {
+                setActionError(null);
+                if (!scheduledAt || !scheduledEndAt) {
+                  setActionError("请填写完整的开始和结束时间");
+                  return;
+                }
+                if (new Date(scheduledEndAt) <= new Date(scheduledAt)) {
+                  setActionError("结束时间必须晚于开始时间");
+                  return;
+                }
+                if (notifyCandidate && !notifyEmail.trim()) {
+                  setActionError("发送候选人邮件需要填写邮箱");
+                  return;
+                }
+                if (notifyGroup && !groupId) {
+                  setActionError("启用群通知时请选择内部面试群");
+                  return;
+                }
+                if (editingRoundId) reschedule.mutate(editingRoundId);
+                else createRound.mutate();
+              }}
+              disabled={!jobId || createRound.isPending || reschedule.isPending}
             >
-              {createRound.isPending ? "创建中…" : "创建"}
+              {createRound.isPending || reschedule.isPending ? "处理中…" : editingRoundId ? "保存并重新通知" : "创建并发送通知"}
             </Button>
           </div>
         </div>
@@ -1540,20 +1704,31 @@ function OffersCard({
   candidateId,
   offers,
   jobs,
+  candidateEmail,
   canWrite,
   qc,
 }: {
   candidateId: string;
   offers: Offer[];
   jobs: { id: string; title: string | null }[];
+  candidateEmail: string | null;
   canWrite: boolean;
   qc: any;
 }) {
   const [open, setOpen] = useState(false);
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [salary, setSalary] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [workLocation, setWorkLocation] = useState("");
+  const [probation, setProbation] = useState("");
+  const [recipientEmail, setRecipientEmail] = useState(candidateEmail ?? "");
   const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
+    qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+  };
   const createOffer = useMutation({
     mutationFn: () =>
       fetchJSON<Offer>("/api/offers", {
@@ -1561,142 +1736,89 @@ function OffersCard({
         body: JSON.stringify({
           candidate_id: candidateId,
           job_id: jobId,
-          salary: salary || null,
+          salary,
+          pay_date: startDate ? new Date(`${startDate}T00:00:00`).toISOString() : null,
+          work_location: workLocation || null,
+          probation: probation || null,
+          recipient_email: recipientEmail || null,
           note: note || null,
         }),
       }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      refresh();
       setOpen(false);
       setSalary("");
+      setStartDate("");
+      setWorkLocation("");
+      setProbation("");
       setNote("");
+      setError(null);
     },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "创建 Offer 失败"),
   });
-
-  const updateStatus = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) =>
-      fetchJSON<Offer>(`/api/offers/${id}`, {
-        method: "PUT",
-        body: JSON.stringify({ status }),
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
-    },
+  const action = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "prepare" | "send" | "retry" }) =>
+      fetchJSON<Offer>(`/api/offers/${id}/${action}`, { method: "POST" }),
+    onSuccess: refresh,
+    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 操作失败"),
   });
 
   return (
     <Section icon={ClipboardList} title="Offer">
       {offers.length === 0 ? (
-        <Empty
-          icon={ClipboardList}
-          title="还没有 Offer"
-          description="面试通过后可发起 Offer"
-        />
+        <Empty icon={ClipboardList} title="还没有 Offer" description="填写内容、生成 PDF 并通过邮件真实发送" />
       ) : (
         <ul className="flex flex-col gap-2">
-          {offers.map((o) => (
-            <li
-              key={o.id}
-              className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
-            >
+          {offers.map((offer) => (
+            <li key={offer.id} className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]">
               <span className="px-2 py-0.5 rounded text-[11px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
-                {OFFER_STATUS_LABEL[o.status] ?? o.status}
+                {OFFER_STATUS_LABEL[offer.status] ?? offer.status}
               </span>
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
-                <span className="text-[13px] text-[var(--color-text-primary)] font-body">
-                  {o.salary ?? "—"}
-                </span>
-                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
-                  {o.note ?? "无备注"}
+                <span className="text-[13px] text-[var(--color-text-primary)] font-body">{offer.salary ?? "—"} · {offer.recipient_email ?? "未填写邮箱"}</span>
+                <span className={`text-[11px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
+                  {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.has_pdf ? "PDF 已生成，待发送" : "草稿，尚未生成 PDF"}
                 </span>
               </div>
-              {canWrite && o.status === "draft" && (
+              {offer.has_pdf && (
                 <button
                   type="button"
-                  onClick={() => updateStatus.mutate({ id: o.id, status: "sent" })}
-                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
+                  onClick={() =>
+                    openProtectedPdf(`/api/offers/${offer.id}/pdf`, "Offer PDF").catch(
+                      (e) => setError(e instanceof ApiError ? e.message : "打开 PDF 失败"),
+                    )
+                  }
+                  className="text-[12px] text-[var(--color-text-secondary)] hover:underline"
                 >
-                  发送
+                  查看 PDF
                 </button>
               )}
-              {canWrite && o.status === "sent" && (
-                <button
-                  type="button"
-                  onClick={() => updateStatus.mutate({ id: o.id, status: "accepted" })}
-                  className="text-[12px] text-[var(--color-success)] hover:underline shrink-0"
-                >
-                  接受
-                </button>
+              {canWrite && offer.status === "draft" && !["queued", "sending"].includes(offer.delivery_status) && (
+                <>
+                  <button type="button" onClick={() => action.mutate({ id: offer.id, action: "prepare" })} className="text-[12px] text-[var(--color-text-primary)] hover:underline">生成预览</button>
+                  <button type="button" onClick={() => action.mutate({ id: offer.id, action: offer.delivery_status === "failed" ? "retry" : "send" })} className="text-[12px] text-[var(--color-success)] hover:underline">{offer.delivery_status === "failed" ? "重试发送" : "发送 Offer"}</button>
+                </>
               )}
             </li>
           ))}
         </ul>
       )}
+      {error && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{error}</div>}
       {canWrite && (
-        <Button variant="secondary" onClick={() => setOpen(true)} className="self-start">
-          <Plus className="w-4 h-4" />
-          发起 Offer
+        <Button variant="secondary" onClick={() => { setRecipientEmail(candidateEmail ?? ""); setOpen(true); }} className="self-start">
+          <Plus className="w-4 h-4" />发起 Offer
         </Button>
       )}
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        title="发起 Offer"
-        description="填写薪酬,草拟 Offer 后发送"
-      >
-        <div className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              岗位
-            </span>
-            <select
-              value={jobId}
-              onChange={(e) => setJobId(e.target.value)}
-              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
-            >
-              {jobs.map((j) => (
-                <option key={j.id} value={j.id}>
-                  {j.title ?? "未知岗位"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              薪酬
-            </span>
-            <input
-              value={salary}
-              onChange={(e) => setSalary(e.target.value)}
-              placeholder="如: 30-50K"
-              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              备注
-            </span>
-            <textarea
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              rows={2}
-              placeholder="如: 入职日期 / 试用期"
-              className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
-            />
-          </label>
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setOpen(false)}>
-              取消
-            </Button>
-            <Button
-              onClick={() => createOffer.mutate()}
-              disabled={!jobId || createOffer.isPending}
-            >
-              {createOffer.isPending ? "创建中…" : "创建"}
-            </Button>
-          </div>
+      <Modal open={open} onClose={() => setOpen(false)} title="发起 Offer" description="创建草稿后可生成 PDF 预览并发送邮件">
+        <div className="grid grid-cols-2 gap-3">
+          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">岗位</span><select value={jobId} onChange={(e) => setJobId(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm">{jobs.map((job) => <option key={job.id} value={job.id}>{job.title ?? "未知岗位"}</option>)}</select></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">薪酬</span><input value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="如：15K/月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">入职日期</span><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">工作地点</span><input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">试用期</span><input value={probation} onChange={(e) => setProbation(e.target.value)} placeholder="如：3个月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">补充说明</span><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={() => setOpen(false)}>取消</Button><Button onClick={() => createOffer.mutate()} disabled={!jobId || !salary.trim() || !recipientEmail.trim() || createOffer.isPending}>{createOffer.isPending ? "创建中…" : "创建草稿"}</Button></div>
         </div>
       </Modal>
     </Section>

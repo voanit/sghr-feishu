@@ -82,13 +82,9 @@ def send_email(
     subject: str,
     text: str,
     html: str | None = None,
+    attachments: list[tuple[str, bytes, str]] | None = None,
 ) -> None:
-    """发送一封邮件。明文 + 可选 HTML。失败抛 :class:`SMTPSendError`。
-
-    设计取舍:
-    - 不支持附件 — 邀请 / 通知信用不到,引入只会复杂化
-    - 不支持多收件人 — 同一封信通常发给一个候选人或一个 HR
-    """
+    """发送文本/HTML 邮件，可附带内存中的文件字节。"""
     if not to or "@" not in to:
         raise SMTPSendError(f"收件人邮箱无效: {to!r}")
 
@@ -100,6 +96,14 @@ def send_email(
     msg.set_content(text)
     if html:
         msg.add_alternative(html, subtype="html")
+    for filename, data, content_type in attachments or []:
+        maintype, _, subtype = (content_type or "application/octet-stream").partition("/")
+        msg.add_attachment(
+            data,
+            maintype=maintype or "application",
+            subtype=subtype or "octet-stream",
+            filename=filename,
+        )
 
     try:
         with _connect(cfg) as client:

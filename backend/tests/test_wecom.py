@@ -350,6 +350,50 @@ def test_resume_share_sends_card_and_file_once_without_changing_stage(monkeypatc
         ).count() == 1
 
 
+def test_resume_share_allows_name_only_owner_and_no_mention(monkeypatch) -> None:
+    tenant, admin = _make_tenant_user()
+    _as(admin)
+    candidate, resume, _job, owner, group = _make_resume_share_data(tenant)
+    with TestingSession() as db:
+        row = db.get(JobOwner, owner.id)
+        assert row is not None
+        row.wecom_userid = None
+        db.commit()
+    calls: list[str] = []
+
+    def fake_markdown(_webhook_url: str, content: str) -> tuple[bool, str]:
+        calls.append(content)
+        assert "技术负责人" in content
+        assert "<@" not in content
+        return True, "ok"
+
+    monkeypatch.setattr(wecom_api, "build_object_store", lambda: _MemoryStore())
+    monkeypatch.setattr(wecom_api, "send_webhook_markdown", fake_markdown)
+    monkeypatch.setattr(
+        wecom_api,
+        "upload_webhook_file",
+        lambda *_args, **_kwargs: "media-name-only-owner",
+    )
+    monkeypatch.setattr(
+        wecom_api,
+        "send_webhook_file",
+        lambda *_args: (True, "ok"),
+    )
+    response = client.post(
+        "/api/wecom/resume-shares",
+        json={
+            "candidate_id": candidate.id,
+            "resume_id": resume.id,
+            "group_id": group.id,
+            "owner_ids": [owner.id],
+            "idempotency_key": "resume-share-name-only",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "success"
+    assert len(calls) == 1
+
+
 def test_resume_share_retries_only_failed_file_step(monkeypatch) -> None:
     tenant, admin = _make_tenant_user()
     _as(admin)

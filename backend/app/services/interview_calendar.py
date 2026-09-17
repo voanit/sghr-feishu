@@ -1,0 +1,422 @@
+"""WorkBuddy 面试日程工作台的数据读取、权限与幂等状态机。"""
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from fastapi import HTTPException, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from app.domain.models import (
+    Candidate,
+    InterviewRound,
+    Job,
+    JobOwner,
+    JobOwnerLink,
+    User,
+)
+from app.infra.crypto import decrypt, encrypt
+from app.services.permissions import (
+    PERM_WRITE_RESUMES,
+    apply_org_filter,
+    ensure_can_see,
+    get_org_scope,
+    has_permission,
+)
+
+CALENDAR_OPERATION_TIMEOUT = timedelta(minutes=15)
+DEFAULT_CALENDAR_STATUSES = (
+    "not_requested",
+    "queued",
+    "failed",
+    "uncertain",
+    "sending",
+    "success",
+)
+PREPARABLE_CALENDAR_STATUSES = ("not_requested", "queued", "failed")
+STAGE_LABELS = {"initial": "初试", "second": "复试", "final": "终试"}
+
+
+class CalendarOwner(BaseModel):
+    owner_id: str
+    name: str
+    email: str | None
+    wecom_userid: str | None
+
+
+class CalendarTask(BaseModel):
+    round_id: str
+    candidate_name: str
+    job_title: str
+    stage: str
+    stage_label: str
+    scheduled_at: datetime
+    scheduled_end_at: datetime
+    location: str | None
+    calendar_status: str
+    calendar_error: str | None
+    calendar_source: str | None
+    owners: list[CalendarOwner]
+
+
+class CalendarPreparation(CalendarTask):
+    operation_id: str | None
+    already_created: bool
+    subject: str
+    description: str
+    current_user_email: str
+    current_user_wecom_userid: str
+
+
+class ResolvedOwnerIdentity(BaseModel):
+    owner_id: str = Field(min_length=1, max_length=36)
+    wecom_userid: str = Field(min_length=1, max_length=128)
+
+    @field_validator("owner_id", "wecom_userid")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("人员标识不能为空")
+        return value
+
+
+def utcnow_naive() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _require_write_permission(current: User) -> None:
+    if not has_permission(current, PERM_WRITE_RESUMES):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "权限不足")
+
+
+def _owners_for_job(db: Session, *, job_id: str, tenant_id: str) -> list[JobOwner]:
+    return list(
+        db.scalars(
+            select(JobOwner)
+            .join(JobOwnerLink, JobOwnerLink.owner_id == JobOwner.id)
+            .where(
+                JobOwnerLink.job_id == job_id,
+                JobOwner.tenant_id == tenant_id,
+            )
+            .order_by(JobOwner.created_at.asc())
+        ).all()
+    )
+
+
+def _calendar_owners(owners: Sequence[JobOwner]) -> list[CalendarOwner]:
+    return [
+        CalendarOwner(
+            owner_id=owner.id,
+            name=owner.name,
+            email=owner.email,
+            wecom_userid=owner.wecom_userid,
+        )
+        for owner in owners
+    ]
+
+
+def _calendar_task(
+    round_row: InterviewRound,
+    candidate: Candidate,
+    job: Job,
+    owners: Sequence[JobOwner],
+) -> CalendarTask:
+    if round_row.scheduled_at is None or round_row.scheduled_end_at is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试时间不完整")
+    # 排期入库统一保存 naive UTC；MCP 必须补回时区，避免调用方把 UTC 当成本地墙上时间。
+    scheduled_at = round_row.scheduled_at.replace(tzinfo=UTC)
+    scheduled_end_at = round_row.scheduled_end_at.replace(tzinfo=UTC)
+    return CalendarTask(
+        round_id=round_row.id,
+        candidate_name=candidate.name,
+        job_title=job.title,
+        stage=round_row.stage,
+        stage_label=STAGE_LABELS.get(round_row.stage, round_row.stage),
+        scheduled_at=scheduled_at,
+        scheduled_end_at=scheduled_end_at,
+        location=round_row.location,
+        calendar_status=round_row.calendar_status,
+        calendar_error=round_row.calendar_error,
+        calendar_source=round_row.calendar_source,
+        owners=_calendar_owners(owners),
+    )
+
+
+def _calendar_preparation(
+    round_row: InterviewRound,
+    candidate: Candidate,
+    job: Job,
+    owners: Sequence[JobOwner],
+    current: User,
+    *,
+    already_created: bool,
+) -> CalendarPreparation:
+    task = _calendar_task(round_row, candidate, job, owners)
+    stage_label = task.stage_label
+    location = task.location or "待确认"
+    return CalendarPreparation(
+        **task.model_dump(),
+        operation_id=round_row.calendar_operation_id,
+        already_created=already_created,
+        subject=f"面试：{candidate.name} - {job.title} - {stage_label}",
+        description=(
+            f"候选人：{candidate.name}\n"
+            f"岗位：{job.title}\n"
+            f"轮次：{stage_label}\n"
+            f"地点：{location}"
+        ),
+        current_user_email=current.email,
+        current_user_wecom_userid=current.wecom_userid or "",
+    )
+
+
+def _require_calendar_access(
+    db: Session,
+    current: User,
+    round_id: str,
+) -> tuple[InterviewRound, Candidate, Job]:
+    _require_write_permission(current)
+    round_row = db.get(InterviewRound, round_id)
+    if round_row is None or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "面试轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    job = db.get(Job, round_row.job_id)
+    if (
+        candidate is None
+        or candidate.tenant_id != current.tenant_id
+        or job is None
+        or job.tenant_id != current.tenant_id
+    ):
+        raise HTTPException(status.HTTP_410_GONE, "候选人或岗位不存在")
+    scope = get_org_scope(db, current)
+    ensure_can_see(scope, candidate.org_unit_id)
+    ensure_can_see(scope, job.org_unit_id)
+    return round_row, candidate, job
+
+
+def list_calendar_tasks(
+    db: Session,
+    current: User,
+    *,
+    statuses: Sequence[str] | None = None,
+    limit: int = 50,
+) -> list[CalendarTask]:
+    _require_write_permission(current)
+    if limit < 1:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "limit 必须大于 0")
+    selected_statuses = tuple(statuses or DEFAULT_CALENDAR_STATUSES)
+    unknown_statuses = set(selected_statuses) - set(DEFAULT_CALENDAR_STATUSES)
+    if unknown_statuses:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "存在不支持的日程状态")
+
+    scope = get_org_scope(db, current)
+    stmt = (
+        select(InterviewRound, Candidate, Job)
+        .join(Candidate, Candidate.id == InterviewRound.candidate_id)
+        .join(Job, Job.id == InterviewRound.job_id)
+        .where(
+            InterviewRound.tenant_id == current.tenant_id,
+            Candidate.tenant_id == current.tenant_id,
+            Job.tenant_id == current.tenant_id,
+            InterviewRound.scheduled_at.is_not(None),
+            InterviewRound.scheduled_end_at.is_not(None),
+            InterviewRound.status != "cancelled",
+            InterviewRound.calendar_status.in_(selected_statuses),
+        )
+        .order_by(InterviewRound.scheduled_at.asc())
+        .limit(min(limit, 100))
+    )
+    stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
+    stmt = apply_org_filter(stmt, org_column=Job.org_unit_id, scope=scope)
+    rows = db.execute(stmt).all()
+    return [
+        _calendar_task(
+            round_row,
+            candidate,
+            job,
+            _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id),
+        )
+        for round_row, candidate, job in rows
+    ]
+
+
+def _validate_preparation(
+    round_row: InterviewRound,
+    current: User,
+    owners: Sequence[JobOwner],
+) -> None:
+    if not current.wecom_userid:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "当前用户未绑定企业微信成员账号")
+    if round_row.status == "cancelled":
+        raise HTTPException(status.HTTP_409_CONFLICT, "面试轮次已取消")
+    if (
+        round_row.scheduled_at is None
+        or round_row.scheduled_end_at is None
+        or round_row.scheduled_end_at <= round_row.scheduled_at
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试起止时间不完整")
+    if not owners:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "岗位未配置需求人")
+    missing_email = [owner.name for owner in owners if not owner.wecom_userid and not owner.email]
+    if missing_email:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"未绑定企微的需求人缺少邮箱：{'、'.join(missing_email)}",
+        )
+
+
+def prepare_calendar(
+    db: Session,
+    current: User,
+    *,
+    round_id: str,
+) -> CalendarPreparation:
+    round_row, candidate, job = _require_calendar_access(db, current, round_id)
+    owners = _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id)
+
+    # 已结束或进行中的操作先按状态机处理，后续人员绑定变化不能破坏幂等判断。
+    if round_row.calendar_status == "success":
+        return _calendar_preparation(
+            round_row,
+            candidate,
+            job,
+            owners,
+            current,
+            already_created=True,
+        )
+
+    # sending 没有可靠开始时间或已超时，都进入 uncertain，禁止自动重复创建。
+    if round_row.calendar_status == "sending":
+        started_at = round_row.calendar_operation_started_at
+        if started_at is None or started_at <= utcnow_naive() - CALENDAR_OPERATION_TIMEOUT:
+            round_row.calendar_status = "uncertain"
+            round_row.calendar_error = "上次创建操作结果不确定，请人工核对企业微信日程"
+            db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "日程正在创建或结果不确定，请勿重复操作")
+    if round_row.calendar_status in {"uncertain", "cancelled"}:
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前日程状态禁止自动重试")
+    if round_row.calendar_status not in PREPARABLE_CALENDAR_STATUSES:
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前日程状态不可创建")
+    _validate_preparation(round_row, current, owners)
+
+    operation_id = str(uuid.uuid4())
+    updated = db.execute(
+        update(InterviewRound)
+        .where(
+            InterviewRound.id == round_id,
+            InterviewRound.tenant_id == current.tenant_id,
+            InterviewRound.calendar_status.in_(PREPARABLE_CALENDAR_STATUSES),
+        )
+        .values(
+            calendar_status="sending",
+            calendar_error=None,
+            calendar_operation_id=operation_id,
+            calendar_operation_started_at=utcnow_naive(),
+        )
+    ).rowcount
+    if updated != 1:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "日程状态已变化，请刷新工作台")
+    db.commit()
+    db.refresh(round_row)
+    return _calendar_preparation(
+        round_row,
+        candidate,
+        job,
+        owners,
+        current,
+        already_created=False,
+    )
+
+
+def _sanitize_error(error_summary: str | None) -> str:
+    summary = re.sub(r"\s+", " ", (error_summary or "").strip())
+    return (summary or "未提供错误摘要")[:500]
+
+
+def _validate_resolved_owners(
+    owners: Sequence[JobOwner],
+    resolved_owners: Sequence[ResolvedOwnerIdentity],
+) -> list[tuple[JobOwner, str]]:
+    owners_by_id = {owner.id: owner for owner in owners}
+    updates: list[tuple[JobOwner, str]] = []
+    for resolved in resolved_owners:
+        owner = owners_by_id.get(resolved.owner_id)
+        if owner is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "需求人不属于当前岗位")
+        wecom_userid = resolved.wecom_userid.strip()
+        if owner.wecom_userid and owner.wecom_userid != wecom_userid:
+            raise HTTPException(status.HTTP_409_CONFLICT, "需求人企微绑定已变化，请刷新后重试")
+        if not owner.wecom_userid:
+            updates.append((owner, wecom_userid))
+    return updates
+
+
+def record_calendar_result(
+    db: Session,
+    current: User,
+    *,
+    round_id: str,
+    operation_id: str,
+    result_status: Literal["success", "failed", "uncertain"],
+    schedule_id: str | None = None,
+    error_summary: str | None = None,
+    resolved_owners: Sequence[ResolvedOwnerIdentity] = (),
+) -> CalendarTask:
+    round_row, candidate, job = _require_calendar_access(db, current, round_id)
+    if result_status not in {"success", "failed", "uncertain"}:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "不支持的日程结果状态")
+
+    normalized_schedule_id = (schedule_id or "").strip()
+    if (
+        round_row.calendar_status == "success"
+        and round_row.calendar_operation_id == operation_id
+        and result_status == "success"
+    ):
+        if not normalized_schedule_id:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "成功结果缺少日程标识")
+        # 创建成功后客户端可能只丢失响应；同一操作和日程标识允许安全重放回写。
+        stored_schedule_id = decrypt(round_row.wecom_schedule_id_encrypted or "")
+        if stored_schedule_id != normalized_schedule_id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "日程标识与已回写结果不一致")
+        owners = _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id)
+        return _calendar_task(round_row, candidate, job, owners)
+
+    if (
+        round_row.calendar_status != "sending"
+        or round_row.calendar_operation_id != operation_id
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "日程操作号或状态不匹配")
+
+    owners = _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id)
+    owner_updates: list[tuple[JobOwner, str]] = []
+    if result_status == "success":
+        if not normalized_schedule_id:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "成功结果缺少日程标识")
+        # 先校验全部映射，再统一写入，避免部分需求人被错误绑定。
+        owner_updates = _validate_resolved_owners(owners, resolved_owners)
+        for owner, wecom_userid in owner_updates:
+            owner.wecom_userid = wecom_userid
+            owner.updated_at = utcnow_naive()
+        round_row.wecom_schedule_id_encrypted = encrypt(normalized_schedule_id)
+        round_row.calendar_status = "success"
+        round_row.calendar_source = "workbuddy"
+        round_row.calendar_error = None
+    elif result_status == "failed":
+        round_row.calendar_status = "failed"
+        round_row.calendar_error = _sanitize_error(error_summary)
+    else:
+        round_row.calendar_status = "uncertain"
+        round_row.calendar_error = _sanitize_error(error_summary)
+
+    db.commit()
+    db.refresh(round_row)
+    for owner, _wecom_userid in owner_updates:
+        db.refresh(owner)
+    return _calendar_task(round_row, candidate, job, owners)

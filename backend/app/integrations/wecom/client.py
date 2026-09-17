@@ -42,6 +42,23 @@ def _safe_error(prefix: str, response: httpx.Response) -> WeComError:
     return WeComError(f"{prefix}失败：{errcode} {errmsg}")
 
 
+def get_access_token(config: WeComAPIConfig) -> str:
+    """获取企业微信 access_token；凭据仅在当前调用内存中使用。"""
+    try:
+        response = httpx.get(
+            f"{_API_BASE}/gettoken",
+            params={"corpid": config.corp_id, "corpsecret": config.secret},
+            timeout=_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        raise WeComError(f"连接企业微信失败：{type(exc).__name__}") from exc
+    payload = _webhook_response(response, action="企业微信鉴权")
+    token = str(payload.get("access_token") or "")
+    if not token:
+        raise WeComError("企业微信鉴权失败：未返回 access_token")
+    return token
+
+
 def test_api_connection(config: WeComAPIConfig) -> tuple[bool, str]:
     """获取一次 access_token 验证凭据，不返回或持久化 token。"""
     try:
@@ -83,6 +100,100 @@ def test_api_connection(config: WeComAPIConfig) -> tuple[bool, str]:
         errmsg = str(agent_payload.get("errmsg") or "未知错误")[:500]
         raise WeComError(f"读取企业微信应用失败：{errcode} {errmsg}")
     return True, "企业微信应用连接正常"
+
+
+def create_schedule(
+    config: WeComAPIConfig,
+    *,
+    start_time: int,
+    end_time: int,
+    attendee_userids: list[str],
+    summary: str,
+    description: str,
+    location: str,
+) -> str:
+    """通过自建应用默认日历创建内部面试日程。"""
+    payload = _post_api(
+        config,
+        "/oa/schedule/add",
+        {
+            "schedule": {
+                "start_time": start_time,
+                "end_time": end_time,
+                "attendees": [{"userid": userid} for userid in attendee_userids],
+                "summary": summary[:128],
+                "description": description[:1000],
+                "location": location[:128],
+                "reminders": {"is_remind": 1, "remind_before_event_secs": 3600},
+            }
+        },
+        action="创建企业微信日程",
+    )
+    schedule_id = str(payload.get("schedule_id") or "")
+    if not schedule_id:
+        raise WeComError("创建企业微信日程失败：未返回日程标识")
+    return schedule_id
+
+
+def update_schedule(
+    config: WeComAPIConfig,
+    *,
+    schedule_id: str,
+    start_time: int,
+    end_time: int,
+    attendee_userids: list[str],
+    summary: str,
+    description: str,
+    location: str,
+) -> None:
+    """覆盖更新内部面试日程。"""
+    _post_api(
+        config,
+        "/oa/schedule/update",
+        {
+            "skip_attendees": 0,
+            "schedule": {
+                "schedule_id": schedule_id,
+                "start_time": start_time,
+                "end_time": end_time,
+                "attendees": [{"userid": userid} for userid in attendee_userids],
+                "summary": summary[:128],
+                "description": description[:1000],
+                "location": location[:128],
+                "reminders": {"is_remind": 1, "remind_before_event_secs": 3600},
+            },
+        },
+        action="更新企业微信日程",
+    )
+
+
+def delete_schedule(config: WeComAPIConfig, schedule_id: str) -> None:
+    """取消内部面试日程。"""
+    _post_api(
+        config,
+        "/oa/schedule/del",
+        {"schedule_id": schedule_id},
+        action="取消企业微信日程",
+    )
+
+
+def _post_api(
+    config: WeComAPIConfig,
+    path: str,
+    payload: dict,
+    *,
+    action: str,
+) -> dict:
+    try:
+        response = httpx.post(
+            f"{_API_BASE}{path}",
+            params={"access_token": get_access_token(config)},
+            json=payload,
+            timeout=_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as exc:
+        raise WeComError(f"{action}失败：{type(exc).__name__}") from exc
+    return _webhook_response(response, action=action)
 
 
 def _webhook_key(webhook_url: str) -> str:

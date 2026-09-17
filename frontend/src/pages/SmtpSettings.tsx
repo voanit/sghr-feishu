@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Loader2, Send, Trash2 } from "lucide-react";
+import { CheckCircle2, Eye, Loader2, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
 import { useConfirm } from "@/components/ui/confirm";
 import { ApiError, fetchJSON } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
@@ -33,6 +34,44 @@ type SmtpAccount = {
   last_status: string | null;
   last_error: string | null;
 };
+
+type EmailTemplate = {
+  kind: "interview_invite" | "interview_schedule" | "offer";
+  subject_template: string;
+  text_template: string;
+  html_template: string | null;
+  allowed_variables: string[];
+  is_custom: boolean;
+};
+
+const PREVIEW_VALUES: Record<string, string> = {
+  candidate_name: "张三",
+  job_title: "高级产品经理",
+  invite_url: "https://hr.example.com/i/demo",
+  expires_at: "2026-09-30 18:00",
+  question_count: "8",
+  interview_mode: "远程 AI 面试",
+  interview_details: "预计用时 30 分钟",
+  sender_name: "拾光 HR",
+  interview_stage: "复试",
+  start_time: "2026-09-20 14:00",
+  end_time: "2026-09-20 15:00",
+  location: "线上会议室",
+  meeting_url: "https://meeting.example.com/demo",
+  salary: "20K/月",
+  start_date: "2026-10-01",
+  work_location: "北京市朝阳区 / 远程",
+  probation: "3 个月",
+  response_url: "https://hr.example.com/o/demo",
+  note: "欢迎加入团队。",
+};
+
+function renderPreview(template: string): string {
+  return template.replace(
+    /{{\s*([a-z_][a-z0-9_]*)\s*}}/g,
+    (_match, variable: string) => PREVIEW_VALUES[variable] ?? `{{${variable}}}`,
+  );
+}
 
 const PROVIDER_PRESETS: {
   label: string;
@@ -419,6 +458,191 @@ export function SmtpSettings() {
           </div>
         </form>
       )}
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <EmailTemplateEditor kind="interview_invite" title="远程 AI 面试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule" title="真人面试邀约模板" />
+        <EmailTemplateEditor kind="offer" title="Offer 邮件模板" />
+      </div>
     </main>
+  );
+}
+
+function EmailTemplateEditor({
+  kind,
+  title,
+}: {
+  kind: EmailTemplate["kind"];
+  title: string;
+}) {
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const { data, isLoading } = useQuery({
+    queryKey: ["email-template", kind],
+    queryFn: () => fetchJSON<EmailTemplate>(`/api/smtp/templates/${kind}`),
+  });
+  const [subject, setSubject] = useState("");
+  const [text, setText] = useState("");
+  const [html, setHtml] = useState("");
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    setSubject(data.subject_template);
+    setText(data.text_template);
+    setHtml(data.html_template ?? "");
+  }, [data]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      fetchJSON<EmailTemplate>(`/api/smtp/templates/${kind}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          subject_template: subject,
+          text_template: text,
+          html_template: html || null,
+        }),
+      }),
+    onSuccess: (result) => {
+      qc.setQueryData(["email-template", kind], result);
+      setFeedback("模板已保存");
+    },
+    onError: (error) =>
+      setFeedback(error instanceof ApiError ? error.message : "模板保存失败"),
+  });
+  const reset = useMutation({
+    mutationFn: () =>
+      fetchJSON(`/api/smtp/templates/${kind}`, { method: "DELETE" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["email-template", kind] });
+      setFeedback("已恢复默认模板");
+    },
+  });
+
+  return (
+    <section className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-4">
+      <div>
+        <h3 className="font-heading font-semibold text-base text-[var(--color-text-primary)]">
+          {title}
+        </h3>
+        <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)] font-body">
+          支持受控变量；邮件发送时替换，不执行脚本或表达式。
+        </p>
+      </div>
+      {isLoading || !data ? (
+        <div className="text-sm text-[var(--color-text-tertiary)]">加载中…</div>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-1.5">
+            {data.allowed_variables.map((variable) => (
+              <code
+                key={variable}
+                className="rounded bg-[var(--color-bg-muted)] px-2 py-1 text-[11px] text-[var(--color-text-secondary)]"
+              >
+                {`{{${variable}}}`}
+              </code>
+            ))}
+          </div>
+          <Input
+            label="邮件主题"
+            value={subject}
+            onChange={(event) => setSubject(event.target.value)}
+          />
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-[#374151] font-body">纯文本正文</span>
+            <textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={10}
+              className="rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 py-2 text-[12px] font-mono focus:outline-none focus:border-[var(--color-text-primary)]"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-[#374151] font-body">HTML 正文（可选）</span>
+            <textarea
+              value={html}
+              onChange={(event) => setHtml(event.target.value)}
+              rows={10}
+              className="rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 py-2 text-[12px] font-mono focus:outline-none focus:border-[var(--color-text-primary)]"
+            />
+          </label>
+          {feedback && (
+            <div className="text-[12px] text-[var(--color-text-secondary)]">{feedback}</div>
+          )}
+          <div className="flex justify-end gap-2">
+            {data.is_custom && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={async () => {
+                  if (
+                    await confirm({
+                      title: "恢复默认模板?",
+                      description: "当前自定义模板将被移除，后续邮件使用系统默认内容。",
+                      tone: "danger",
+                      confirmLabel: "恢复默认",
+                    })
+                  ) {
+                    reset.mutate();
+                  }
+                }}
+                disabled={reset.isPending}
+              >
+                恢复默认
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setPreviewOpen(true)}
+              disabled={!subject.trim() && !text.trim() && !html.trim()}
+            >
+              <Eye className="w-4 h-4" />
+              预览
+            </Button>
+            <Button
+              type="button"
+              onClick={() => save.mutate()}
+              disabled={!subject.trim() || !text.trim() || save.isPending}
+            >
+              {save.isPending ? "保存中…" : "保存模板"}
+            </Button>
+          </div>
+          <Modal
+            open={previewOpen}
+            onClose={() => setPreviewOpen(false)}
+            title={`${title} · 预览`}
+            description="以下内容使用示例数据渲染，保存前也可以预览当前编辑内容。"
+          >
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">邮件主题</span>
+                <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-muted)] px-3 py-2 text-[13px] text-[var(--color-text-primary)]">
+                  {renderPreview(subject) || "（空）"}
+                </div>
+              </div>
+              {html.trim() && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">HTML 正文</span>
+                  <iframe
+                    sandbox=""
+                    srcDoc={renderPreview(html)}
+                    title={`${title} HTML 预览`}
+                    className="w-full h-[360px] rounded-lg border border-[var(--color-border-subtle)] bg-white"
+                  />
+                </div>
+              )}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">纯文本正文</span>
+                <pre className="max-h-[360px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-relaxed text-[var(--color-text-secondary)]">
+                  {renderPreview(text) || "（空）"}
+                </pre>
+              </div>
+            </div>
+          </Modal>
+        </>
+      )}
+    </section>
   );
 }

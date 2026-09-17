@@ -33,9 +33,9 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -54,9 +54,12 @@ from app.domain.models import (
     Offer,
     Resume,
     User,
+    WeComInternalGroup,
 )
 from app.infra.db import get_db
+from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.services.audit import write_audit
+from app.services.offer_delivery import prepare_offer_document
 from app.services.permissions import (
     PERM_VIEW_REPORTS,
     PERM_WRITE_RESUMES,
@@ -257,9 +260,15 @@ def set_job_owners(
 class RoundIn(BaseModel):
     stage: str = Field("initial")
     round_no: int = Field(1, ge=1, le=10)
-    scheduled_at: datetime | None = None
+    scheduled_at: datetime
+    scheduled_end_at: datetime
+    location: str | None = Field(None, max_length=256)
     meeting_url: str | None = Field(None, max_length=512)
     meeting_no: str | None = Field(None, max_length=64)
+    notify_email: str | None = Field(None, max_length=256)
+    group_id: str | None = Field(None, max_length=36)
+    notify_candidate_email: bool = True
+    notify_group: bool = True
 
 
 class RoundOut(BaseModel):
@@ -271,8 +280,19 @@ class RoundOut(BaseModel):
     round_no: int
     status: str
     scheduled_at: datetime | None
+    scheduled_end_at: datetime | None
+    location: str | None
     meeting_url: str | None
     meeting_no: str | None
+    notify_email: str | None
+    group_id: str | None
+    calendar_status: str
+    calendar_error: str | None
+    group_notify_status: str
+    group_notify_error: str | None
+    candidate_email_status: str
+    candidate_email_error: str | None
+    notification_attempts: int
     score: int | None
     summary: dict[str, Any] | None
     created_at: datetime
@@ -288,8 +308,19 @@ def _round_out(r: InterviewRound) -> RoundOut:
         round_no=r.round_no,
         status=r.status,
         scheduled_at=r.scheduled_at,
+        scheduled_end_at=r.scheduled_end_at,
+        location=r.location,
         meeting_url=r.meeting_url,
         meeting_no=r.meeting_no,
+        notify_email=r.notify_email,
+        group_id=r.group_id,
+        calendar_status=r.calendar_status,
+        calendar_error=r.calendar_error,
+        group_notify_status=r.group_notify_status,
+        group_notify_error=r.group_notify_error,
+        candidate_email_status=r.candidate_email_status,
+        candidate_email_error=r.candidate_email_error,
+        notification_attempts=r.notification_attempts,
         score=r.score,
         summary=r.summary,
         created_at=r.created_at,
@@ -306,23 +337,47 @@ def create_round(
     job_id: str,
     body: RoundIn,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> RoundOut:
     if body.stage not in _ROUND_STAGES:
         raise HTTPException(400, f"无效的面试阶段,可选: {_ROUND_STAGES}")
+    scheduled_at = _parse_dt(body.scheduled_at)
+    scheduled_end_at = _parse_dt(body.scheduled_end_at)
+    if not scheduled_at or not scheduled_end_at or scheduled_end_at <= scheduled_at:
+        raise HTTPException(400, "面试结束时间必须晚于开始时间")
+    if body.notify_group and not body.group_id:
+        raise HTTPException(400, "启用群通知时必须选择内部面试群")
     cand = db.get(Candidate, candidate_id)
     job = db.get(Job, job_id)
     if not cand or not job or cand.tenant_id != current.tenant_id or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "候选人或岗位不存在")
+    scope = get_org_scope(db, current)
+    ensure_can_see(scope, cand.org_unit_id)
+    ensure_can_see(scope, job.org_unit_id)
+    if body.group_id:
+        group = db.get(WeComInternalGroup, body.group_id)
+        if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
+            raise HTTPException(400, "内部面试群不存在或已停用")
     r = InterviewRound(
         tenant_id=current.tenant_id,
         candidate_id=candidate_id,
         job_id=job_id,
         stage=body.stage,
         round_no=body.round_no,
-        scheduled_at=_parse_dt(body.scheduled_at),
-        meeting_url=body.meeting_url,
-        meeting_no=body.meeting_no,
+        scheduled_at=scheduled_at,
+        scheduled_end_at=scheduled_end_at,
+        location=body.location.strip() if body.location else None,
+        meeting_url=body.meeting_url.strip() if body.meeting_url else None,
+        meeting_no=body.meeting_no.strip() if body.meeting_no else None,
+        notify_email=(body.notify_email or cand.display_email or "").strip() or None,
+        group_id=body.group_id,
+        # 新排期由 WorkBuddy 使用当前用户企微身份创建，旧自建应用只负责历史日程。
+        calendar_status="not_requested",
+        calendar_source=None,
+        calendar_operation_id=None,
+        calendar_operation_started_at=None,
+        group_notify_status="queued" if body.notify_group else "not_requested",
+        candidate_email_status="queued" if body.notify_candidate_email else "not_requested",
         created_by=current.id,
     )
     db.add(r)
@@ -332,18 +387,41 @@ def create_round(
         db.rollback()
         raise HTTPException(409, "该候选人此岗位此阶段已有轮次") from None
     db.refresh(r)
+    try:
+        from app.workers.tasks.round_notification import notify_interview_round
+
+        notify_interview_round.delay(r.id, "schedule")
+    except Exception as exc:  # noqa: BLE001
+        for status_field, error_field in (
+            ("group_notify_status", "group_notify_error"),
+            ("candidate_email_status", "candidate_email_error"),
+        ):
+            if getattr(r, status_field) == "queued":
+                setattr(r, status_field, "failed")
+                setattr(r, error_field, "通知任务提交失败，请稍后重试")
+        db.commit()
+        logger.warning("面试排期通知任务提交失败 round=%s err=%s", r.id, exc)
+    db.refresh(r)
     return _round_out(r)
 
 
 class RoundUpdate(BaseModel):
-    status: str | None = None
-    scheduled_at: datetime | None = None
-    meeting_url: str | None = None
-    meeting_no: str | None = None
+    status: Literal["in_progress", "passed", "failed"] | None = None
     score: int | None = Field(None, ge=0, le=100)
     summary: dict[str, Any] | None = None
     interview_id: str | None = None
-    stage: str | None = None
+
+
+class RoundScheduleIn(BaseModel):
+    scheduled_at: datetime
+    scheduled_end_at: datetime
+    location: str | None = Field(None, max_length=256)
+    meeting_url: str | None = Field(None, max_length=512)
+    meeting_no: str | None = Field(None, max_length=64)
+    notify_email: str | None = Field(None, max_length=256)
+    group_id: str | None = Field(None, max_length=36)
+    notify_candidate_email: bool = True
+    notify_group: bool = True
 
 
 @router.put("/rounds/{round_id}", response_model=RoundOut)
@@ -352,25 +430,16 @@ def update_round(
     body: RoundUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> RoundOut:
     r = db.get(InterviewRound, round_id)
     if not r or r.tenant_id != current.tenant_id:
         raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, r.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
     if body.status is not None:
-        if body.status not in _ROUND_STATUSES:
-            raise HTTPException(400, f"无效状态,可选: {_ROUND_STATUSES}")
         r.status = body.status
-    if body.stage is not None:
-        if body.stage not in _ROUND_STAGES:
-            raise HTTPException(400, f"无效阶段,可选: {_ROUND_STAGES}")
-        r.stage = body.stage
-    if body.scheduled_at is not None:
-        r.scheduled_at = _parse_dt(body.scheduled_at)
-    if body.meeting_url is not None:
-        r.meeting_url = body.meeting_url
-    if body.meeting_no is not None:
-        r.meeting_no = body.meeting_no
     if body.score is not None:
         r.score = body.score
     if body.summary is not None:
@@ -390,6 +459,124 @@ def update_round(
     db.commit()
     db.refresh(r)
     return _round_out(r)
+
+
+def _queue_round_notification(db: Session, round_row: InterviewRound, action: str) -> None:
+    try:
+        from app.workers.tasks.round_notification import notify_interview_round
+
+        notify_interview_round.delay(round_row.id, action)
+    except Exception as exc:  # noqa: BLE001
+        for status_field, error_field in (
+            ("group_notify_status", "group_notify_error"),
+            ("candidate_email_status", "candidate_email_error"),
+        ):
+            if getattr(round_row, status_field) == "queued":
+                setattr(round_row, status_field, "failed")
+                setattr(round_row, error_field, "通知任务提交失败，请稍后重试")
+        db.commit()
+        raise HTTPException(503, "面试通知任务提交失败，请稍后重试") from exc
+
+
+@router.post("/rounds/{round_id}/reschedule", response_model=RoundOut)
+def reschedule_round(
+    round_id: str,
+    body: RoundScheduleIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> RoundOut:
+    round_row = db.get(InterviewRound, round_id)
+    if not round_row or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    if not candidate:
+        raise HTTPException(410, "候选人不存在")
+    ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    start = _parse_dt(body.scheduled_at)
+    end = _parse_dt(body.scheduled_end_at)
+    if not start or not end or end <= start:
+        raise HTTPException(400, "面试结束时间必须晚于开始时间")
+    if body.notify_group and not body.group_id:
+        raise HTTPException(400, "启用群通知时必须选择内部面试群")
+    if body.group_id:
+        group = db.get(WeComInternalGroup, body.group_id)
+        if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
+            raise HTTPException(400, "内部面试群不存在或已停用")
+    round_row.scheduled_at = start
+    round_row.scheduled_end_at = end
+    round_row.location = body.location.strip() if body.location else None
+    round_row.meeting_url = body.meeting_url.strip() if body.meeting_url else None
+    round_row.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    round_row.notify_email = (body.notify_email or candidate.display_email or "").strip() or None
+    round_row.group_id = body.group_id
+    # 改期不再使用旧应用更新日程，WorkBuddy 工作台重新发起一次受控创建。
+    round_row.calendar_status = "not_requested"
+    round_row.calendar_error = None
+    round_row.calendar_source = None
+    round_row.calendar_operation_id = None
+    round_row.calendar_operation_started_at = None
+    round_row.group_notify_status = "queued" if body.notify_group else "not_requested"
+    round_row.group_notify_error = None
+    round_row.candidate_email_status = "queued" if body.notify_candidate_email else "not_requested"
+    round_row.candidate_email_error = None
+    round_row.status = "pending"
+    round_row.updated_at = _utcnow_naive()
+    write_audit(
+        db,
+        actor=current,
+        entity_type="interview_round",
+        entity_id=round_row.id,
+        action="reschedule",
+        detail={"scheduled_at": start.isoformat(), "scheduled_end_at": end.isoformat()},
+        request=request,
+    )
+    db.commit()
+    _queue_round_notification(db, round_row, "schedule")
+    db.refresh(round_row)
+    return _round_out(round_row)
+
+
+@router.post("/rounds/{round_id}/notify", response_model=RoundOut)
+def retry_round_notification(
+    round_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> RoundOut:
+    round_row = db.get(InterviewRound, round_id)
+    if not round_row or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    for status_field, error_field in (
+        ("group_notify_status", "group_notify_error"),
+        ("candidate_email_status", "candidate_email_error"),
+    ):
+        if getattr(round_row, status_field) == "failed":
+            setattr(round_row, status_field, "queued")
+            setattr(round_row, error_field, None)
+    db.commit()
+    _queue_round_notification(db, round_row, "schedule")
+    db.refresh(round_row)
+    return _round_out(round_row)
+
+
+@router.post("/rounds/{round_id}/cancel", response_model=RoundOut)
+def cancel_round(
+    round_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> RoundOut:
+    round_row = db.get(InterviewRound, round_id)
+    if not round_row or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    _queue_round_notification(db, round_row, "cancel")
+    db.refresh(round_row)
+    return _round_out(round_row)
 
 
 @router.get(
@@ -452,16 +639,21 @@ class OfferIn(BaseModel):
     candidate_id: str = Field(..., max_length=36)
     job_id: str = Field(..., max_length=36)
     round_id: str | None = Field(None, max_length=36)
-    salary: str | None = Field(None, max_length=128)
+    salary: str = Field(..., min_length=1, max_length=128)
     pay_date: datetime | None = None
-    note: str | None = None
+    work_location: str | None = Field(None, max_length=256)
+    probation: str | None = Field(None, max_length=128)
+    recipient_email: str | None = Field(None, max_length=256)
+    note: str | None = Field(None, max_length=5000)
 
 
 class OfferUpdate(BaseModel):
-    status: str | None = None
-    salary: str | None = None
+    salary: str | None = Field(None, min_length=1, max_length=128)
     pay_date: datetime | None = None
-    note: str | None = None
+    work_location: str | None = Field(None, max_length=256)
+    probation: str | None = Field(None, max_length=128)
+    recipient_email: str | None = Field(None, max_length=256)
+    note: str | None = Field(None, max_length=5000)
 
 
 class OfferOut(BaseModel):
@@ -472,11 +664,28 @@ class OfferOut(BaseModel):
     status: str
     salary: str | None
     pay_date: datetime | None
+    work_location: str | None
+    probation: str | None
+    recipient_email: str | None
     note: str | None
+    response_note: str | None
+    has_pdf: bool
+    delivery_status: str
+    delivery_error: str | None
+    delivery_attempts: int
+    response_expires_at: datetime | None
     sent_at: datetime | None
     responded_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+def _ensure_offer_visible(db: Session, current: User, offer: Offer) -> Candidate:
+    candidate = db.get(Candidate, offer.candidate_id)
+    if not candidate:
+        raise HTTPException(410, "Offer 关联的候选人不存在")
+    ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    return candidate
 
 
 def _offer_out(o: Offer) -> OfferOut:
@@ -488,7 +697,16 @@ def _offer_out(o: Offer) -> OfferOut:
         status=o.status,
         salary=o.salary,
         pay_date=o.pay_date,
+        work_location=o.work_location,
+        probation=o.probation,
+        recipient_email=o.recipient_email,
         note=o.note,
+        response_note=o.response_note,
+        has_pdf=bool(o.offer_letter_storage_key),
+        delivery_status=o.delivery_status,
+        delivery_error=o.delivery_error,
+        delivery_attempts=o.delivery_attempts,
+        response_expires_at=o.response_expires_at,
         sent_at=o.sent_at,
         responded_at=o.responded_at,
         created_at=o.created_at,
@@ -500,20 +718,36 @@ def _offer_out(o: Offer) -> OfferOut:
 def create_offer(
     body: OfferIn,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
     cand = db.get(Candidate, body.candidate_id)
     job = db.get(Job, body.job_id)
     if not cand or not job or cand.tenant_id != current.tenant_id or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "候选人或岗位不存在")
+    scope = get_org_scope(db, current)
+    ensure_can_see(scope, cand.org_unit_id)
+    ensure_can_see(scope, job.org_unit_id)
+    if body.round_id:
+        round_row = db.get(InterviewRound, body.round_id)
+        if (
+            not round_row
+            or round_row.tenant_id != current.tenant_id
+            or round_row.candidate_id != cand.id
+            or round_row.job_id != job.id
+        ):
+            raise HTTPException(400, "所选面试轮次与候选人或岗位不匹配")
+    recipient_email = (body.recipient_email or cand.display_email or "").strip() or None
     o = Offer(
         tenant_id=current.tenant_id,
         candidate_id=body.candidate_id,
         job_id=body.job_id,
         round_id=body.round_id,
-        salary=body.salary,
+        salary=body.salary.strip(),
         pay_date=_parse_dt(body.pay_date),
-        note=body.note,
+        work_location=body.work_location.strip() if body.work_location else None,
+        probation=body.probation.strip() if body.probation else None,
+        recipient_email=recipient_email,
+        note=body.note.strip() if body.note else None,
         created_by=current.id,
     )
     db.add(o)
@@ -527,11 +761,15 @@ def list_offers(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> list[OfferOut]:
-    rows = db.scalars(
+    stmt = (
         select(Offer)
+        .join(Candidate, Candidate.id == Offer.candidate_id)
         .where(Offer.tenant_id == current.tenant_id)
-        .order_by(Offer.created_at.desc())
-    ).all()
+    )
+    stmt = apply_org_filter(
+        stmt, org_column=Candidate.org_unit_id, scope=get_org_scope(db, current)
+    )
+    rows = db.scalars(stmt.order_by(Offer.created_at.desc())).all()
     return [_offer_out(o) for o in rows]
 
 
@@ -541,26 +779,33 @@ def update_offer(
     body: OfferUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
     o = db.get(Offer, offer_id)
     if not o or o.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
-    prev_status = o.status
-    if body.status is not None:
-        if body.status not in _OFFER_STATUSES:
-            raise HTTPException(400, f"无效状态,可选: {_OFFER_STATUSES}")
-        o.status = body.status
-        if body.status == "sent" and not o.sent_at:
-            o.sent_at = _utcnow_naive()
-        if body.status in ("accepted", "rejected") and not o.responded_at:
-            o.responded_at = _utcnow_naive()
+    _ensure_offer_visible(db, current, o)
+    if o.status != "draft" or o.delivery_status in ("queued", "sending", "sent"):
+        raise HTTPException(409, "Offer 已进入发送流程，不能再修改内容")
     if body.salary is not None:
-        o.salary = body.salary
+        o.salary = body.salary.strip()
     if body.pay_date is not None:
         o.pay_date = _parse_dt(body.pay_date)
+    if body.work_location is not None:
+        o.work_location = body.work_location.strip() or None
+    if body.probation is not None:
+        o.probation = body.probation.strip() or None
+    if body.recipient_email is not None:
+        o.recipient_email = body.recipient_email.strip() or None
     if body.note is not None:
-        o.note = body.note
+        o.note = body.note.strip() or None
+    o.offer_letter_storage_key = None
+    o.offer_letter_sha256 = None
+    o.subject_snapshot = None
+    o.text_snapshot = None
+    o.html_snapshot = None
+    o.delivery_status = "not_requested"
+    o.delivery_error = None
     o.updated_at = _utcnow_naive()
     write_audit(
         db,
@@ -568,7 +813,7 @@ def update_offer(
         entity_type="offer",
         entity_id=o.id,
         action="update",
-        detail={"prev_status": prev_status, "status": o.status},
+        detail={"fields": list(body.model_fields_set), "status": o.status},
         request=request,
     )
     db.commit()
@@ -576,15 +821,112 @@ def update_offer(
     return _offer_out(o)
 
 
+@router.post("/offers/{offer_id}/prepare", response_model=OfferOut)
+def prepare_offer(
+    offer_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> OfferOut:
+    """生成 Offer 邮件快照和 PDF，供 HR 发送前预览。"""
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if offer.status != "draft" or offer.delivery_status in ("queued", "sending", "sent"):
+        raise HTTPException(409, "Offer 已进入发送流程")
+    candidate = db.get(Candidate, offer.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    try:
+        prepare_offer_document(db, offer, smtp=None)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    db.refresh(offer)
+    return _offer_out(offer)
+
+
+@router.post("/offers/{offer_id}/send", response_model=OfferOut, status_code=status.HTTP_202_ACCEPTED)
+def send_offer(
+    offer_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> OfferOut:
+    """提交 Offer 邮件任务；邮件成功后才由 worker 将业务状态更新为 sent。"""
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if offer.status != "draft":
+        raise HTTPException(409, "只有拟发 Offer 可以发送")
+    if offer.delivery_status in ("queued", "sending"):
+        raise HTTPException(409, "Offer 邮件正在发送")
+    if offer.delivery_status == "sent":
+        raise HTTPException(409, "Offer 邮件已经发送成功")
+    offer.delivery_status = "queued"
+    offer.delivery_error = None
+    db.commit()
+    try:
+        from app.workers.tasks.email import send_offer_email
+
+        send_offer_email.delay(offer.id)
+    except Exception as exc:  # noqa: BLE001
+        offer.delivery_status = "failed"
+        offer.delivery_error = "邮件任务提交失败，请稍后重试"
+        db.commit()
+        raise HTTPException(503, offer.delivery_error) from exc
+    db.refresh(offer)
+    return _offer_out(offer)
+
+
+@router.post("/offers/{offer_id}/retry", response_model=OfferOut, status_code=status.HTTP_202_ACCEPTED)
+def retry_offer(
+    offer_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> OfferOut:
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if offer.delivery_status != "failed":
+        raise HTTPException(409, "只有发送失败的 Offer 可以重试")
+    return send_offer(offer_id, db, current)
+
+
+@router.get("/offers/{offer_id}/pdf")
+async def download_offer_pdf(
+    offer_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_VIEW_REPORTS)),
+) -> Response:
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if not offer.offer_letter_storage_key:
+        raise HTTPException(404, "Offer PDF 尚未生成")
+    try:
+        data = await build_object_store().get(offer.offer_letter_storage_key)
+    except ObjectNotFoundError as exc:
+        raise HTTPException(404, "Offer PDF 文件不存在") from exc
+    return Response(
+        data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="offer-{offer.id}.pdf"'},
+    )
+
+
 @router.get("/offers/{offer_id}", response_model=OfferOut)
 def get_offer(
     offer_id: str,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_VIEW_REPORTS)),
 ) -> OfferOut:
     o = db.get(Offer, offer_id)
     if not o or o.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, o)
     return _offer_out(o)
 
 
@@ -592,11 +934,14 @@ def get_offer(
 def delete_offer(
     offer_id: str,
     db: Session = Depends(get_db),
-    current: User = Depends(get_current_user),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> None:
     o = db.get(Offer, offer_id)
     if not o or o.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, o)
+    if o.status != "draft" or o.delivery_status in ("queued", "sending", "sent"):
+        raise HTTPException(409, "Offer 已进入发送流程，不能删除")
     db.delete(o)
     db.commit()
 

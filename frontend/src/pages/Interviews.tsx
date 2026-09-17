@@ -42,6 +42,10 @@ type Interview = {
   notify_email: string | null;
   expires_at: string | null;
   has_invite: boolean;
+  invite_email_status: string;
+  invite_email_error: string | null;
+  invite_email_attempts: number;
+  invite_email_sent_at: string | null;
   candidate_started_at: string | null;
   started_at: string;
   finished_at: string | null;
@@ -66,6 +70,8 @@ export type InvitePayload = {
   expires_at: string;
   delivery: string;
   notify_email: string | null;
+  invite_email_status: string;
+  invite_email_error: string | null;
 };
 
 export function Interviews() {
@@ -100,8 +106,37 @@ export function Interviews() {
 
   const items = data?.items ?? [];
 
-  // resend / cancel 闭包 — 拿到组件作用域里的 qc,接口成功后立即让列表 refetch,
-  // 否则撤销/重生后行还会显示旧的 has_invite=true / status=in_progress。
+  async function showInvite(interviewId: string): Promise<InvitePayload | null> {
+    try {
+      const current = await fetchJSON<{
+        token: string | null;
+        invite_url: string | null;
+        expires_at: string | null;
+        delivery: string;
+        notify_email: string | null;
+        invite_email_status: string;
+        invite_email_error: string | null;
+      }>(`/api/interviews/${interviewId}/invite`);
+      if (!current.token || !current.invite_url || !current.expires_at) {
+        alert("当前邀请链接不可查看，请重新生成邀请");
+        return null;
+      }
+      return {
+        token: current.token,
+        invite_url: current.invite_url,
+        expires_at: current.expires_at,
+        delivery: current.delivery,
+        notify_email: current.notify_email,
+        invite_email_status: current.invite_email_status,
+        invite_email_error: current.invite_email_error,
+      };
+    } catch (e) {
+      alert(e instanceof ApiError ? e.message : "读取邀请失败");
+      return null;
+    }
+  }
+
+  // resend / cancel 闭包 — 拿到组件作用域里的 qc,接口成功后立即让列表 refetch。
   async function resendInvite(
     interviewId: string,
   ): Promise<InvitePayload | null> {
@@ -211,7 +246,7 @@ export function Interviews() {
                 onShowInvite={(payload) =>
                   setInvite({ interviewId: iv.id, payload })
                 }
-                onResend={resendInvite}
+                onReadInvite={showInvite}
               />
             ))}
             <Pagination
@@ -243,6 +278,7 @@ export function Interviews() {
 
       <InviteDialog
         open={invite !== null}
+        interviewId={invite?.interviewId}
         invite={invite?.payload ?? null}
         onClose={() => setInvite(null)}
         onResend={
@@ -280,12 +316,12 @@ function InterviewRow({
   interview,
   isLast,
   onShowInvite,
-  onResend,
+  onReadInvite,
 }: {
   interview: Interview;
   isLast: boolean;
   onShowInvite: (payload: InvitePayload) => void;
-  onResend: (interviewId: string) => Promise<InvitePayload | null>;
+  onReadInvite: (interviewId: string) => Promise<InvitePayload | null>;
 }) {
   const navigate = useNavigate();
   const isDone = interview.status === "done";
@@ -353,6 +389,22 @@ function InterviewRow({
               <span>截止 {formatRelative(interview.expires_at)}</span>
             </>
           )}
+          {interview.delivery !== "link" && (
+            <>
+              <span>·</span>
+              <span
+                className={
+                  interview.invite_email_status === "sent"
+                    ? "text-[var(--color-success)]"
+                    : interview.invite_email_status === "failed"
+                      ? "text-[var(--color-danger)]"
+                      : ""
+                }
+              >
+                邮件{inviteEmailStatusLabel(interview.invite_email_status)}
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -363,7 +415,7 @@ function InterviewRow({
           className="!px-3 !py-1.5 !text-[12px]"
           onClick={(e) => {
             e.stopPropagation();
-            onResend(interview.id).then((p) => p && onShowInvite(p));
+            onReadInvite(interview.id).then((payload) => payload && onShowInvite(payload));
           }}
         >
           <Link2 className="w-3.5 h-3.5" />
@@ -377,6 +429,14 @@ function InterviewRow({
       </span>
     </div>
   );
+}
+
+function inviteEmailStatusLabel(status: string): string {
+  if (status === "sent") return "已发送";
+  if (status === "failed") return "发送失败";
+  if (status === "queued" || status === "sending") return "发送中";
+  if (status === "cancelled") return "已取消";
+  return "未发送";
 }
 
 function StatusTag({ interview }: { interview: Interview }) {

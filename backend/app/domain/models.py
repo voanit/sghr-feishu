@@ -120,6 +120,28 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class McpPersonalToken(Base):
+    """WorkBuddy 访问 freeaihr MCP 的个人令牌，数据库只保存不可逆摘要。"""
+
+    __tablename__ = "mcp_personal_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+
 class License(Base):
     """已激活的 license。同一时刻只保留一条最新记录。
 
@@ -395,6 +417,19 @@ class Interview(Base):
     verify_phone_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
     notify_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
     delivery: Mapped[str] = mapped_column(String(16), nullable=False, default="link")
+    # 明文邀请 token 加密保存，供 HR 查看原链接和邮件失败后重试；哈希仍用于候选人鉴权。
+    invite_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invite_email_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="not_requested", default="not_requested", index=True
+    )
+    invite_email_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invite_email_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
+    invite_email_last_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+    invite_email_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 候选人首次打开链接时间 — 区分"已邀请未答" / "已开始"
     candidate_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # _finish 后给 HR 发完成通知是否已发出(SMTP 模块上线后启用)
@@ -594,6 +629,36 @@ class SMTPAccount(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
+    )
+
+
+class EmailTemplate(Base):
+    """租户级业务邮件模板。
+
+    ``kind`` 当前支持 ``interview_invite`` 和 ``offer``；模板使用受控的
+    ``{{variable}}`` 占位符，由业务发送前校验并渲染，禁止执行任意表达式。
+    """
+
+    __tablename__ = "email_templates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject_template: Mapped[str] = mapped_column(String(256), nullable=False)
+    text_template: Mapped[str] = mapped_column(Text, nullable=False)
+    html_template: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "kind", name="uq_email_templates_tenant_kind"),
     )
 
 
@@ -1315,8 +1380,40 @@ class InterviewRound(Base):
         String(16), nullable=False, default="pending", index=True
     )  # pending / scheduled / in_progress / passed / failed / cancelled
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    scheduled_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    location: Mapped[str | None] = mapped_column(String(256), nullable=True)
     meeting_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     meeting_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notify_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    group_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("wecom_internal_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    wecom_schedule_id_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    calendar_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="not_requested", default="not_requested"
+    )
+    # 日程来源决定后续动作由旧自建应用还是 WorkBuddy 处理，禁止混用凭据。
+    calendar_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 创建前生成操作号，结果回写必须命中同一次操作，避免重复创建日程。
+    calendar_operation_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True
+    )
+    calendar_operation_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+    calendar_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    group_notify_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="not_requested", default="not_requested"
+    )
+    group_notify_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidate_email_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="not_requested", default="not_requested"
+    )
+    candidate_email_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notification_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
+    notification_last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -1400,8 +1497,29 @@ class Offer(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
     salary: Mapped[str | None] = mapped_column(String(128), nullable=True)
     pay_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    work_location: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    probation: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    recipient_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    response_token_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+    response_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    response_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     offer_letter_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    offer_letter_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    subject_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    text_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    html_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    delivery_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="not_requested", default="not_requested", index=True
+    )
+    delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    delivery_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
+    delivery_last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    response_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

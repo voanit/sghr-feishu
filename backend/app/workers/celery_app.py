@@ -35,6 +35,7 @@ _INCLUDED_TASKS = [
     "app.workers.tasks.voice_interview",
     "app.workers.tasks.questions",
     "app.workers.tasks.email",
+    "app.workers.tasks.round_notification",
     "app.workers.tasks.match",
 ]
 

@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
-from app.domain.models import SMTPAccount, User
+from app.domain.models import EmailTemplate, SMTPAccount, User
 from app.infra.crypto import decrypt, encrypt, mask_secret
 from app.infra.db import get_db
 from app.integrations.email.smtp_sender import (
@@ -28,6 +28,13 @@ from app.integrations.email.smtp_sender import (
     SMTPSendError,
     send_email,
     test_connection,
+)
+from app.services.email_templates import (
+    allowed_variables,
+    default_template,
+    get_template,
+    template_kinds,
+    validate_template,
 )
 
 router = APIRouter(prefix="/smtp", tags=["smtp"])
@@ -220,6 +227,109 @@ def test_existing(
     a.last_error = None if ok else msg[:2000]
     db.commit()
     return TestResult(ok=ok, message=msg)
+
+
+class EmailTemplateIn(BaseModel):
+    subject_template: str = Field(..., min_length=1, max_length=256)
+    text_template: str = Field(..., min_length=1, max_length=20000)
+    html_template: str | None = Field(None, max_length=50000)
+
+
+class EmailTemplateOut(BaseModel):
+    kind: str
+    subject_template: str
+    text_template: str
+    html_template: str | None
+    allowed_variables: list[str]
+    is_custom: bool
+
+
+def _template_out(kind: str, row: EmailTemplate | None) -> EmailTemplateOut:
+    source = (
+        {
+            "subject_template": row.subject_template,
+            "text_template": row.text_template,
+            "html_template": row.html_template,
+        }
+        if row
+        else default_template(kind)
+    )
+    return EmailTemplateOut(
+        kind=kind,
+        subject_template=source["subject_template"],
+        text_template=source["text_template"],
+        html_template=source.get("html_template"),
+        allowed_variables=list(allowed_variables(kind)),
+        is_custom=row is not None,
+    )
+
+
+@router.get("/templates/{kind}", response_model=EmailTemplateOut)
+def get_email_template(
+    kind: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> EmailTemplateOut:
+    _require_admin(current)
+    if kind not in template_kinds():
+        raise HTTPException(404, "邮件模板类型不存在")
+    return _template_out(kind, get_template(db, current.tenant_id, kind))
+
+
+@router.put("/templates/{kind}", response_model=EmailTemplateOut)
+def save_email_template(
+    kind: str,
+    body: EmailTemplateIn,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> EmailTemplateOut:
+    _require_admin(current)
+    if kind not in template_kinds():
+        raise HTTPException(404, "邮件模板类型不存在")
+    try:
+        validate_template(
+            kind,
+            body.subject_template,
+            body.text_template,
+            body.html_template,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    row = get_template(db, current.tenant_id, kind)
+    if row is None:
+        row = EmailTemplate(
+            tenant_id=current.tenant_id,
+            kind=kind,
+            subject_template=body.subject_template.strip(),
+            text_template=body.text_template.strip(),
+            html_template=body.html_template.strip() if body.html_template else None,
+            updated_by=current.id,
+        )
+        db.add(row)
+    else:
+        row.subject_template = body.subject_template.strip()
+        row.text_template = body.text_template.strip()
+        row.html_template = body.html_template.strip() if body.html_template else None
+        row.updated_by = current.id
+        row.updated_at = _utcnow_naive()
+    db.commit()
+    db.refresh(row)
+    return _template_out(kind, row)
+
+
+@router.delete("/templates/{kind}", status_code=status.HTTP_204_NO_CONTENT)
+def reset_email_template(
+    kind: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> None:
+    _require_admin(current)
+    if kind not in template_kinds():
+        raise HTTPException(404, "邮件模板类型不存在")
+    row = get_template(db, current.tenant_id, kind)
+    if row is not None:
+        db.delete(row)
+        db.commit()
 
 
 class SendTestRequest(BaseModel):

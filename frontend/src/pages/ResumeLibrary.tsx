@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Check,
   CloudUpload,
@@ -79,6 +79,7 @@ export function ResumeLibrary() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const inputRef = useRef<HTMLInputElement>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // 服务端分页 + 搜索 — q 命中候选人姓名 / 邮箱 / 手机 / 文件名(后端决定)
   const { data, isLoading, page, pageCount, total, goto, q, setQ } =
@@ -98,7 +99,30 @@ export function ResumeLibrary() {
 
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // 从人才详情跳转时通过 URL 指定简历,保证刷新/后退仍能回到同一份简历。
+  const openId = searchParams.get("resumeId");
+
+  function openResume(id: string) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("resumeId", id);
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
+  function closeResume() {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("resumeId");
+        return next;
+      },
+      { replace: true },
+    );
+  }
 
   const items = data?.items ?? [];
 
@@ -237,7 +261,7 @@ export function ResumeLibrary() {
                 key={r.id}
                 resume={r}
                 isLast={i === items.length - 1}
-                onClick={() => setOpenId(r.id)}
+                onClick={() => openResume(r.id)}
                 onDelete={async () => {
                   if (
                     await confirm({
@@ -265,7 +289,7 @@ export function ResumeLibrary() {
 
       <ResumeDrawer
         resumeId={openId}
-        onClose={() => setOpenId(null)}
+        onClose={closeResume}
       />
     </main>
   );

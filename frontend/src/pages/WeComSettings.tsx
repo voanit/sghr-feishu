@@ -2,14 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
-  Building2,
-  CheckCircle2,
+  Copy,
+  KeyRound,
   Loader2,
   MessageSquareText,
   Plus,
   Send,
   Trash2,
   UserRoundCheck,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,16 +20,16 @@ import { useAuth } from "@/lib/auth";
 import { formatRelative } from "@/lib/format";
 import { PERM } from "@/lib/roles";
 
-type WeComConfig = {
+type McpToken = {
   id: string;
-  corp_id: string;
-  agent_id: string;
-  secret_set: boolean;
-  is_enabled: boolean;
-  last_tested_at: string | null;
-  last_status: string | null;
-  last_error: string | null;
+  name: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
 };
+
+type McpTokenCreated = McpToken & { token: string };
 
 type MyBinding = {
   user_id: string;
@@ -52,7 +53,7 @@ type InternalGroup = {
 
 type TestResult = { ok: boolean; message: string };
 
-type Feedback = TestResult & { scope: "config" | "binding" | "group" };
+type Feedback = TestResult & { scope: "token" | "binding" | "group" };
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof ApiError ? error.message : fallback;
@@ -100,10 +101,9 @@ export function WeComSettings() {
     queryKey: ["wecom-my-binding"],
     queryFn: () => fetchJSON<MyBinding>("/api/wecom/me-binding"),
   });
-  const { data: config, isLoading: configLoading } = useQuery({
-    queryKey: ["wecom-config"],
-    queryFn: () => fetchJSON<WeComConfig | null>("/api/wecom/config"),
-    enabled: canManage,
+  const { data: mcpTokens = [], isLoading: mcpTokensLoading } = useQuery({
+    queryKey: ["mcp-tokens"],
+    queryFn: () => fetchJSON<McpToken[]>("/api/mcp-tokens"),
   });
   const { data: groups = [], isLoading: groupsLoading } = useQuery({
     queryKey: ["wecom-groups"],
@@ -111,10 +111,9 @@ export function WeComSettings() {
   });
 
   const [wecomUserId, setWecomUserId] = useState("");
-  const [corpId, setCorpId] = useState("");
-  const [agentId, setAgentId] = useState("");
-  const [secret, setSecret] = useState("");
-  const [configEnabled, setConfigEnabled] = useState(true);
+  const [tokenName, setTokenName] = useState("WorkBuddy");
+  const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [groupDescription, setGroupDescription] = useState("");
@@ -122,15 +121,7 @@ export function WeComSettings() {
 
   useEffect(() => {
     if (binding) setWecomUserId(binding.wecom_userid || "");
-  }, [binding?.user_id, binding?.wecom_userid]);
-
-  useEffect(() => {
-    if (!config) return;
-    setCorpId(config.corp_id);
-    setAgentId(config.agent_id);
-    setConfigEnabled(config.is_enabled);
-    setSecret("");
-  }, [config?.id]);
+  }, [binding]);
 
   const saveBinding = useMutation({
     mutationFn: () =>
@@ -150,55 +141,42 @@ export function WeComSettings() {
       }),
   });
 
-  const saveConfig = useMutation({
+  const createMcpToken = useMutation({
     mutationFn: () =>
-      fetchJSON<WeComConfig>("/api/wecom/config", {
-        method: "PUT",
+      fetchJSON<McpTokenCreated>("/api/mcp-tokens", {
+        method: "POST",
         body: JSON.stringify({
-          corp_id: corpId.trim(),
-          agent_id: agentId.trim(),
-          secret: secret.trim() || null,
-          is_enabled: configEnabled,
+          name: tokenName.trim(),
+          expires_at: null,
         }),
       }),
     onSuccess: (result) => {
-      qc.setQueryData(["wecom-config"], result);
-      setSecret("");
-      setFeedback({ ok: true, message: "企业微信应用配置已保存", scope: "config" });
+      setCreatedToken(result.token);
+      setTokenCopied(false);
+      qc.invalidateQueries({ queryKey: ["mcp-tokens"] });
+      setFeedback({ ok: true, message: "个人令牌已生成，请立即复制", scope: "token" });
     },
     onError: (error: unknown) =>
       setFeedback({
         ok: false,
-        message: errorMessage(error, "保存企业微信配置失败"),
-        scope: "config",
+        message: errorMessage(error, "生成个人令牌失败"),
+        scope: "token",
       }),
   });
 
-  const testConfig = useMutation({
-    mutationFn: () =>
-      fetchJSON<TestResult>("/api/wecom/config/test", { method: "POST" }),
-    onSuccess: (result) => {
-      qc.invalidateQueries({ queryKey: ["wecom-config"] });
-      setFeedback({ ...result, scope: "config" });
-    },
-    onError: (error: unknown) =>
-      setFeedback({
-        ok: false,
-        message: errorMessage(error, "测试企业微信配置失败"),
-        scope: "config",
-      }),
-  });
-
-  const deleteConfig = useMutation({
-    mutationFn: () => fetchJSON("/api/wecom/config", { method: "DELETE" }),
+  const revokeMcpToken = useMutation({
+    mutationFn: (id: string) =>
+      fetchJSON(`/api/mcp-tokens/${id}`, { method: "DELETE" }),
     onSuccess: () => {
-      qc.setQueryData(["wecom-config"], null);
-      setCorpId("");
-      setAgentId("");
-      setSecret("");
-      setConfigEnabled(true);
-      setFeedback({ ok: true, message: "企业微信应用配置已删除", scope: "config" });
+      qc.invalidateQueries({ queryKey: ["mcp-tokens"] });
+      setFeedback({ ok: true, message: "个人令牌已撤销", scope: "token" });
     },
+    onError: (error: unknown) =>
+      setFeedback({
+        ok: false,
+        message: errorMessage(error, "撤销个人令牌失败"),
+        scope: "token",
+      }),
   });
 
   const createGroup = useMutation({
@@ -267,20 +245,6 @@ export function WeComSettings() {
     },
   });
 
-  function submitConfig(event: FormEvent) {
-    event.preventDefault();
-    setFeedback(null);
-    if (!corpId.trim() || !agentId.trim()) {
-      setFeedback({ ok: false, message: "企业 ID 和应用 ID 不能为空", scope: "config" });
-      return;
-    }
-    if (!config && !secret.trim()) {
-      setFeedback({ ok: false, message: "首次创建必须填写应用 Secret", scope: "config" });
-      return;
-    }
-    saveConfig.mutate();
-  }
-
   function submitGroup(event: FormEvent) {
     event.preventDefault();
     setFeedback(null);
@@ -304,6 +268,34 @@ export function WeComSettings() {
       </div>
     ) : null;
 
+  async function copyCreatedToken() {
+    if (!createdToken) return;
+    try {
+      let copied = true;
+      if (window.isSecureContext && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(createdToken);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = createdToken;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+          copied = document.execCommand("copy");
+        } finally {
+          textarea.remove();
+        }
+      }
+      if (!copied) throw new Error("clipboard unavailable");
+      setTokenCopied(true);
+      setFeedback({ ok: true, message: "个人令牌已复制", scope: "token" });
+    } catch {
+      setTokenCopied(false);
+      setFeedback({ ok: false, message: "复制失败，请手动复制令牌", scope: "token" });
+    }
+  }
+
   return (
     <main className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 p-8">
       <div className="flex flex-col gap-1.5">
@@ -311,7 +303,7 @@ export function WeComSettings() {
           企业微信协作
         </h2>
         <p className="font-body text-sm text-[var(--color-text-secondary)]">
-          面向企业内部面试官的群消息、面试日程和 Offer 协作配置
+          通过 WorkBuddy 创建个人面试日程，并保留内部群通知协作
         </p>
       </div>
 
@@ -358,114 +350,128 @@ export function WeComSettings() {
         </div>
       </section>
 
-      {canManage && (
-        <section className="rounded-2xl border border-[var(--color-border-subtle)] bg-white p-6">
-          <div className="mb-4 flex items-start gap-3">
-            <Building2 className="mt-0.5 h-5 w-5 text-[var(--color-accent)]" />
-            <div>
-              <h3 className="font-heading text-base font-semibold">企业微信自建应用</h3>
-              <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
-                用于后续创建内部面试日程和发送企业微信邮箱 Offer。应用 Secret 加密保存且不会回显。
-              </p>
+      <section className="rounded-2xl border border-[var(--color-border-subtle)] bg-white p-6">
+        <div className="mb-4 flex items-start gap-3">
+          <Bot className="mt-0.5 h-5 w-5 text-[var(--color-accent)]" />
+          <div>
+            <h3 className="font-heading text-base font-semibold">WorkBuddy 个人接入</h3>
+            <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
+              MCP 地址为 <code>/api/mcp/</code>。个人令牌只代表当前 freeaihr 用户，创建后仅展示一次。
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-end gap-3">
+          <Input
+            label="令牌名称"
+            value={tokenName}
+            onChange={(event) => setTokenName(event.target.value)}
+            placeholder="例如：我的 WorkBuddy"
+            maxLength={64}
+          />
+          <Button
+            type="button"
+            onClick={() => {
+              setFeedback(null);
+              setCreatedToken(null);
+              setTokenCopied(false);
+              createMcpToken.mutate();
+            }}
+            disabled={!tokenName.trim() || createMcpToken.isPending}
+            className="shrink-0"
+          >
+            {createMcpToken.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <KeyRound className="h-4 w-4" />
+            )}
+            生成令牌
+          </Button>
+        </div>
+
+        {createdToken && (
+          <div className="mt-4 border-y border-[var(--color-border-subtle)] py-4">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <span className="text-[12px] font-medium text-[var(--color-warning-text)]">
+                关闭后无法再次查看，请立即复制到 WorkBuddy
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreatedToken(null)}
+                className="p-1 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
+                aria-label="关闭令牌明文"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 select-all overflow-x-auto rounded-md bg-[var(--color-bg-subtle)] px-3 py-2 text-[12px] text-[var(--color-text-primary)]">
+                {createdToken}
+              </code>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void copyCreatedToken()}
+                title="复制个人令牌"
+              >
+                <Copy className="h-4 w-4" />
+                {tokenCopied ? "已复制" : "复制"}
+              </Button>
             </div>
           </div>
-          {configLoading ? (
-            <p className="text-sm text-[var(--color-text-tertiary)]">加载中…</p>
-          ) : (
-            <form className="flex flex-col gap-4" onSubmit={submitConfig}>
-              {config && (
-                <StatusLine
-                  status={config.last_status}
-                  testedAt={config.last_tested_at}
-                  error={config.last_error}
-                />
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <Input
-                  label="企业 ID"
-                  value={corpId}
-                  onChange={(event) => setCorpId(event.target.value)}
-                  placeholder="wwxxxxxxxxxxxxxxxx"
-                  required
-                />
-                <Input
-                  label="应用 ID"
-                  value={agentId}
-                  onChange={(event) => setAgentId(event.target.value)}
-                  placeholder="企业微信应用 AgentId"
-                  required
-                />
-              </div>
-              <Input
-                label={config ? "应用 Secret（留空则不变）" : "应用 Secret"}
-                type="password"
-                value={secret}
-                onChange={(event) => setSecret(event.target.value)}
-                placeholder={config?.secret_set ? "已配置，留空保持不变" : "企业微信自建应用 Secret"}
-                autoComplete="new-password"
-              />
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={configEnabled}
-                  onChange={(event) => setConfigEnabled(event.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-[var(--color-border-subtle)]"
-                />
-                <span className="text-[13px] text-[var(--color-text-secondary)]">启用企业微信应用</span>
-              </label>
-              <FeedbackLine scope="config" />
-              <div className="flex items-center justify-between border-t border-[var(--color-border-subtle)] pt-4">
-                {config ? (
+        )}
+
+        <div className="mt-3">
+          <FeedbackLine scope="token" />
+        </div>
+
+        {mcpTokensLoading ? (
+          <p className="mt-4 text-sm text-[var(--color-text-tertiary)]">加载中…</p>
+        ) : mcpTokens.length === 0 ? (
+          <p className="mt-4 text-sm text-[var(--color-text-tertiary)]">尚未生成个人令牌</p>
+        ) : (
+          <div className="mt-4 flex flex-col divide-y divide-[var(--color-border-subtle)]">
+            {mcpTokens.map((token) => (
+              <div key={token.id} className="flex items-center gap-4 py-3 first:pt-0 last:pb-0">
+                <KeyRound className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-[var(--color-text-primary)]">
+                      {token.name}
+                    </span>
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] ${token.revoked_at ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)]" : "bg-[var(--color-success-soft)] text-[var(--color-success)]"}`}>
+                      {token.revoked_at ? "已撤销" : "有效"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--color-text-tertiary)]">
+                    创建于 {formatRelative(token.created_at)} · {token.last_used_at ? `最近使用 ${formatRelative(token.last_used_at)}` : "尚未使用"}
+                  </p>
+                </div>
+                {!token.revoked_at && (
                   <button
                     type="button"
-                    className="flex items-center gap-1.5 text-[12px] text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
+                    className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
+                    aria-label={`撤销${token.name}`}
                     onClick={async () => {
                       if (
                         await confirm({
-                          title: "删除企业微信应用配置?",
-                          description: "删除后将无法创建企微日程或通过企微邮箱发送 Offer，内部群 Webhook 配置不受影响。",
+                          title: `撤销个人令牌“${token.name}”?`,
+                          description: "撤销后 WorkBuddy 将立即无法使用该令牌访问 freeaihr。",
                           tone: "danger",
-                          confirmLabel: "删除",
+                          confirmLabel: "撤销",
                         })
                       )
-                        deleteConfig.mutate();
+                        revokeMcpToken.mutate(token.id);
                     }}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    删除配置
+                    <Trash2 className="h-4 w-4" />
                   </button>
-                ) : (
-                  <span />
                 )}
-                <div className="flex items-center gap-2">
-                  {config && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setFeedback(null);
-                        testConfig.mutate();
-                      }}
-                      disabled={testConfig.isPending}
-                    >
-                      {testConfig.isPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Bot className="h-4 w-4" />
-                      )}
-                      测试连接
-                    </Button>
-                  )}
-                  <Button type="submit" disabled={saveConfig.isPending}>
-                    <CheckCircle2 className="h-4 w-4" />
-                    {saveConfig.isPending ? "保存中…" : "保存配置"}
-                  </Button>
-                </div>
               </div>
-            </form>
-          )}
-        </section>
-      )}
+            ))}
+          </div>
+        )}
+      </section>
 
       <section className="rounded-2xl border border-[var(--color-border-subtle)] bg-white p-6">
         <div className="mb-4 flex items-start gap-3">

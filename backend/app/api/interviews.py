@@ -32,6 +32,7 @@ from app.api._pagination import PageOut, apply_q_ilike, count_total, paginate_pa
 from app.api.auth import get_current_user
 from app.api.license import require_feature
 from app.domain.models import Candidate, Interview, InterviewTurn, Job, User
+from app.infra.crypto import decrypt, encrypt
 from app.infra.db import get_db
 from app.infra.invite_tokens import generate_invite_token, hash_invite_token
 from app.infra.storage import ObjectNotFoundError, build_object_store
@@ -128,6 +129,10 @@ class InterviewOut(BaseModel):
     notify_email: str | None
     expires_at: datetime | None
     has_invite: bool  # invite_token_hash 是否存在(未撤销/未重生)
+    invite_email_status: str
+    invite_email_error: str | None
+    invite_email_attempts: int
+    invite_email_sent_at: datetime | None
     candidate_started_at: datetime | None
     started_at: datetime
     finished_at: datetime | None
@@ -156,13 +161,15 @@ class StartResponse(BaseModel):
 
 
 class InviteOut(BaseModel):
-    """remote 模式邀请信息(发起 / 重生时返回明文一次)。"""
+    """远程面试邀请链接及真实邮件投递状态。"""
 
-    token: str  # 明文,DB 只存 sha256
-    invite_url: str  # /i/{token},供前端展示 / 复制 / 生成二维码
+    token: str
+    invite_url: str
     expires_at: datetime
     delivery: str
     notify_email: str | None
+    invite_email_status: str
+    invite_email_error: str | None = None
 
 
 class AnswerRequest(BaseModel):
@@ -243,6 +250,10 @@ def _full_out(db: Session, interview: Interview) -> InterviewOut:
         notify_email=interview.notify_email,
         expires_at=interview.expires_at,
         has_invite=interview.invite_token_hash is not None,
+        invite_email_status=interview.invite_email_status,
+        invite_email_error=interview.invite_email_error,
+        invite_email_attempts=interview.invite_email_attempts,
+        invite_email_sent_at=interview.invite_email_sent_at,
         candidate_started_at=interview.candidate_started_at,
         started_at=interview.started_at,
         finished_at=interview.finished_at,
@@ -318,7 +329,9 @@ def start(
     # 仅生成 token,首题等候选人首次打开链接再 lazy 出
     plaintext = generate_invite_token()
     expires_at = _utcnow_naive() + timedelta(hours=body.expires_in_hours)
-    notify_email = body.notify_email or cand.display_email
+    notify_email = (body.notify_email or cand.display_email or "").strip() or None
+    if body.delivery in ("email", "both") and not notify_email:
+        raise HTTPException(400, "邮件送达方式需要候选人收件邮箱")
     interview = Interview(
         tenant_id=job.tenant_id,
         job_id=job.id,
@@ -331,10 +344,14 @@ def start(
         question_count=body.question_count,
         kinds=kinds,
         invite_token_hash=hash_invite_token(plaintext),
+        invite_token_encrypted=encrypt(plaintext),
         expires_at=expires_at,
         verify_phone_last4=_resolve_phone_last4(db, cand),
         notify_email=notify_email,
         delivery=body.delivery,
+        invite_email_status="queued"
+        if body.delivery in ("email", "both")
+        else "not_requested",
         created_by=current.id,
     )
     db.add(interview)
@@ -367,6 +384,9 @@ def start(
                 interview.id,
                 e,
             )
+            interview.invite_email_status = "failed"
+            interview.invite_email_error = "邮件任务提交失败，请稍后重试"
+            db.commit()
 
     return StartResponse(
         interview_id=interview.id,
@@ -377,6 +397,8 @@ def start(
             expires_at=expires_at,
             delivery=interview.delivery,
             notify_email=interview.notify_email,
+            invite_email_status=interview.invite_email_status,
+            invite_email_error=interview.invite_email_error,
         ),
     )
 
@@ -559,12 +581,18 @@ def get_report(
 
 
 class InviteInfo(BaseModel):
-    """``GET /interviews/{id}/invite`` 响应 — 不返回明文 token(已只在生成时给一次)。"""
+    """当前邀请链接与邮件投递状态。"""
 
     has_invite: bool
+    token: str | None
+    invite_url: str | None
     expires_at: datetime | None
     delivery: str
     notify_email: str | None
+    invite_email_status: str
+    invite_email_error: str | None
+    invite_email_attempts: int
+    invite_email_sent_at: datetime | None
     candidate_started_at: datetime | None
 
 
@@ -583,11 +611,21 @@ def get_invite_info(
         raise HTTPException(404, "面试不存在")
     if interview.mode != "remote":
         raise HTTPException(400, "非远程面试,没有邀请信息")
+    _check_interview_visibility(db, current, interview)
+    token = decrypt(interview.invite_token_encrypted or "")
+    if token and hash_invite_token(token) != interview.invite_token_hash:
+        token = None
     return InviteInfo(
         has_invite=interview.invite_token_hash is not None,
+        token=token,
+        invite_url=_make_invite_url(token) if token else None,
         expires_at=interview.expires_at,
         delivery=interview.delivery,
         notify_email=interview.notify_email,
+        invite_email_status=interview.invite_email_status,
+        invite_email_error=interview.invite_email_error,
+        invite_email_attempts=interview.invite_email_attempts,
+        invite_email_sent_at=interview.invite_email_sent_at,
         candidate_started_at=interview.candidate_started_at,
     )
 
@@ -628,6 +666,11 @@ def resend_invite(
 
     plaintext = generate_invite_token()
     interview.invite_token_hash = hash_invite_token(plaintext)
+    interview.invite_token_encrypted = encrypt(plaintext)
+    interview.invite_email_status = (
+        "queued" if interview.delivery in ("email", "both") else "not_requested"
+    )
+    interview.invite_email_error = None
     if body.expires_in_hours is not None:
         interview.expires_at = _utcnow_naive() + timedelta(hours=body.expires_in_hours)
     elif interview.expires_at is None or interview.expires_at <= _utcnow_naive():
@@ -655,6 +698,9 @@ def resend_invite(
                 interview.id,
                 e,
             )
+            interview.invite_email_status = "failed"
+            interview.invite_email_error = "邮件任务提交失败，请稍后重试"
+            db.commit()
 
     return InviteOut(
         token=plaintext,
@@ -662,7 +708,50 @@ def resend_invite(
         expires_at=interview.expires_at or _utcnow_naive(),
         delivery=interview.delivery,
         notify_email=interview.notify_email,
+        invite_email_status=interview.invite_email_status,
+        invite_email_error=interview.invite_email_error,
     )
+
+
+@router.post(
+    "/{interview_id}/invite-email/retry",
+    response_model=InviteInfo,
+    dependencies=[Depends(require_permission("write_interview"))],
+)
+def retry_invite_email(
+    interview_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> InviteInfo:
+    """使用当前邀请链接重试邮件，不重生 token、不使候选人旧链接失效。"""
+    interview = db.get(Interview, interview_id)
+    if not interview or interview.tenant_id != current.tenant_id:
+        raise HTTPException(404, "面试不存在")
+    _check_interview_visibility(db, current, interview)
+    if interview.mode != "remote" or not interview.invite_token_hash:
+        raise HTTPException(400, "当前面试没有可发送的邀请")
+    if not interview.notify_email:
+        raise HTTPException(400, "候选人没有可用的收件邮箱")
+    if interview.invite_email_status in ("queued", "sending"):
+        raise HTTPException(409, "邀请邮件正在发送，请勿重复提交")
+    if interview.invite_email_status == "sent":
+        raise HTTPException(409, "邀请邮件已经发送成功")
+    token = decrypt(interview.invite_token_encrypted or "")
+    if not token or hash_invite_token(token) != interview.invite_token_hash:
+        raise HTTPException(400, "邀请链接凭据不可用，请重新生成邀请")
+    interview.invite_email_status = "queued"
+    interview.invite_email_error = None
+    db.commit()
+    try:
+        from app.workers.tasks.email import send_invite_email
+
+        send_invite_email.delay(interview.id)
+    except Exception as exc:  # noqa: BLE001
+        interview.invite_email_status = "failed"
+        interview.invite_email_error = "邮件任务提交失败，请稍后重试"
+        db.commit()
+        raise HTTPException(503, interview.invite_email_error) from exc
+    return get_invite_info(interview.id, db, current)
 
 
 @router.post(
@@ -691,6 +780,9 @@ def cancel_invite(
     if interview.mode != "remote":
         raise HTTPException(400, "非远程面试,无邀请可撤销")
     interview.invite_token_hash = None
+    interview.invite_token_encrypted = None
+    interview.invite_email_status = "cancelled"
+    interview.invite_email_error = None
     if interview.status == "in_progress":
         interview.status = "abandoned"
         interview.finished_at = _utcnow_naive()

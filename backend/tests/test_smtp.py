@@ -29,6 +29,7 @@ settings.celery_task_always_eager = True
 from app.domain.models import (  # noqa: E402
     Base,
     Candidate,
+    EmailTemplate,
     Interview,
     InterviewTurn,
     Job,
@@ -75,6 +76,7 @@ def tenant(db_session):
     db_session.query(Interview).filter(Interview.tenant_id == t.id).delete()
     db_session.query(Job).filter(Job.tenant_id == t.id).delete()
     db_session.query(Candidate).filter(Candidate.tenant_id == t.id).delete()
+    db_session.query(EmailTemplate).filter(EmailTemplate.tenant_id == t.id).delete()
     db_session.query(SMTPAccount).filter(SMTPAccount.tenant_id == t.id).delete()
     db_session.query(User).filter(User.tenant_id == t.id).delete()
     db_session.delete(t)
@@ -181,10 +183,47 @@ def test_smtp_crud_upsert(client, admin_and_token):
     assert r.json() is None
 
 
+def test_email_template_crud_and_validation(client, admin_and_token):
+    _admin, token = admin_and_token
+    headers = {"Authorization": f"Bearer {token}"}
+
+    default = client.get("/api/smtp/templates/interview_invite", headers=headers)
+    assert default.status_code == 200
+    assert default.json()["is_custom"] is False
+    assert "candidate_name" in default.json()["allowed_variables"]
+
+    saved = client.put(
+        "/api/smtp/templates/interview_invite",
+        headers=headers,
+        json={
+            "subject_template": "面试：{{job_title}}",
+            "text_template": "{{candidate_name}} 请打开 {{invite_url}}",
+            "html_template": "<p>{{candidate_name}} {{invite_url}}</p>",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["is_custom"] is True
+
+    invalid = client.put(
+        "/api/smtp/templates/interview_invite",
+        headers=headers,
+        json={
+            "subject_template": "{{unknown}}",
+            "text_template": "正文",
+            "html_template": None,
+        },
+    )
+    assert invalid.status_code == 400
+    assert "不支持的变量" in invalid.json()["detail"]
+
+    reset = client.delete("/api/smtp/templates/interview_invite", headers=headers)
+    assert reset.status_code == 204
+
+
 def test_invite_email_skip_when_no_smtp(
-    client, admin_and_token, job_and_candidate, monkeypatch
+    client, admin_and_token, job_and_candidate, monkeypatch, db_session
 ):
-    """没配 SMTP 时,delivery='email' 仍能发起 remote,不抛错。"""
+    """未配置 SMTP 时保留邀请链接，并把具体面试投递标记为失败。"""
     _admin, token = admin_and_token
     job, cand = job_and_candidate
 
@@ -210,12 +249,22 @@ def test_invite_email_skip_when_no_smtp(
         },
     )
     assert r.status_code == 201
-    # 没配 SMTP,task silent skip,fake_send_email 不应被调用
     assert sent == []
+    db_session.expire_all()
+    interview = db_session.get(Interview, r.json()["interview_id"])
+    assert interview is not None
+    assert interview.invite_email_status == "failed"
+    assert "SMTP" in (interview.invite_email_error or "")
+    invite = client.get(
+        f"/api/interviews/{interview.id}/invite",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert invite.status_code == 200
+    assert invite.json()["invite_url"] == r.json()["invite"]["invite_url"]
 
 
 def test_invite_email_sent_when_smtp_configured(
-    client, admin_and_token, job_and_candidate, monkeypatch
+    client, admin_and_token, job_and_candidate, monkeypatch, db_session
 ):
     _admin, token = admin_and_token
     h = {"Authorization": f"Bearer {token}"}
@@ -266,6 +315,12 @@ def test_invite_email_sent_when_smtp_configured(
     assert len(sent) == 1
     assert sent[0]["to"] == "cand-smtp@example.com"
     assert "面试邀请" in sent[0]["subject"]
+    db_session.expire_all()
+    interview = db_session.get(Interview, r.json()["interview_id"])
+    assert interview is not None
+    assert interview.invite_email_status == "sent"
+    assert interview.invite_email_attempts == 1
+    assert interview.invite_email_sent_at is not None
 
 
 def test_invite_email_records_error_on_send_failure(
@@ -326,6 +381,28 @@ def test_invite_email_records_error_on_send_failure(
     assert smtp_obj is not None
     assert smtp_obj.last_status == "error"
     assert "simulated" in (smtp_obj.last_error or "")
+    interview = db_session.get(Interview, r.json()["interview_id"])
+    assert interview is not None
+    assert interview.invite_email_status == "failed"
+    assert "simulated" in (interview.invite_email_error or "")
+
+    sent: list[str] = []
+    monkeypatch.setattr(
+        email_task,
+        "send_email",
+        lambda _cfg, **kwargs: sent.append(kwargs["to"]),
+    )
+    retry = client.post(
+        f"/api/interviews/{interview.id}/invite-email/retry",
+        headers=h,
+    )
+    assert retry.status_code == 200, retry.text
+    db_session.expire_all()
+    interview = db_session.get(Interview, interview.id)
+    assert interview is not None
+    assert interview.invite_email_status == "sent"
+    assert interview.invite_email_attempts == 2
+    assert sent == ["cand-smtp@example.com"]
 
 
 def test_hr_done_email_sent_after_finish(

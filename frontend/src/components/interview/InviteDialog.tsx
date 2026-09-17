@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Check, RefreshCw, XCircle } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
@@ -21,29 +21,49 @@ export function InviteDialog({
   onClose,
   onResend,
   onCancel,
+  interviewId,
 }: {
   open: boolean;
+  interviewId?: string;
   invite: {
     token: string;
     invite_url: string;
     expires_at: string;
     delivery: string;
     notify_email: string | null;
+    invite_email_status: string;
+    invite_email_error: string | null;
   } | null;
   onClose: () => void;
   onResend?: () => void;
   onCancel?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  // 拉 SMTP 配置判断"自动邮件"是否真的能用 — 不能用时给 HR 显眼引导。
-  // 仅当对话框打开 + delivery 包含 email 时才拉,避免无意义请求。
+  const qc = useQueryClient();
   const wantsEmail =
     !!invite && (invite.delivery === "email" || invite.delivery === "both");
-  const { data: smtp } = useQuery({
-    queryKey: ["smtp-account"],
+  const { data: delivery } = useQuery({
+    queryKey: ["interview-invite-delivery", interviewId],
     queryFn: () =>
-      fetchJSON<{ is_enabled: boolean } | null>("/api/smtp/account"),
-    enabled: open && wantsEmail,
+      fetchJSON<{
+        invite_email_status: string;
+        invite_email_error: string | null;
+      }>(`/api/interviews/${interviewId}/invite`),
+    enabled: open && wantsEmail && !!interviewId,
+    refetchInterval: (query) => {
+      const status = query.state.data?.invite_email_status;
+      return status === "queued" || status === "sending" ? 1500 : false;
+    },
+  });
+  const retryEmail = useMutation({
+    mutationFn: () =>
+      fetchJSON(`/api/interviews/${interviewId}/invite-email/retry`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["interview-invite-delivery", interviewId] });
+      qc.invalidateQueries({ queryKey: ["interviews"] });
+    },
   });
 
   if (!invite) return null;
@@ -156,27 +176,47 @@ export function InviteDialog({
           </div>
         </div>
 
-        {/* 自动邮件状态提示 */}
-        {wantsEmail &&
-          (smtp && smtp.is_enabled ? (
+        {/* 面试级真实邮件投递状态，不再用 SMTP 配置状态代替发送结果。 */}
+        {wantsEmail && (() => {
+          const status = delivery?.invite_email_status ?? invite.invite_email_status;
+          const error = delivery?.invite_email_error ?? invite.invite_email_error;
+          if (status === "sent") {
+            return (
+              <div className="text-[12px] bg-[var(--color-success-soft)] text-[var(--color-success)] p-3 rounded-lg font-body">
+                邀请邮件已发送至 {invite.notify_email}。如候选人未收到，请提醒检查垃圾邮件。
+              </div>
+            );
+          }
+          if (status === "failed") {
+            return (
+              <div className="flex items-center justify-between gap-3 text-[12px] bg-[var(--color-danger-soft)] text-[var(--color-danger)] p-3 rounded-lg font-body">
+                <span>邀请邮件发送失败：{error || "未知错误"}</span>
+                <Button
+                  variant="secondary"
+                  onClick={() => retryEmail.mutate()}
+                  disabled={!interviewId || retryEmail.isPending}
+                  className="shrink-0"
+                >
+                  {retryEmail.isPending ? "重试中…" : "重试邮件"}
+                </Button>
+              </div>
+            );
+          }
+          return (
             <div className="text-[12px] bg-[var(--color-info-soft)] text-[var(--color-info)] p-3 rounded-lg font-body">
-              邀请邮件已交由后台发送至 {invite.notify_email}。如候选人未收到,
-              请复制链接手动发送(也可能落入垃圾邮件)。
+              邀请邮件正在发送至 {invite.notify_email}，系统会自动更新结果。
             </div>
-          ) : (
-            <div className="text-[12px] bg-[var(--color-warning-soft,#FFF7E6)] text-[var(--color-warning,#B45309)] p-3 rounded-lg font-body border border-[#FCD34D33]">
-              当前未配置 SMTP 发件,系统不会自动发邮件。
-              请前往{" "}
-              <Link
-                to="/settings/smtp"
-                onClick={onClose}
-                className="underline font-medium"
-              >
-                SMTP 发件
-              </Link>{" "}
-              页面配置,或直接复制链接手动发送给候选人。
-            </div>
-          ))}
+          );
+        })()}
+        {!wantsEmail && (
+          <div className="text-[12px] bg-[var(--color-warning-soft,#FFF7E6)] text-[var(--color-warning,#B45309)] p-3 rounded-lg font-body border border-[#FCD34D33]">
+            当前选择仅生成链接，请复制链接手动发送给候选人。如需自动邮件，可前往{" "}
+            <Link to="/settings/smtp" onClick={onClose} className="underline font-medium">
+              SMTP 发件
+            </Link>{" "}
+            配置后重新发起。
+          </div>
+        )}
       </div>
     </Modal>
   );
