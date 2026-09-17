@@ -21,6 +21,7 @@ set "MCP_URL=%~3"
 if "%MCP_URL%"=="" set "MCP_URL=http://101.201.232.190:6688/api/mcp/"
 
 set "SSH_OPTIONS=-o BatchMode=yes -o ConnectTimeout=10"
+set "PIP_INDEX=https://mirrors.aliyun.com/pypi/simple"
 set "BUNDLE_FILE=%TEMP%\freeaihr-update-%RANDOM%.bundle"
 set "REMOTE_BUNDLE=/tmp/freeaihr-update.bundle"
 
@@ -60,7 +61,7 @@ scp %SSH_OPTIONS% "%BUNDLE_FILE%" "%SSH_TARGET%:%REMOTE_BUNDLE%" || goto fail
 ssh %SSH_OPTIONS% "%SSH_TARGET%" "cd '%REMOTE_DIR%' && git fetch '%REMOTE_BUNDLE%' refs/heads/main:refs/remotes/origin/main && git merge --ff-only refs/remotes/origin/main && test \"$(git rev-parse HEAD)\" = '%LOCAL_HEAD%'" || goto fail
 
 echo [6/7] 重建并启动 Docker Compose...
-ssh %SSH_OPTIONS% "%SSH_TARGET%" "cd '%REMOTE_DIR%/deploy' && docker compose up -d --build" || goto fail
+ssh %SSH_OPTIONS% "%SSH_TARGET%" "cd '%REMOTE_DIR%/deploy' && docker compose build --build-arg PIP_INDEX='%PIP_INDEX%' && docker compose up -d" || goto fail
 
 echo [7/7] 健康检查...
 ssh %SSH_OPTIONS% "%SSH_TARGET%" "curl --fail --silent --show-error http://127.0.0.1:6688/api/healthz && echo. && cd '%REMOTE_DIR%/deploy' && docker compose ps" || goto health_failed
