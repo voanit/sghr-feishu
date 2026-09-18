@@ -6,6 +6,7 @@ from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -56,6 +57,7 @@ def test_mcp_personal_token_schema() -> None:
         "user_id",
         "name",
         "token_hash",
+        "token_encrypted",
         "last_used_at",
         "expires_at",
         "revoked_at",
@@ -83,6 +85,8 @@ def test_token_service_stores_hash_and_rejects_revoked_expired_or_disabled() -> 
         row, plaintext = create_personal_token(db, user, name="WorkBuddy")
         assert plaintext.startswith("sghr_mcp_")
         assert row.token_hash != plaintext
+        assert row.token_encrypted is not None
+        assert plaintext not in row.token_encrypted
         assert plaintext not in repr(row.__dict__)
         assert authenticate_personal_token(db, plaintext).id == user.id
         db.refresh(row)
@@ -108,7 +112,48 @@ def test_token_service_stores_hash_and_rejects_revoked_expired_or_disabled() -> 
         assert active_row.revoked_at is None
 
 
-def test_token_api_returns_plaintext_once_and_isolates_users() -> None:
+def test_token_secret_service_enforces_owner_lifecycle_and_history() -> None:
+    from app.services import mcp_tokens
+
+    assert callable(getattr(mcp_tokens, "get_personal_token_secret", None))
+    assert getattr(mcp_tokens, "McpTokenNotFoundError", None) is not None
+    assert getattr(mcp_tokens, "McpTokenSecretUnavailableError", None) is not None
+
+    with TestingSession() as db:
+        tenant, user = _make_user(db)
+        _same_tenant, other_user = _make_user(db, tenant=tenant)
+        row, plaintext = mcp_tokens.create_personal_token(db, user, name="Viewable")
+
+        assert mcp_tokens.get_personal_token_secret(db, user, row.id) == plaintext
+        with pytest.raises(mcp_tokens.McpTokenNotFoundError):
+            mcp_tokens.get_personal_token_secret(db, other_user, row.id)
+
+        row.revoked_at = _now()
+        db.commit()
+        with pytest.raises(mcp_tokens.McpTokenSecretUnavailableError):
+            mcp_tokens.get_personal_token_secret(db, user, row.id)
+
+        expired_row, _expired_plaintext = mcp_tokens.create_personal_token(
+            db,
+            user,
+            name="Expired",
+            expires_at=_now() + timedelta(minutes=1),
+        )
+        expired_row.expires_at = _now() - timedelta(seconds=1)
+        db.commit()
+        with pytest.raises(mcp_tokens.McpTokenSecretUnavailableError):
+            mcp_tokens.get_personal_token_secret(db, user, expired_row.id)
+
+        historical_row, _historical_plaintext = mcp_tokens.create_personal_token(
+            db, user, name="Historical"
+        )
+        historical_row.token_encrypted = None
+        db.commit()
+        with pytest.raises(mcp_tokens.McpTokenSecretUnavailableError):
+            mcp_tokens.get_personal_token_secret(db, user, historical_row.id)
+
+
+def test_token_api_returns_plaintext_without_cache_and_isolates_users() -> None:
     from app.api.mcp_tokens import router
     from app.domain.models import McpPersonalToken
     from app.infra.mcp_tokens import hash_mcp_token
@@ -133,6 +178,7 @@ def test_token_api_returns_plaintext_once_and_isolates_users() -> None:
     with TestingSession() as db:
         tenant, first_user = _make_user(db)
         _same_tenant, second_user = _make_user(db, tenant=tenant)
+        _other_tenant, third_user = _make_user(db)
 
     current_user_id["value"] = first_user.id
     created = client.post(
@@ -140,6 +186,7 @@ def test_token_api_returns_plaintext_once_and_isolates_users() -> None:
         json={"name": "我的 WorkBuddy", "expires_at": None},
     )
     assert created.status_code == 201, created.text
+    assert created.headers["cache-control"] == "no-store"
     plaintext = created.json()["token"]
     token_id = created.json()["id"]
 
@@ -150,23 +197,83 @@ def test_token_api_returns_plaintext_once_and_isolates_users() -> None:
         assert row is not None
         assert row.user_id == first_user.id
         assert row.token_hash == hash_mcp_token(plaintext)
+        assert row.token_encrypted is not None
+        token_hash = row.token_hash
+        encrypted = row.token_encrypted
+
+    revealed = client.get(f"/api/mcp-tokens/{token_id}/secret")
+    assert revealed.status_code == 200, revealed.text
+    assert revealed.json() == {"token": plaintext}
+    assert revealed.headers["cache-control"] == "no-store"
 
     listed = client.get("/api/mcp-tokens")
     assert listed.status_code == 200
     assert listed.json()[0]["id"] == token_id
     assert plaintext not in listed.text
     assert "token_hash" not in listed.text
+    assert "token_encrypted" not in listed.text
 
     current_user_id["value"] = second_user.id
     assert client.get("/api/mcp-tokens").json() == []
     assert client.delete(f"/api/mcp-tokens/{token_id}").status_code == 404
+    other_user_reveal = client.get(f"/api/mcp-tokens/{token_id}/secret")
+    assert other_user_reveal.status_code == 404
+    assert plaintext not in other_user_reveal.text
+    assert token_hash not in other_user_reveal.text
+    assert encrypted not in other_user_reveal.text
+
+    current_user_id["value"] = third_user.id
+    assert client.get(f"/api/mcp-tokens/{token_id}/secret").status_code == 404
 
     current_user_id["value"] = first_user.id
     assert client.delete(f"/api/mcp-tokens/{token_id}").status_code == 204
+    revoked_reveal = client.get(f"/api/mcp-tokens/{token_id}/secret")
+    assert revoked_reveal.status_code == 409
+    assert plaintext not in revoked_reveal.text
+    assert token_hash not in revoked_reveal.text
+    assert encrypted not in revoked_reveal.text
 
     revoked = client.get("/api/mcp-tokens")
     assert revoked.status_code == 200
     assert revoked.json()[0]["revoked_at"] is not None
+
+    expired = client.post(
+        "/api/mcp-tokens",
+        json={
+            "name": "Expired",
+            "expires_at": (_now() + timedelta(minutes=1)).isoformat(),
+        },
+    )
+    assert expired.status_code == 201, expired.text
+    expired_token_id = expired.json()["id"]
+    expired_plaintext = expired.json()["token"]
+    with TestingSession() as db:
+        expired_row = db.get(McpPersonalToken, expired_token_id)
+        assert expired_row is not None
+        expired_row.expires_at = _now() - timedelta(seconds=1)
+        db.commit()
+        expired_encrypted = expired_row.token_encrypted
+        expired_hash = expired_row.token_hash
+    expired_reveal = client.get(f"/api/mcp-tokens/{expired_token_id}/secret")
+    assert expired_reveal.status_code == 409
+    assert expired_plaintext not in expired_reveal.text
+    assert expired_encrypted not in expired_reveal.text
+    assert expired_hash not in expired_reveal.text
+
+    historical = client.post("/api/mcp-tokens", json={"name": "Historical"})
+    assert historical.status_code == 201, historical.text
+    historical_token_id = historical.json()["id"]
+    historical_plaintext = historical.json()["token"]
+    with TestingSession() as db:
+        historical_row = db.get(McpPersonalToken, historical_token_id)
+        assert historical_row is not None
+        historical_row.token_encrypted = None
+        historical_hash = historical_row.token_hash
+        db.commit()
+    historical_reveal = client.get(f"/api/mcp-tokens/{historical_token_id}/secret")
+    assert historical_reveal.status_code == 409
+    assert historical_plaintext not in historical_reveal.text
+    assert historical_hash not in historical_reveal.text
 
 
 def test_token_api_rejects_expiration_in_the_past() -> None:

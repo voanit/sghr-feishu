@@ -121,7 +121,7 @@ class User(Base):
 
 
 class McpPersonalToken(Base):
-    """WorkBuddy 访问 freeaihr MCP 的个人令牌，数据库只保存不可逆摘要。"""
+    """WorkBuddy 访问 freeaihr MCP 的个人令牌，摘要和密文分工存储。"""
 
     __tablename__ = "mcp_personal_tokens"
 
@@ -134,6 +134,8 @@ class McpPersonalToken(Base):
     )
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # 摘要用于 MCP 认证；密文只允许令牌所属用户登录设置页后主动查看。
+    token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

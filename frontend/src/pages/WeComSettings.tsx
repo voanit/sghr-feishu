@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   MessageSquareText,
@@ -30,6 +32,7 @@ type McpToken = {
 };
 
 type McpTokenCreated = McpToken & { token: string };
+type McpTokenSecret = { token: string };
 
 type MyBinding = {
   user_id: string;
@@ -96,6 +99,7 @@ export function WeComSettings() {
   const confirm = useConfirm();
   const { user, hasPermission } = useAuth();
   const canManage = hasPermission(PERM.MANAGE_SETTINGS);
+  const mcpEndpoint = `${window.location.origin}/api/mcp/`;
 
   const { data: binding, isLoading: bindingLoading } = useQuery({
     queryKey: ["wecom-my-binding"],
@@ -113,7 +117,10 @@ export function WeComSettings() {
   const [wecomUserId, setWecomUserId] = useState("");
   const [tokenName, setTokenName] = useState("WorkBuddy");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [visibleToken, setVisibleToken] = useState<{ id: string; token: string } | null>(null);
+  const [revealingTokenId, setRevealingTokenId] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
+  const [mcpEndpointCopied, setMcpEndpointCopied] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [groupDescription, setGroupDescription] = useState("");
@@ -168,6 +175,7 @@ export function WeComSettings() {
     mutationFn: (id: string) =>
       fetchJSON(`/api/mcp-tokens/${id}`, { method: "DELETE" }),
     onSuccess: () => {
+      setVisibleToken(null);
       qc.invalidateQueries({ queryKey: ["mcp-tokens"] });
       setFeedback({ ok: true, message: "个人令牌已撤销", scope: "token" });
     },
@@ -178,6 +186,28 @@ export function WeComSettings() {
         scope: "token",
       }),
   });
+
+  async function revealMcpToken(id: string) {
+    setRevealingTokenId(id);
+    try {
+      // 明文只留在当前组件，不进入 React Query 的 mutation 缓存。
+      const result = await fetchJSON<McpTokenSecret>(
+        `/api/mcp-tokens/${id}/secret`,
+        { cache: "no-store" },
+      );
+      setVisibleToken({ id, token: result.token });
+      setTokenCopied(false);
+      setFeedback(null);
+    } catch (error) {
+      setFeedback({
+        ok: false,
+        message: errorMessage(error, "查看个人令牌失败"),
+        scope: "token",
+      });
+    } finally {
+      setRevealingTokenId(null);
+    }
+  }
 
   const createGroup = useMutation({
     mutationFn: () =>
@@ -268,15 +298,19 @@ export function WeComSettings() {
       </div>
     ) : null;
 
-  async function copyCreatedToken() {
-    if (!createdToken) return;
+  async function copyValue(
+    value: string,
+    successMessage: string,
+    failureMessage: string,
+    onCopied?: () => void,
+  ) {
     try {
       let copied = true;
       if (window.isSecureContext && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(createdToken);
+        await navigator.clipboard.writeText(value);
       } else {
         const textarea = document.createElement("textarea");
-        textarea.value = createdToken;
+        textarea.value = value;
         textarea.style.position = "fixed";
         textarea.style.opacity = "0";
         document.body.appendChild(textarea);
@@ -288,11 +322,10 @@ export function WeComSettings() {
         }
       }
       if (!copied) throw new Error("clipboard unavailable");
-      setTokenCopied(true);
-      setFeedback({ ok: true, message: "个人令牌已复制", scope: "token" });
+      onCopied?.();
+      setFeedback({ ok: true, message: successMessage, scope: "token" });
     } catch {
-      setTokenCopied(false);
-      setFeedback({ ok: false, message: "复制失败，请手动复制令牌", scope: "token" });
+      setFeedback({ ok: false, message: failureMessage, scope: "token" });
     }
   }
 
@@ -355,11 +388,58 @@ export function WeComSettings() {
           <Bot className="mt-0.5 h-5 w-5 text-[var(--color-accent)]" />
           <div>
             <h3 className="font-heading text-base font-semibold">WorkBuddy 个人接入</h3>
-            <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
-              MCP 地址为 <code>/api/mcp/</code>。个人令牌只代表当前 freeaihr 用户，创建后仅展示一次。
-            </p>
           </div>
         </div>
+
+        <div className="mb-5 space-y-2 border-l-2 border-[var(--color-accent)] pl-3 text-[12px] text-[var(--color-text-secondary)]">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="min-w-0">
+              MCP 地址：
+              <code className="ml-1 break-all text-[var(--color-text-primary)]">{mcpEndpoint}</code>
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              className="shrink-0 self-start px-3 py-1.5 text-xs sm:self-auto"
+              onClick={() =>
+                void copyValue(
+                  mcpEndpoint,
+                  "MCP 地址已复制",
+                  "复制失败，请手动复制 MCP 地址",
+                  () => setMcpEndpointCopied(true),
+                )
+              }
+              title="复制 MCP 地址"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {mcpEndpointCopied ? "已复制地址" : "复制地址"}
+            </Button>
+          </div>
+          <p>认证方式：Bearer 个人令牌。WorkBuddy 调用无需登录拾光 HR。</p>
+          <p>生成、查看和撤销令牌仍需登录本设置页。</p>
+          {window.location.protocol === "http:" && (
+            <p className="font-medium text-[var(--color-warning-text)]">
+              HTTP 仅用于临时联调，正式使用请配置 HTTPS。
+            </p>
+          )}
+        </div>
+
+        <ol className="mb-5 space-y-3 border-l-2 border-[var(--color-border-subtle)] pl-4 text-[13px] text-[var(--color-text-secondary)]">
+          <li>
+            <span className="font-medium text-[var(--color-text-primary)]">1. 在 WorkBuddy 连接 MCP</span>
+            <p className="mt-1">打开 WorkBuddy 的“设置 → MCP/工具连接”，新建连接后粘贴上面的 MCP 地址。</p>
+          </li>
+          <li>
+            <span className="font-medium text-[var(--color-text-primary)]">2. 填写个人令牌</span>
+            <p className="mt-1">认证方式选择 Bearer，把下方生成的令牌粘贴到令牌输入框并保存连接。</p>
+          </li>
+          <li>
+            <span className="font-medium text-[var(--color-text-primary)]">3. 打开工作台</span>
+            <p className="mt-1">
+              在 WorkBuddy 专家中心搜索并启用“拾光HR个人工作台”，然后发送“打开拾光HR工作台”。
+            </p>
+          </li>
+        </ol>
 
         <div className="flex items-end gap-3">
           <Input
@@ -374,6 +454,7 @@ export function WeComSettings() {
             onClick={() => {
               setFeedback(null);
               setCreatedToken(null);
+              setVisibleToken(null);
               setTokenCopied(false);
               createMcpToken.mutate();
             }}
@@ -393,7 +474,7 @@ export function WeComSettings() {
           <div className="mt-4 border-y border-[var(--color-border-subtle)] py-4">
             <div className="mb-2 flex items-center justify-between gap-3">
               <span className="text-[12px] font-medium text-[var(--color-warning-text)]">
-                关闭后无法再次查看，请立即复制到 WorkBuddy
+                可立即复制到 WorkBuddy，也可稍后在下方重新查看
               </span>
               <button
                 type="button"
@@ -411,7 +492,14 @@ export function WeComSettings() {
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => void copyCreatedToken()}
+                onClick={() =>
+                  void copyValue(
+                    createdToken,
+                    "个人令牌已复制",
+                    "复制失败，请手动复制令牌",
+                    () => setTokenCopied(true),
+                  )
+                }
                 title="复制个人令牌"
               >
                 <Copy className="h-4 w-4" />
@@ -431,44 +519,97 @@ export function WeComSettings() {
           <p className="mt-4 text-sm text-[var(--color-text-tertiary)]">尚未生成个人令牌</p>
         ) : (
           <div className="mt-4 flex flex-col divide-y divide-[var(--color-border-subtle)]">
-            {mcpTokens.map((token) => (
-              <div key={token.id} className="flex items-center gap-4 py-3 first:pt-0 last:pb-0">
-                <KeyRound className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-[var(--color-text-primary)]">
-                      {token.name}
-                    </span>
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] ${token.revoked_at ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)]" : "bg-[var(--color-success-soft)] text-[var(--color-success)]"}`}>
-                      {token.revoked_at ? "已撤销" : "有效"}
-                    </span>
+            {mcpTokens.map((token) => {
+              const isVisible = visibleToken?.id === token.id;
+              const isRevealing = revealingTokenId === token.id;
+              return (
+                <div key={token.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex items-center gap-4">
+                    <KeyRound className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-[var(--color-text-primary)]">
+                          {token.name}
+                        </span>
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] ${token.revoked_at ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)]" : "bg-[var(--color-success-soft)] text-[var(--color-success)]"}`}>
+                          {token.revoked_at ? "已撤销" : "有效"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-[var(--color-text-tertiary)]">
+                        创建于 {formatRelative(token.created_at)} · {token.last_used_at ? `最近使用 ${formatRelative(token.last_used_at)}` : "尚未使用"}
+                      </p>
+                    </div>
+                    {!token.revoked_at && (
+                      <>
+                        <button
+                          type="button"
+                          className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)]"
+                          aria-label={`${isVisible ? "收起" : "查看"}${token.name}`}
+                          title={isVisible ? "收起个人令牌" : "查看个人令牌"}
+                          onClick={() => {
+                            setFeedback(null);
+                            if (isVisible) setVisibleToken(null);
+                            else void revealMcpToken(token.id);
+                          }}
+                          disabled={revealingTokenId !== null || revokeMcpToken.isPending}
+                        >
+                          {isRevealing ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : isVisible ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
+                          aria-label={`撤销${token.name}`}
+                          title="撤销个人令牌"
+                          disabled={revealingTokenId !== null}
+                          onClick={async () => {
+                            if (
+                              await confirm({
+                                title: `撤销个人令牌“${token.name}”?`,
+                                description: "撤销后 WorkBuddy 将立即无法使用该令牌访问 freeaihr。",
+                                tone: "danger",
+                                confirmLabel: "撤销",
+                              })
+                            )
+                              revokeMcpToken.mutate(token.id);
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--color-text-tertiary)]">
-                    创建于 {formatRelative(token.created_at)} · {token.last_used_at ? `最近使用 ${formatRelative(token.last_used_at)}` : "尚未使用"}
-                  </p>
+                  {isVisible && (
+                    <div className="ml-8 mt-3 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+                      <code className="min-w-0 flex-1 select-all overflow-x-auto rounded-md bg-[var(--color-bg-subtle)] px-3 py-2 text-[12px] text-[var(--color-text-primary)]">
+                        {visibleToken.token}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() =>
+                          void copyValue(
+                            visibleToken.token,
+                            "个人令牌已复制",
+                            "复制失败，请手动复制令牌",
+                            () => setTokenCopied(true),
+                          )
+                        }
+                        title="复制个人令牌"
+                      >
+                        <Copy className="h-4 w-4" />
+                        {tokenCopied ? "已复制" : "复制"}
+                      </Button>
+                    </div>
+                  )}
                 </div>
-                {!token.revoked_at && (
-                  <button
-                    type="button"
-                    className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
-                    aria-label={`撤销${token.name}`}
-                    onClick={async () => {
-                      if (
-                        await confirm({
-                          title: `撤销个人令牌“${token.name}”?`,
-                          description: "撤销后 WorkBuddy 将立即无法使用该令牌访问 freeaihr。",
-                          tone: "danger",
-                          confirmLabel: "撤销",
-                        })
-                      )
-                        revokeMcpToken.mutate(token.id);
-                    }}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
