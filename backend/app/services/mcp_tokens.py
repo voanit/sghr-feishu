@@ -92,7 +92,7 @@ def list_personal_tokens(db: Session, user: User) -> list[McpPersonalToken]:
     )
 
 
-def revoke_personal_token(db: Session, user: User, token_id: str) -> bool:
+def delete_personal_token(db: Session, user: User, token_id: str) -> bool:
     row = db.scalar(
         select(McpPersonalToken).where(
             McpPersonalToken.id == token_id,
@@ -102,9 +102,9 @@ def revoke_personal_token(db: Session, user: User, token_id: str) -> bool:
     )
     if row is None:
         return False
-    if row.revoked_at is None:
-        row.revoked_at = _utcnow_naive()
-        db.commit()
+    # 个人令牌不保留撤销历史，删除后同时移除摘要和密文记录。
+    db.delete(row)
+    db.commit()
     return True
 
 

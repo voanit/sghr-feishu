@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import HTTPException
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.orm import Session
 
 from app.domain.models import User
@@ -25,6 +26,10 @@ mcp = FastMCP(
     stateless_http=True,
     json_response=True,
     streamable_http_path="/",
+    transport_security=TransportSecuritySettings(
+        # 私有化部署地址不固定，MCP 只依赖个人 Bearer 令牌鉴权，不限制 Host。
+        enable_dns_rebinding_protection=False,
+    ),
 )
 
 

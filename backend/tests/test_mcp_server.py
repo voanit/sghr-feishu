@@ -86,3 +86,33 @@ def test_mcp_protocol_lists_exact_tools_when_sdk_is_available() -> None:
         "prepare_interview_calendar",
         "record_interview_calendar_result",
     }
+
+
+def test_mcp_protocol_accepts_any_host() -> None:
+    pytest.importorskip("mcp", reason="当前后端镜像未安装 pyproject 新增的 MCP SDK")
+    from app.mcp.auth import McpBearerAuthMiddleware
+    from app.mcp.server import mcp_http_app
+
+    plaintext, _user = _token()
+    app = McpBearerAuthMiddleware(mcp_http_app, session_factory=TestingSession)
+    with TestClient(app) as client:
+        response = client.post(
+            "/",
+            headers={
+                "Authorization": f"Bearer {plaintext}",
+                "Host": "mcp.any-company.example:9443",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "host-test", "version": "1.0"},
+                },
+            },
+        )
+
+    assert response.status_code == 200, response.text

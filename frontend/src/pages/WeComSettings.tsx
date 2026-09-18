@@ -171,18 +171,18 @@ export function WeComSettings() {
       }),
   });
 
-  const revokeMcpToken = useMutation({
+  const deleteMcpToken = useMutation({
     mutationFn: (id: string) =>
       fetchJSON(`/api/mcp-tokens/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       setVisibleToken(null);
       qc.invalidateQueries({ queryKey: ["mcp-tokens"] });
-      setFeedback({ ok: true, message: "个人令牌已撤销", scope: "token" });
+      setFeedback({ ok: true, message: "个人令牌已删除", scope: "token" });
     },
     onError: (error: unknown) =>
       setFeedback({
         ok: false,
-        message: errorMessage(error, "撤销个人令牌失败"),
+        message: errorMessage(error, "删除个人令牌失败"),
         scope: "token",
       }),
   });
@@ -415,8 +415,15 @@ export function WeComSettings() {
               {mcpEndpointCopied ? "已复制地址" : "复制地址"}
             </Button>
           </div>
-          <p>认证方式：Bearer 个人令牌。WorkBuddy 调用无需登录拾光 HR。</p>
-          <p>生成、查看和撤销令牌仍需登录本设置页。</p>
+          <p>
+            认证请求头：
+            <code className="mx-1 text-[var(--color-text-primary)]">
+              Authorization: Bearer &lt;个人令牌&gt;
+            </code>
+            ，Bearer 后必须保留一个空格。
+          </p>
+          <p>WorkBuddy 调用无需登录拾光 HR。</p>
+          <p>生成、查看和删除令牌仍需登录本设置页。</p>
           {window.location.protocol === "http:" && (
             <p className="font-medium text-[var(--color-warning-text)]">
               HTTP 仅用于临时联调，正式使用请配置 HTTPS。
@@ -431,7 +438,11 @@ export function WeComSettings() {
           </li>
           <li>
             <span className="font-medium text-[var(--color-text-primary)]">2. 填写个人令牌</span>
-            <p className="mt-1">认证方式选择 Bearer，把下方生成的令牌粘贴到令牌输入框并保存连接。</p>
+            <p className="mt-1">
+              使用 Bearer 令牌输入框时粘贴原始令牌；手写 headers 时，Authorization 的值必须填写为
+              <code className="mx-1 text-[var(--color-text-primary)]">Bearer &lt;个人令牌&gt;</code>
+              。
+            </p>
           </li>
           <li>
             <span className="font-medium text-[var(--color-text-primary)]">3. 打开工作台</span>
@@ -540,49 +551,47 @@ export function WeComSettings() {
                       </p>
                     </div>
                     {!token.revoked_at && (
-                      <>
-                        <button
-                          type="button"
-                          className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)]"
-                          aria-label={`${isVisible ? "收起" : "查看"}${token.name}`}
-                          title={isVisible ? "收起个人令牌" : "查看个人令牌"}
-                          onClick={() => {
-                            setFeedback(null);
-                            if (isVisible) setVisibleToken(null);
-                            else void revealMcpToken(token.id);
-                          }}
-                          disabled={revealingTokenId !== null || revokeMcpToken.isPending}
-                        >
-                          {isRevealing ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : isVisible ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
-                          aria-label={`撤销${token.name}`}
-                          title="撤销个人令牌"
-                          disabled={revealingTokenId !== null}
-                          onClick={async () => {
-                            if (
-                              await confirm({
-                                title: `撤销个人令牌“${token.name}”?`,
-                                description: "撤销后 WorkBuddy 将立即无法使用该令牌访问 freeaihr。",
-                                tone: "danger",
-                                confirmLabel: "撤销",
-                              })
-                            )
-                              revokeMcpToken.mutate(token.id);
-                          }}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-accent)]"
+                        aria-label={`${isVisible ? "收起" : "查看"}${token.name}`}
+                        title={isVisible ? "收起个人令牌" : "查看个人令牌"}
+                        onClick={() => {
+                          setFeedback(null);
+                          if (isVisible) setVisibleToken(null);
+                          else void revealMcpToken(token.id);
+                        }}
+                        disabled={revealingTokenId !== null || deleteMcpToken.isPending}
+                      >
+                        {isRevealing ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : isVisible ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
                     )}
+                    <button
+                      type="button"
+                      className="p-2 text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)]"
+                      aria-label={`删除${token.name}`}
+                      title="删除个人令牌"
+                      disabled={revealingTokenId !== null || deleteMcpToken.isPending}
+                      onClick={async () => {
+                        if (
+                          await confirm({
+                            title: `删除个人令牌“${token.name}”?`,
+                            description: "删除后 WorkBuddy 将立即无法使用该令牌，且记录无法恢复。",
+                            tone: "danger",
+                            confirmLabel: "删除",
+                          })
+                        )
+                          deleteMcpToken.mutate(token.id);
+                      }}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
                   {isVisible && (
                     <div className="ml-8 mt-3 flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">

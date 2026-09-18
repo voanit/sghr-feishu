@@ -77,7 +77,6 @@ def test_token_service_stores_hash_and_rejects_revoked_expired_or_disabled() -> 
     from app.services.mcp_tokens import (
         authenticate_personal_token,
         create_personal_token,
-        revoke_personal_token,
     )
 
     with TestingSession() as db:
@@ -92,7 +91,8 @@ def test_token_service_stores_hash_and_rejects_revoked_expired_or_disabled() -> 
         db.refresh(row)
         assert row.last_used_at is not None
 
-        assert revoke_personal_token(db, user, row.id) is True
+        row.revoked_at = _now()
+        db.commit()
         assert authenticate_personal_token(db, plaintext) is None
 
         expired_row, expired_plaintext = create_personal_token(
@@ -110,6 +110,27 @@ def test_token_service_stores_hash_and_rejects_revoked_expired_or_disabled() -> 
         db.commit()
         assert authenticate_personal_token(db, active_plaintext) is None
         assert active_row.revoked_at is None
+
+
+def test_delete_personal_token_removes_active_and_legacy_revoked_rows() -> None:
+    from app.services.mcp_tokens import create_personal_token, delete_personal_token
+
+    with TestingSession() as db:
+        tenant, user = _make_user(db)
+        _same_tenant, other_user = _make_user(db, tenant=tenant)
+        active_row, _active_plaintext = create_personal_token(db, user, name="Active")
+        revoked_row, _revoked_plaintext = create_personal_token(db, user, name="Revoked")
+        revoked_row.revoked_at = _now()
+        db.commit()
+
+        assert delete_personal_token(db, other_user, active_row.id) is False
+        assert db.get(models.McpPersonalToken, active_row.id) is not None
+
+        assert delete_personal_token(db, user, active_row.id) is True
+        assert db.get(models.McpPersonalToken, active_row.id) is None
+
+        assert delete_personal_token(db, user, revoked_row.id) is True
+        assert db.get(models.McpPersonalToken, revoked_row.id) is None
 
 
 def test_token_secret_service_enforces_owner_lifecycle_and_history() -> None:
@@ -227,15 +248,26 @@ def test_token_api_returns_plaintext_without_cache_and_isolates_users() -> None:
 
     current_user_id["value"] = first_user.id
     assert client.delete(f"/api/mcp-tokens/{token_id}").status_code == 204
-    revoked_reveal = client.get(f"/api/mcp-tokens/{token_id}/secret")
-    assert revoked_reveal.status_code == 409
-    assert plaintext not in revoked_reveal.text
-    assert token_hash not in revoked_reveal.text
-    assert encrypted not in revoked_reveal.text
+    deleted_reveal = client.get(f"/api/mcp-tokens/{token_id}/secret")
+    assert deleted_reveal.status_code == 404
+    assert plaintext not in deleted_reveal.text
+    assert token_hash not in deleted_reveal.text
+    assert encrypted not in deleted_reveal.text
+    assert client.get("/api/mcp-tokens").json() == []
 
-    revoked = client.get("/api/mcp-tokens")
-    assert revoked.status_code == 200
-    assert revoked.json()[0]["revoked_at"] is not None
+    legacy_revoked = client.post("/api/mcp-tokens", json={"name": "Legacy revoked"})
+    assert legacy_revoked.status_code == 201, legacy_revoked.text
+    legacy_revoked_id = legacy_revoked.json()["id"]
+    with TestingSession() as db:
+        legacy_revoked_row = db.get(McpPersonalToken, legacy_revoked_id)
+        assert legacy_revoked_row is not None
+        legacy_revoked_row.revoked_at = _now()
+        db.commit()
+    assert client.delete(f"/api/mcp-tokens/{legacy_revoked_id}").status_code == 204
+    assert all(
+        token["id"] != legacy_revoked_id
+        for token in client.get("/api/mcp-tokens").json()
+    )
 
     expired = client.post(
         "/api/mcp-tokens",

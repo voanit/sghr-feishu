@@ -10,3 +10,4 @@ frontend/*.tsbuildinfo
 # Local verification artifacts and database snapshots
 deploy/*.png
 deploy/backups/
+deploy/.db-switch.env

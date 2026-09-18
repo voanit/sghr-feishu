@@ -15,9 +15,9 @@ from app.services.mcp_tokens import (
     McpTokenNotFoundError,
     McpTokenSecretUnavailableError,
     create_personal_token,
+    delete_personal_token,
     get_personal_token_secret,
     list_personal_tokens,
-    revoke_personal_token,
 )
 
 router = APIRouter(prefix="/mcp-tokens", tags=["mcp-tokens"])
@@ -123,11 +123,11 @@ def reveal_token(
 
 
 @router.delete("/{token_id}", status_code=status.HTTP_204_NO_CONTENT)
-def revoke_token(
+def delete_token(
     token_id: str,
     db: DbDep,
     current: CurrentUserDep,
 ) -> Response:
-    if not revoke_personal_token(db, current, token_id):
+    if not delete_personal_token(db, current, token_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="令牌不存在")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
