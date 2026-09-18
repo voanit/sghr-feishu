@@ -1,17 +1,17 @@
 ---
 name: shiguang-hr-workbench
-description: 当用户要求打开拾光HR个人工作台、查看待创建面试日程、为面试创建企业微信日程，或消息以“[拾光HR创建面试日程]”开头时使用。通过 freeaihr MCP 读取排期，并用当前 WorkBuddy 已授权的企业微信身份创建日程。
-version: 1.0.0
-display_name: "拾光HR个人工作台"
+description: 当用户要求打开拾光招聘工作台、拾光HR工作台、查看今日面试、查看待创建面试日程、为面试创建企业微信日程，或消息以“[拾光HR创建面试日程]”开头时使用。通过 freeaihr MCP 读取今日排期，并用当前 WorkBuddy 已授权的企业微信身份创建日程。
+version: 1.1.0
+display_name: "拾光招聘工作台"
 visibility: "private"
 agent_created: true
 ---
 
-# 拾光HR个人工作台
+# 拾光招聘工作台
 
 ## 目标
 
-用 freeaihr 提供的真实排期和权限数据展示个人工作台。用户点击创建后，使用当前 WorkBuddy 已授权的企业微信身份创建面试日程，并把结果回写 freeaihr。
+用 freeaihr 提供的真实排期和权限数据展示今日全部面试。用户点击创建后，使用当前 WorkBuddy 已授权的企业微信身份创建面试日程，并把结果回写 freeaihr。
 
 本技能不保存 MCP 令牌，不读取或修改 `~/.workbuddy/mcp.json`，也不使用企业微信自建应用的 Secret。
 
@@ -30,7 +30,9 @@ agent_created: true
 
 以下意图直接打开工作台：
 
+- “打开拾光招聘工作台”
 - “打开拾光HR工作台”
+- “查看今日面试”
 - “查看待创建面试日程”
 - “看看面试日程任务”
 
@@ -38,11 +40,35 @@ agent_created: true
 
 ## 打开工作台
 
-1. 调用 `list_interview_calendar_tasks`，默认 `limit=50`。
-2. 只展示工具返回的候选人姓名、岗位、轮次、起止时间、地点、需求人可读信息和日程状态。
-3. 使用 `show_widget` 渲染工作台。所有业务字段必须通过 `textContent` 写入 DOM，禁止把返回值直接拼进 HTML、属性或可执行脚本。
-4. 按钮只携带 `round_id`，不得携带或回传候选人、时间、需求人、主题等业务字段。
-5. 只有 `not_requested`、`queued`、`failed` 可创建；`sending`、`success`、`uncertain`、`cancelled` 必须禁用按钮。
+1. 用 WorkBuddy 当前运行环境执行等价 JavaScript，读取 IANA 系统时区并计算本地今日零点和明日零点对应的 UTC 边界：
+
+```javascript
+const now = new Date();
+const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+console.log(JSON.stringify({
+  time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  scheduled_from: start.toISOString(),
+  scheduled_before: end.toISOString(),
+}));
+```
+
+2. `time_zone` 为空、边界不是有效 ISO 时间或结束时间不晚于开始时间时停止，提示无法确定系统时区；禁止猜测时区。
+3. 调用 `list_interview_calendar_tasks`：
+
+```json
+{
+  "statuses": ["not_requested", "queued", "failed", "uncertain", "sending", "success"],
+  "scheduled_from": "<本地今日零点对应的 UTC ISO 时间>",
+  "scheduled_before": "<本地明日零点对应的 UTC ISO 时间>",
+  "limit": 100
+}
+```
+
+4. 按 `scheduled_at` 升序展示工具返回的候选人姓名、岗位、轮次、起止时间、地点、需求人可读信息和日程状态；所有时间按第 1 步取得的同一系统时区显示。
+5. 使用 `show_widget` 渲染工作台。所有业务字段必须通过 `createElement`、`textContent` 和 `dataset` 写入 DOM，不得把业务返回值拼进 HTML、属性字符串或可执行脚本。
+6. 按钮只携带 `round_id`，不得携带或回传候选人、时间、需求人、主题等业务字段。
+7. 只有 `not_requested`、`queued`、`failed` 可创建；`sending`、`success`、`uncertain`、`cancelled` 必须禁用按钮。
 
 状态文案固定为：
 
@@ -56,31 +82,49 @@ agent_created: true
 | `uncertain` | 结果需核对 | 禁用 |
 | `cancelled` | 已取消 | 禁用 |
 
-### Widget 安全模板
+### Widget 固定结构
 
-生成 widget 时遵守以下结构，不直接插入业务 HTML：
+Widget 必须直接呈现工作台，不增加欢迎语、功能说明或使用教程。使用白色背景、深灰正文、灰色分隔线，绿色表示正常/已创建，琥珀色表示待处理，红色表示异常；圆角不超过 `8px`，不得使用渐变、装饰性背景、嵌套卡片和大面积留白。
+
+顶栏、指标、筛选和时间轴按以下固定结构生成：
 
 ```html
 <main class="workbench">
-  <header>拾光HR个人工作台</header>
-  <nav aria-label="日程状态筛选"></nav>
-  <section id="task-list" aria-live="polite"></section>
+  <header class="workbench-header">
+    <div>
+      <p class="brand">拾光招聘工作台</p>
+      <h1>今天的招聘节奏</h1>
+      <time id="local-date"></time>
+    </div>
+    <button id="refresh" class="icon-button" title="刷新" aria-label="刷新">↻</button>
+  </header>
+  <section id="metrics" class="metrics" aria-label="今日面试统计"></section>
+  <nav id="filters" class="filters" aria-label="查看范围"></nav>
+  <section id="timeline" class="timeline" aria-live="polite"></section>
 </main>
 <script type="application/json" id="task-data">SAFE_JSON</script>
-<script>
-  const tasks = JSON.parse(document.getElementById("task-data").textContent);
-  // 使用 createElement/textContent/dataset 构造卡片，禁止 innerHTML 写业务字段。
-  document.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-round-id]");
-    if (!button || button.disabled) return;
-    window.sendPrompt(
-      "[拾光HR创建面试日程]" + JSON.stringify({ round_id: button.dataset.roundId })
-    );
-  });
-</script>
 ```
 
-`SAFE_JSON` 必须由 `JSON.stringify(tasks)` 生成，并把 `<`、`>`、`&` 分别替换成 `\u003c`、`\u003e`、`\u0026` 后再放入 `script[type=application/json]`。卡片使用稳定宽度、最小高度和可换行文本；状态筛选只改变展示，不改变任务数据。
+固定布局要求：
+
+- 顶栏紧凑显示品牌、标题、本地日期和右侧刷新图标按钮；刷新按钮只发送“打开拾光招聘工作台”。
+- 指标区固定三列：今日面试为全部任务数；待创建日程为 `not_requested + queued`；异常需处理为 `failed + uncertain`。
+- 筛选固定为“今日全部”“待操作”“异常”“已创建”；待操作是 `not_requested + queued + failed`，异常是 `failed + uncertain`，已创建是 `success`。
+- 时间轴每行使用稳定的 `72px minmax(0, 1fr) auto` 网格：左侧为本地开始时间和结束时间，中间为候选人、岗位、轮次、地点、需求人，右侧为状态和操作按钮。
+- 候选人姓名是每行主标题，岗位和轮次位于次行；缺少地点时显示“地点待确认”，需求人只展示姓名。
+- 窄屏时每行改为单列，时间、信息、状态和按钮依次换行；任何文本都可换行且不得与按钮重叠。
+- 只有 `not_requested`、`queued`、`failed` 显示可用的“创建日程”按钮；其他状态只显示状态，不渲染无效按钮。
+- 数组为空时隐藏指标区和筛选区，时间轴仅显示居中的“今天暂无面试安排”，不得保留零值指标、空框或大块最小高度。
+
+`SAFE_JSON` 必须由 `JSON.stringify(tasks)` 生成，并把 `<`、`>`、`&` 分别替换成 `\u003c`、`\u003e`、`\u0026` 后再放入 `script[type=application/json]`。脚本只通过 DOM API 构造指标、筛选和时间轴；筛选只改变展示，不修改任务数组。
+
+操作按钮必须写入 `button.dataset.roundId = task.round_id`。点击时只发送：
+
+```javascript
+window.sendPrompt(
+  "[拾光HR创建面试日程]" + JSON.stringify({ round_id: button.dataset.roundId })
+);
+```
 
 ## 创建日程
 
@@ -88,11 +132,12 @@ agent_created: true
 
 ### 1. 重读状态并准备操作
 
-1. 用 `list_interview_calendar_tasks` 重读服务端状态，只按 `round_id` 定位任务，不信任 widget 的其他显示数据。
-2. `success`、`sending`、`uncertain`、`cancelled` 时停止创建并展示当前可读状态。
-3. 调用 `prepare_interview_calendar(round_id)`。
-4. 返回 `already_created=true` 时停止，不调用企业微信创建。
-5. 后续日程主题、描述、起止时间、地点、登录人和需求人信息全部只使用 prepare 返回值。
+1. 用 `list_interview_calendar_tasks` 重读服务端状态，必须复用打开当前工作台时的 `statuses`、`scheduled_from`、`scheduled_before` 和 `limit=100`，只按按钮中的 `round_id` 精确定位任务，不信任 widget 的其他显示数据。
+2. 找不到唯一匹配任务时停止创建，并发送“打开拾光招聘工作台”刷新；不得跳过重读或直接使用旧卡片继续。
+3. `success`、`sending`、`uncertain`、`cancelled` 时停止创建并展示当前可读状态。
+4. 调用 `prepare_interview_calendar(round_id)`。
+5. 返回 `already_created=true` 时停止，不调用企业微信创建。
+6. 后续日程主题、描述、起止时间、地点、登录人和需求人信息全部只使用 prepare 返回值。
 
 prepare 的起止时间是带 `Z` 的 UTC 时刻。传给企微 CLI 前必须先解析为 UTC，再转换成 WorkBuddy 所在系统的业务时区，最后格式化成 `YYYY-MM-DD HH:mm:ss` 墙上时间；禁止直接删除 `Z` 或把 UTC 数字原样当成本地时间。工作台展示、忙闲查询和创建必须复用同一组转换结果。系统时区无法确定时停止并回写 `failed`，不得猜时区。
 

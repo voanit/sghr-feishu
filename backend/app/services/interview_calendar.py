@@ -90,6 +90,18 @@ def utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _utc_naive_boundary(value: datetime | None, field_name: str) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{field_name} 必须包含时区",
+        )
+    # 排期字段按 naive UTC 入库，查询边界先统一到相同存储语义。
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
 def _require_write_permission(current: User) -> None:
     if not has_permission(current, PERM_WRITE_RESUMES):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "权限不足")
@@ -205,6 +217,8 @@ def list_calendar_tasks(
     current: User,
     *,
     statuses: Sequence[str] | None = None,
+    scheduled_from: datetime | None = None,
+    scheduled_before: datetime | None = None,
     limit: int = 50,
 ) -> list[CalendarTask]:
     _require_write_permission(current)
@@ -214,6 +228,13 @@ def list_calendar_tasks(
     unknown_statuses = set(selected_statuses) - set(DEFAULT_CALENDAR_STATUSES)
     if unknown_statuses:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "存在不支持的日程状态")
+    start_at = _utc_naive_boundary(scheduled_from, "scheduled_from")
+    end_at = _utc_naive_boundary(scheduled_before, "scheduled_before")
+    if start_at is not None and end_at is not None and end_at <= start_at:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "scheduled_before 必须晚于 scheduled_from",
+        )
 
     scope = get_org_scope(db, current)
     stmt = (
@@ -229,11 +250,14 @@ def list_calendar_tasks(
             InterviewRound.status != "cancelled",
             InterviewRound.calendar_status.in_(selected_statuses),
         )
-        .order_by(InterviewRound.scheduled_at.asc())
-        .limit(min(limit, 100))
     )
+    if start_at is not None:
+        stmt = stmt.where(InterviewRound.scheduled_at >= start_at)
+    if end_at is not None:
+        stmt = stmt.where(InterviewRound.scheduled_at < end_at)
     stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
     stmt = apply_org_filter(stmt, org_column=Job.org_unit_id, scope=scope)
+    stmt = stmt.order_by(InterviewRound.scheduled_at.asc()).limit(min(limit, 100))
     rows = db.execute(stmt).all()
     return [
         _calendar_task(

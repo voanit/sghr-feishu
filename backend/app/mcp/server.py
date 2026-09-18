@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Literal
 
 from fastapi import HTTPException
@@ -55,6 +56,8 @@ def _raise_tool_error(exc: HTTPException) -> None:
 @mcp.tool()
 def list_interview_calendar_tasks(
     statuses: list[str] | None = None,
+    scheduled_from: datetime | None = None,
+    scheduled_before: datetime | None = None,
     limit: int = 50,
 ) -> list[dict]:
     """列出当前 freeaihr 用户有权处理的面试日程任务。"""
@@ -66,6 +69,8 @@ def list_interview_calendar_tasks(
                     db,
                     current,
                     statuses=statuses,
+                    scheduled_from=scheduled_from,
+                    scheduled_before=scheduled_before,
                     limit=limit,
                 )
             ]

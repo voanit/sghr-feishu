@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -218,6 +218,50 @@ def test_calendar_task_serializes_stored_utc_time_with_timezone() -> None:
         assert task.scheduled_at.tzinfo is UTC
         assert task.scheduled_end_at.tzinfo is UTC
         assert task.model_dump(mode="json")["scheduled_at"].endswith("Z")
+
+
+def test_list_tasks_filters_by_timezone_aware_schedule_range() -> None:
+    from app.services.interview_calendar import list_calendar_tasks
+
+    with _session() as db:
+        context = _calendar_context(db)
+        start = context.visible_round.scheduled_at.replace(tzinfo=UTC).astimezone(
+            timezone(timedelta(hours=8))
+        )
+        tasks = list_calendar_tasks(
+            db,
+            context.hr_user,
+            scheduled_from=start,
+            scheduled_before=start + timedelta(hours=1),
+        )
+        assert [task.round_id for task in tasks] == [context.visible_round.id]
+        assert list_calendar_tasks(
+            db,
+            context.hr_user,
+            scheduled_from=start + timedelta(hours=1),
+            scheduled_before=start + timedelta(hours=2),
+        ) == []
+
+
+def test_list_tasks_rejects_naive_or_reversed_schedule_range() -> None:
+    from app.services.interview_calendar import list_calendar_tasks
+
+    with _session() as db:
+        context = _calendar_context(db)
+        start = context.visible_round.scheduled_at
+        with pytest.raises(HTTPException) as exc:
+            list_calendar_tasks(db, context.hr_user, scheduled_from=start)
+        assert exc.value.status_code == 422
+
+        aware_start = start.replace(tzinfo=UTC)
+        with pytest.raises(HTTPException) as exc:
+            list_calendar_tasks(
+                db,
+                context.hr_user,
+                scheduled_from=aware_start,
+                scheduled_before=aware_start,
+            )
+        assert exc.value.status_code == 422
 
 
 def test_prepare_moves_allowed_state_to_sending_once() -> None:
