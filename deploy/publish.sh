@@ -166,8 +166,25 @@ else
   docker compose build
 fi
 docker compose up -d
-curl --fail --silent --show-error "${HEALTH_URL}"
-printf '\n'
+
+# 容器启动后后端还需要执行迁移和应用初始化，等待就绪后再判断发布结果。
+echo "等待服务健康检查（最多 120 秒）..."
+HEALTH_RESPONSE=""
+HEALTHY=0
+for _ in $(seq 1 24); do
+  if HEALTH_RESPONSE="$(curl --fail --silent "${HEALTH_URL}" 2>/dev/null)"; then
+    printf '%s\n' "${HEALTH_RESPONSE}"
+    HEALTHY=1
+    break
+  fi
+  sleep 5
+done
+if [ "${HEALTHY}" -ne 1 ]; then
+  echo "服务未在 120 秒内通过健康检查：${HEALTH_URL}" >&2
+  docker compose ps >&2
+  docker compose logs --tail=80 backend frontend >&2
+  exit 1
+fi
 docker compose ps
 REMOTE_SCRIPT
 
