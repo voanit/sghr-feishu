@@ -85,6 +85,14 @@ def test_mcp_protocol_lists_exact_tools_when_sdk_is_available() -> None:
 
     assert set(mcp._tool_manager._tools) == {  # noqa: SLF001
         "open_recruitment_workbench",
+        "get_recruitment_overview",
+        "list_candidates",
+        "get_candidate_detail",
+        "list_positions",
+        "preview_interview_invite",
+        "confirm_interview_invite",
+        "preview_offer",
+        "confirm_offer",
         "get_interview_calendar_task",
         "list_interview_calendar_tasks",
         "prepare_interview_calendar",
@@ -135,6 +143,25 @@ def test_mcp_protocol_accepts_any_host_and_serves_workbench(monkeypatch) -> None
         tools = rpc("tools/list", {})["result"]["tools"]
         opening = next(tool for tool in tools if tool["name"] == "open_recruitment_workbench")
         assert opening["_meta"]["ui"]["resourceUri"] == server.WORKBENCH_URI
+        candidates_tool = next(tool for tool in tools if tool["name"] == "list_candidates")
+        assert set(candidates_tool["inputSchema"]["properties"]) == {
+            "keyword",
+            "job_id",
+            "recruitment_status",
+            "interview_status",
+            "limit",
+            "offset",
+        }
+        candidate_result = rpc(
+            "tools/call",
+            {"name": "list_candidates", "arguments": {"limit": 20, "offset": 0}},
+        )["result"]
+        assert candidate_result["structuredContent"] == {
+            "items": [],
+            "total": 0,
+            "limit": 20,
+            "offset": 0,
+        }
         result = rpc("tools/call", {"name": "open_recruitment_workbench",
                                     "arguments": {"period": "today"}})["result"]
         assert result["structuredContent"]["period"] == "today"
@@ -143,6 +170,9 @@ def test_mcp_protocol_accepts_any_host_and_serves_workbench(monkeypatch) -> None
         assert html["mimeType"] == "text/html;profile=mcp-app"
         assert "拾光招聘工作台" in html["text"]
         assert "<script" in html["text"]
+        assert "callServerTool" in html["text"]
+        assert "get_candidate_detail" in html["text"]
+        assert "candidate-detail" in html["text"]
         uri = "freeaihr://workbench/tasks/" + quote(json.dumps({"offset": 100}), safe="")
         data = rpc("resources/read", {"uri": uri})["result"]["contents"][0]
         page = json.loads(data["text"])

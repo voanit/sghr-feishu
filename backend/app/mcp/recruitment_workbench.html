@@ -41,7 +41,13 @@
     .overview-panel header { padding: 13px 0 9px; }
     .overview-panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
     .overview-panel header span { color: var(--muted); font-size: 12px; }
+    .candidate-panel { grid-column: span 2; }
+    .interview-panel { grid-column: 1 / -1; }
+    .panel-filters { display: grid; grid-template-columns: minmax(140px, 1fr) repeat(3, minmax(110px, auto)) auto; gap: 8px; margin-bottom: 8px; }
+    .panel-filters input, .panel-filters select { width: 100%; min-width: 0; }
     .data-row { padding: 11px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+    .data-row-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+    .data-row-action button { padding-inline: 10px; }
     .data-main { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
     .data-meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .data-meta + .data-meta { margin-top: 2px; }
@@ -74,6 +80,18 @@
     footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px; }
     .pagination { display: flex; align-items: center; gap: 10px; }
     .pagination span { font-size: 12px; color: var(--muted); }
+    dialog { width: min(680px, calc(100vw - 32px)); max-height: min(760px, calc(100vh - 32px)); padding: 0; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 16px 48px rgba(0, 0, 0, .22); }
+    dialog::backdrop { background: rgba(10, 15, 12, .45); }
+    .dialog-header { position: sticky; top: 0; z-index: 1; padding: 18px 20px 14px; background: var(--bg); border-bottom: 1px solid var(--line); }
+    .dialog-header h2 { margin: 0; font-size: 18px; }
+    .dialog-header button { position: absolute; right: 16px; top: 12px; width: 36px; padding: 0; font-size: 20px; }
+    .dialog-body { padding: 18px 20px 24px; overflow: auto; }
+    .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+    .detail-field span { display: block; color: var(--muted); font-size: 12px; }
+    .detail-field strong { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+    .detail-section { margin-top: 22px; }
+    .detail-section h3 { margin: 0 0 8px; font-size: 14px; }
+    .detail-item { padding: 9px 0; border-bottom: 1px solid var(--line); }
     @media (max-width: 640px) {
       main { padding: 16px; }
       h1 { font-size: 20px; }
@@ -84,6 +102,9 @@
       .overview-metric:nth-child(2n) { border-right: 0; }
       .overview-metric:first-child { padding-left: 9px; }
       .overview-grid { grid-template-columns: 1fr; gap: 22px; }
+      .candidate-panel, .interview-panel { grid-column: auto; }
+      .panel-filters { grid-template-columns: 1fr 1fr; }
+      .panel-filters input { grid-column: 1 / -1; }
       .task { grid-template-columns: 1fr auto; gap: 8px 14px; }
       .task > time { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; }
       .day { margin: 0; }
@@ -107,15 +128,28 @@
       <div class="overview-metric"><span>面试排期</span><strong id="schedule-total">—</strong></div>
     </section>
     <section class="overview-grid" aria-label="招聘数据">
-      <section class="overview-panel">
+      <section class="overview-panel candidate-panel">
         <header><h2>候选人</h2><span id="candidate-count"></span></header>
+        <div class="panel-filters" aria-label="候选人筛选">
+          <input id="candidate-keyword" type="search" placeholder="姓名、邮箱、手机号或岗位" aria-label="候选人关键词">
+          <select id="candidate-job" aria-label="应聘岗位"><option value="">全部岗位</option></select>
+          <select id="candidate-stage" aria-label="招聘状态"><option value="">全部招聘状态</option><option value="pending_contact">待联系</option><option value="contacted">已联系</option><option value="scheduled">已约面</option><option value="interviewing">面试中</option><option value="passed">通过</option><option value="rejected">淘汰</option><option value="offer_pending">待发 Offer</option><option value="onboarded">已入职</option></select>
+          <select id="candidate-interview" aria-label="面试状态"><option value="">全部面试状态</option><option value="in_progress">进行中</option><option value="done">已完成</option><option value="abandoned">已中止</option></select>
+          <button id="candidate-search" type="button">查询</button>
+        </div>
         <div id="candidates"><p class="overview-empty">正在加载…</p></div>
+        <nav class="pagination" aria-label="候选人分页"><button id="candidate-previous" type="button" disabled>上一页</button><span id="candidate-page">—</span><button id="candidate-next" type="button" disabled>下一页</button></nav>
       </section>
       <section class="overview-panel">
         <header><h2>岗位</h2><span id="job-count"></span></header>
+        <div class="panel-filters" aria-label="岗位筛选">
+          <input id="position-keyword" type="search" placeholder="岗位名称" aria-label="岗位关键词">
+          <select id="position-status" aria-label="岗位状态"><option value="">全部状态</option><option value="open">招聘中</option><option value="paused">已暂停</option><option value="closed">已关闭</option></select>
+          <button id="position-search" type="button">查询</button>
+        </div>
         <div id="jobs"><p class="overview-empty">正在加载…</p></div>
       </section>
-      <section class="overview-panel">
+      <section class="overview-panel interview-panel">
         <header><h2>AI 面试</h2><span id="interview-count"></span></header>
         <div id="interviews"><p class="overview-empty">正在加载…</p></div>
       </section>
@@ -150,12 +184,16 @@
       <nav class="pagination" aria-label="分页"><button id="previous" type="button" disabled>上一页</button><span id="page">—</span><button id="next" type="button" disabled>下一页</button></nav>
     </footer>
   </main>
+  <dialog id="candidate-detail" aria-labelledby="candidate-detail-title">
+    <header class="dialog-header"><h2 id="candidate-detail-title">候选人详情</h2><button id="candidate-detail-close" type="button" title="关闭" aria-label="关闭">×</button></header>
+    <div id="candidate-detail-body" class="dialog-body"></div>
+  </dialog>
   <script type="module">
     const $ = (id) => document.getElementById(id);
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const dayFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
     const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-    const state = { period: "all", status_filter: "all", offset: 0, from: "", through: "" };
+    const state = { period: "all", status_filter: "all", offset: 0, from: "", through: "", candidate_offset: 0 };
     const labels = { not_requested: "待创建", queued: "待创建", failed: "创建失败，可重试", uncertain: "结果需核对", sending: "创建中", success: "已创建", cancelled: "已取消" };
     const stageLabels = { pending_contact: "待联系", contacted: "已联系", scheduled: "已约面", interviewing: "面试中", passed: "通过", rejected: "淘汰", offer_pending: "待发 Offer", onboarded: "已入职" };
     const interviewLabels = { in_progress: "进行中", done: "已完成", abandoned: "已中止" };
@@ -204,25 +242,34 @@
       }
       rows.forEach((row) => list.append(createRow(row)));
     }
-    function renderOverview(overview) {
-      $("candidate-total").textContent = overview.candidate_total;
-      $("job-total").textContent = overview.job_total;
-      $("interview-total").textContent = overview.interview_total;
-      $("candidate-count").textContent = `共 ${overview.candidate_total} 位，显示最近 ${overview.candidates.length} 位`;
-      $("job-count").textContent = `共 ${overview.job_total} 个，显示最近 ${overview.jobs.length} 个`;
+    function renderOverview(overview, recruitment, candidatePage, positionPage) {
+      $("candidate-total").textContent = recruitment.candidate_total;
+      $("job-total").textContent = recruitment.job_total;
+      $("interview-total").textContent = recruitment.ai_interview_total;
+      $("candidate-count").textContent = `共 ${candidatePage.total} 位`;
+      $("job-count").textContent = `共 ${positionPage.total} 个`;
       $("interview-count").textContent = `共 ${overview.interview_total} 场，显示最近 ${overview.interviews.length} 场`;
-      renderRows("candidates", overview.candidates, "暂无候选人", (candidate) => {
-        const row = element("article", "data-row", "");
-        row.append(element("div", "data-main", candidate.name));
-        row.append(element("div", "data-meta", `${candidate.job_title || "尚未关联岗位"} · ${candidate.city || "城市待补充"}`));
-        row.append(element("div", "data-meta", `${stageLabels[candidate.stage] || candidate.stage} · ${candidate.status === "active" ? "活跃" : "已归档"}`));
+      $("candidate-previous").disabled = candidatePage.offset === 0;
+      $("candidate-next").disabled = candidatePage.offset + candidatePage.limit >= candidatePage.total;
+      $("candidate-page").textContent = candidatePage.total ? `${Math.floor(candidatePage.offset / candidatePage.limit) + 1} / ${Math.ceil(candidatePage.total / candidatePage.limit)}` : "0 / 0";
+      renderRows("candidates", candidatePage.items, "暂无候选人", (candidate) => {
+        const row = element("article", "data-row data-row-action", "");
+        const content = document.createElement("div");
+        content.append(element("div", "data-main", candidate.name));
+        content.append(element("div", "data-meta", `${candidate.applied_job_title || candidate.job_title || "尚未关联岗位"} · ${candidate.city || "城市待补充"}`));
+        content.append(element("div", "data-meta", `${stageLabels[candidate.stage] || candidate.stage} · ${candidate.last_interview_status ? interviewLabels[candidate.last_interview_status] || candidate.last_interview_status : "暂无 AI 面试"}`));
+        const button = element("button", "", "详情");
+        button.type = "button";
+        button.dataset.candidateId = candidate.id;
+        button.addEventListener("click", () => openCandidate(candidate.id));
+        row.append(content, button);
         return row;
       });
-      renderRows("jobs", overview.jobs, "暂无岗位", (job) => {
+      renderRows("jobs", positionPage.items, "暂无岗位", (job) => {
         const row = element("article", "data-row", "");
         row.append(element("div", "data-main", job.title));
         row.append(element("div", "data-meta", `${job.level} · ${job.status === "open" ? "招聘中" : job.status === "paused" ? "已暂停" : "已关闭"}`));
-        row.append(element("div", "data-meta", `治理状态：${job.publish_status} · v${job.current_version || 1}`));
+        row.append(element("div", "data-meta", `治理状态：${job.publish_status} · ${job.candidate_count} 位候选人`));
         return row;
       });
       renderRows("interviews", overview.interviews, "暂无 AI 面试", (interview) => {
@@ -233,8 +280,8 @@
         return row;
       });
     }
-    function render(page) {
-      renderOverview(page.overview);
+    function render(page, recruitment, candidatePage, positionPage) {
+      renderOverview(page.overview, recruitment, candidatePage, positionPage);
       $("metrics").hidden = page.summary.total === 0;
       ["total", "pending", "success", "attention"].forEach((key) => { $(key).textContent = page.summary[key]; });
       $("schedule-total").textContent = page.summary.total;
@@ -276,6 +323,73 @@
       $("page").textContent = page.total ? `${Math.floor(page.offset / page.limit) + 1} / ${Math.ceil(page.total / page.limit)}` : "0 / 0";
       $("updated").textContent = `更新于 ${timeFormat.format(new Date())}`;
     }
+    function overviewArguments() {
+      const range = query();
+      return range.scheduled_from ? { from_time: range.scheduled_from, before_time: range.scheduled_before } : {};
+    }
+    function candidateArguments() {
+      const args = { limit: 10, offset: state.candidate_offset };
+      if ($("candidate-keyword").value.trim()) args.keyword = $("candidate-keyword").value.trim();
+      if ($("candidate-job").value) args.job_id = $("candidate-job").value;
+      if ($("candidate-stage").value) args.recruitment_status = $("candidate-stage").value;
+      if ($("candidate-interview").value) args.interview_status = $("candidate-interview").value;
+      return args;
+    }
+    function positionArguments() {
+      const args = { limit: 20, offset: 0 };
+      if ($("position-keyword").value.trim()) args.keyword = $("position-keyword").value.trim();
+      if ($("position-status").value) args.status = $("position-status").value;
+      return args;
+    }
+    function syncJobOptions(positions) {
+      const select = $("candidate-job"), selected = select.value;
+      select.replaceChildren(new Option("全部岗位", ""));
+      positions.forEach((position) => select.append(new Option(position.title, position.id)));
+      if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    }
+    function addDetailSection(parent, title, rows, describe) {
+      const section = element("section", "detail-section", "");
+      section.append(element("h3", "", title));
+      if (!rows.length) section.append(element("p", "muted", "暂无记录"));
+      rows.forEach((row) => section.append(element("div", "detail-item", describe(row))));
+      parent.append(section);
+    }
+    async function openCandidate(candidateId) {
+      const body = $("candidate-detail-body");
+      $("candidate-detail-title").textContent = "候选人详情";
+      body.replaceChildren(element("p", "muted", "正在加载候选人详情…"));
+      $("candidate-detail").showModal();
+      try {
+        const result = await app.callServerTool({ name: "get_candidate_detail", arguments: { candidate_id: candidateId } });
+        if (result.isError || !result.structuredContent) throw new Error("候选人详情读取失败");
+        const detail = result.structuredContent;
+        $("candidate-detail-title").textContent = detail.name;
+        body.replaceChildren();
+        const grid = element("div", "detail-grid", "");
+        const fields = [
+          ["应聘岗位", detail.applied_job_title || detail.job_title || "未关联"],
+          ["招聘状态", stageLabels[detail.stage] || detail.stage],
+          ["邮箱", detail.display_email || "未填写"],
+          ["手机", detail.display_phone || "未填写"],
+          ["城市", detail.city || "未填写"],
+          ["工作年限", detail.work_years || "未填写"],
+          ["期望薪资", detail.salary || "未填写"],
+          ["标签", detail.tags.join("、") || "暂无标签"],
+        ];
+        fields.forEach(([label, value]) => {
+          const field = element("div", "detail-field", "");
+          field.append(element("span", "", label), element("strong", "", value));
+          grid.append(field);
+        });
+        body.append(grid);
+        addDetailSection(body, "简历", detail.resumes, (row) => `${row.file_name} · ${row.parse_status} · ${(row.skills || []).join("、") || "暂无技能标签"}`);
+        addDetailSection(body, "面试历史", detail.interview_history, (row) => `${row.job_title || "岗位已删除"} · ${interviewLabels[row.status] || row.status} · ${dayFormat.format(new Date(row.started_at))}`);
+        addDetailSection(body, "面试排期", detail.schedule_history, (row) => `${row.job_title || "岗位已删除"} · ${row.stage} · ${row.scheduled_at ? dayFormat.format(new Date(row.scheduled_at)) : "未排期"}`);
+        addDetailSection(body, "Offer", detail.offers, (row) => `${row.job_title || "岗位已删除"} · ${row.status} · ${row.delivery_status}`);
+      } catch {
+        body.replaceChildren(element("p", "error", "候选人详情加载失败，请关闭后重试。"));
+      }
+    }
     async function load() {
       if (!connected) return;
       const request = ++sequence;
@@ -292,15 +406,22 @@
       $("tasks").replaceChildren(element("p", "empty", "正在加载面试排期…"));
       try {
         const uri = "freeaihr://workbench/tasks/" + encodeURIComponent(JSON.stringify(query()));
-        const result = await app.readServerResource({ uri });
+        const [result, recruitmentResult, candidateResult, positionResult] = await Promise.all([
+          app.readServerResource({ uri }),
+          app.callServerTool({ name: "get_recruitment_overview", arguments: overviewArguments() }),
+          app.callServerTool({ name: "list_candidates", arguments: candidateArguments() }),
+          app.callServerTool({ name: "list_positions", arguments: positionArguments() }),
+        ]);
         if (request !== sequence) return; // 仅渲染最后一次筛选，避免较慢旧请求覆盖新结果。
         const page = JSON.parse(result.contents[0].text);
+        if (!recruitmentResult.structuredContent || !candidateResult.structuredContent || !positionResult.structuredContent) throw new Error("招聘数据缺少结构化响应");
         if (page.offset > 0 && page.offset >= page.total) {
           state.offset = page.total ? Math.floor((page.total - 1) / page.limit) * page.limit : 0;
           await load();
           return;
         }
-        render(page);
+        if ($("candidate-job").options.length === 1) syncJobOptions(positionResult.structuredContent.items);
+        render(page, recruitmentResult.structuredContent, candidateResult.structuredContent, positionResult.structuredContent);
       } catch {
         if (request !== sequence) return;
         $("error").textContent = "排期加载失败，请点击刷新重试；若持续失败，请重新连接 freeaihr MCP。";
@@ -358,6 +479,13 @@
     $("refresh").addEventListener("click", load);
     $("previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - 20); load(); });
     $("next").addEventListener("click", () => { state.offset += 20; load(); });
+    $("candidate-search").addEventListener("click", () => { state.candidate_offset = 0; load(); });
+    $("candidate-keyword").addEventListener("keydown", (event) => { if (event.key === "Enter") { state.candidate_offset = 0; load(); } });
+    $("candidate-previous").addEventListener("click", () => { state.candidate_offset = Math.max(0, state.candidate_offset - 10); load(); });
+    $("candidate-next").addEventListener("click", () => { state.candidate_offset += 10; load(); });
+    $("position-search").addEventListener("click", load);
+    $("position-keyword").addEventListener("keydown", (event) => { if (event.key === "Enter") load(); });
+    $("candidate-detail-close").addEventListener("click", () => $("candidate-detail").close());
     const today = new Date(), weekAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
     $("from").value = state.from = dateInput(weekAgo);
     $("through").value = state.through = dateInput(today);

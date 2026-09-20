@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import unquote
 
 from fastapi import HTTPException
@@ -28,7 +28,31 @@ from app.services.interview_calendar import (
     prepare_calendar,
     record_calendar_result,
 )
-from app.services.permissions import PERM_WRITE_RESUMES, has_permission
+from app.services.permissions import PERM_VIEW_REPORTS, PERM_WRITE_RESUMES, has_permission
+from app.services.recruitment_mcp import (
+    confirm_interview_invite as confirm_interview_invite_data,
+)
+from app.services.recruitment_mcp import (
+    confirm_offer as confirm_offer_data,
+)
+from app.services.recruitment_mcp import (
+    get_candidate_detail as get_candidate_detail_data,
+)
+from app.services.recruitment_mcp import (
+    get_recruitment_overview as get_recruitment_overview_data,
+)
+from app.services.recruitment_mcp import (
+    list_candidates as list_candidates_data,
+)
+from app.services.recruitment_mcp import (
+    list_positions as list_positions_data,
+)
+from app.services.recruitment_mcp import (
+    preview_interview_invite as preview_interview_invite_data,
+)
+from app.services.recruitment_mcp import (
+    preview_offer as preview_offer_data,
+)
 
 WORKBENCH_HTML_PATH = Path(__file__).with_name("recruitment_workbench.html")
 # 页面内容变化后生成新资源 URI，避免 MCP 宿主按旧 URI 复用缓存页面。
@@ -80,6 +104,11 @@ def _raise_tool_error(exc: HTTPException) -> None:
     raise ToolError(str(exc.detail)) from None
 
 
+def _require_read_permission(current: User) -> None:
+    if not has_permission(current, PERM_VIEW_REPORTS):
+        raise ToolError("权限不足")
+
+
 @mcp.tool(meta=WORKBENCH_META, annotations=READ_ONLY)
 def open_recruitment_workbench(
     period: Literal["all", "today"] = "all",
@@ -126,6 +155,138 @@ def recruitment_workbench_data(query: str) -> str:
             raise ToolError("工作台查询参数无效") from None
         with _principal_session() as (db, current):
             return list_workbench_tasks(db, current, **params.model_dump()).model_dump_json()
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_recruitment_overview(
+    from_time: datetime | None = None,
+    before_time: datetime | None = None,
+) -> dict[str, Any]:
+    """查询招聘总览；默认全历史，也可按带时区的起止时间统计。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return get_recruitment_overview_data(
+                db,
+                current,
+                scheduled_from=from_time,
+                scheduled_before=before_time,
+            )
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_candidates(
+    keyword: str | None = None,
+    job_id: str | None = None,
+    recruitment_status: str | None = None,
+    interview_status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """分页查询候选人，支持关键词、岗位、招聘状态和最近面试状态筛选。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return list_candidates_data(
+                db,
+                current,
+                keyword=keyword,
+                job_id=job_id,
+                recruitment_status=recruitment_status,
+                interview_status=interview_status,
+                limit=limit,
+                offset=offset,
+            )
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_candidate_detail(candidate_id: str) -> dict[str, Any]:
+    """查询候选人完整档案、联系方式、简历、标签、应聘岗位和面试历史。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return get_candidate_detail_data(db, current, candidate_id)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_positions(
+    status: Literal["open", "paused", "closed"] | None = None,
+    keyword: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """分页查询岗位列表及招聘状态。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return list_positions_data(
+                db,
+                current,
+                status=status,
+                keyword=keyword,
+                limit=limit,
+                offset=offset,
+            )
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def preview_interview_invite(interview_id: str) -> dict[str, Any]:
+    """生成面试邀请邮件预览，不提交真实邮件任务。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return preview_interview_invite_data(db, current, interview_id)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool()
+def confirm_interview_invite(
+    interview_id: str,
+    confirmation: Literal["确认发送"],
+) -> dict[str, Any]:
+    """用户明确确认后提交面试邀请邮件；已发送或发送中的邮件不能重复提交。"""
+    try:
+        with _principal_session() as (db, current):
+            if not has_permission(current, PERM_WRITE_RESUMES):
+                raise ToolError("权限不足")
+            return confirm_interview_invite_data(db, current, interview_id, confirmation)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def preview_offer(offer_id: str) -> dict[str, Any]:
+    """生成 Offer 邮件、确认链接和 PDF 预览，不提交真实邮件任务。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return preview_offer_data(db, current, offer_id)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool()
+def confirm_offer(
+    offer_id: str,
+    confirmation: Literal["确认发送"],
+) -> dict[str, Any]:
+    """用户明确确认后提交 Offer 邮件；已发送或发送中的邮件不能重复提交。"""
+    try:
+        with _principal_session() as (db, current):
+            if not has_permission(current, PERM_WRITE_RESUMES):
+                raise ToolError("权限不足")
+            return confirm_offer_data(db, current, offer_id, confirmation)
     except HTTPException as exc:
         _raise_tool_error(exc)
 

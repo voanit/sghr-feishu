@@ -11,3 +11,8 @@ frontend/*.tsbuildinfo
 deploy/*.png
 deploy/backups/
 deploy/.db-switch.env
+
+# macOS and local development tools
+.DS_Store
+.superpowers/
+docs/superpowers/

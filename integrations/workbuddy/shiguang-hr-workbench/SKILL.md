@@ -1,7 +1,7 @@
 ---
 name: shiguang-hr-workbench
-description: 当用户要求打开拾光招聘工作台、拾光HR工作台、查看全部或历史面试、查看今日面试、查看待创建面试日程、为面试创建企业微信日程，或消息以“[拾光HR创建面试日程]”开头时使用。
-version: 2.0.0
+description: 当用户要求打开拾光招聘工作台、查询招聘总览、候选人、岗位、全部或历史面试、查看今日面试、查看待创建面试日程、为面试创建企业微信日程，或发送面试邀请及 Offer 邮件时使用。
+version: 2.1.0
 display_name: "拾光招聘工作台"
 visibility: "private"
 agent_created: true
@@ -17,7 +17,7 @@ agent_created: true
 
 ## 依赖
 
-- 已连接的 freeaihr MCP 提供 `open_recruitment_workbench`、`get_interview_calendar_task`、`prepare_interview_calendar`、`record_interview_calendar_result`。
+- 已连接的 freeaihr MCP 提供 `open_recruitment_workbench`、`get_recruitment_overview`、`list_candidates`、`get_candidate_detail`、`list_positions`、`preview_interview_invite`、`confirm_interview_invite`、`preview_offer`、`confirm_offer`、`get_interview_calendar_task`、`prepare_interview_calendar`、`record_interview_calendar_result`。
 - WorkBuddy 支持 MCP Apps 的固定页面展开。
 - 创建日程时需要本机 `wecom-unified` 技能及 `wecom-cli >= 1.1.0`。
 
@@ -33,6 +33,15 @@ agent_created: true
 - 自选历史日期在页面的“日期范围”中选择；结束日期当天包含在内。
 
 打开后直接呈现工作台，不再生成 HTML、不调用 `show_widget`、不让模型计算日期或统计，不重复输出列表。页面通过同一 MCP 连接读取只读资源；筛选、翻页、刷新均不触发 AI。
+
+固定页面通过 `callServerTool` 直接读取招聘数据：
+
+- `get_recruitment_overview`：默认全历史；选择今日或日期范围时传入页面计算出的带时区边界。候选人数、岗位数、AI 面试数、待排期数和招聘漏斗必须使用工具返回值，不由模型自行计数。
+- `list_candidates`：使用接口定义的 `keyword`、`job_id`、`recruitment_status`、`interview_status`、`limit`、`offset`；不得猜测别名。候选人联系方式按当前业务规则返回完整值。
+- `get_candidate_detail`：页面只传 `candidate_id`，详情中的联系方式、简历、标签、应聘岗位、面试排期与 Offer 均以工具本次返回为准。
+- `list_positions`：使用 `status`、`keyword`、`limit`、`offset` 获取岗位及招聘状态。
+
+用户在对话中查询同类数据时同样调用上述工具。候选人同名时先通过列表和岗位等信息让用户确定 `candidate_id`，不得凭姓名猜人。
 
 若宿主只返回文字而没有展开页面，提示当前宿主尚未成功渲染 MCP App；不要把工具成功返回等同于页面已显示，也不要生成替代页面。
 
@@ -127,3 +136,11 @@ CLI 缺失、版本不足或未授权时停止并回写 `failed`；不得自动�
 - 只有服务端允许的 `not_requested`、`queued`、`failed` 才能进入 prepare。
 - MCP 工具、CLI 返回或本技能规范发生冲突时停止，不猜字段、不调用相似工具兜底。
 - 错误回写只保留最多一条可读业务摘要，不包含令牌、Authorization header、企业微信原始响应或人员内部标识。
+
+## 邮件与 Offer 确认规则
+
+- 面试邀请或 Offer 邮件必须先调用对应预览工具，向用户展示收件人、主题和正文摘要；预览动作不得提交邮件任务。
+- 只有用户在看到预览后明确回复“确认发送”，才可调用对应确认工具，并且 `confirmation` 参数必须严格传 `"确认发送"`。
+- 用户只说“看看”“生成”“准备”“写一封”时只做预览，不视为发送确认。
+- 确认工具返回 `queued`、`sending` 或 `sent` 后不得重复发送；`failed` 必须重新预览并再次取得用户确认后才能重试。
+- 任何邮件操作都只使用 MCP 返回的候选人、岗位、收件地址和模板内容，不凭会话文字猜邮箱，不把内部 ID 或确认凭据展示给最终用户。
