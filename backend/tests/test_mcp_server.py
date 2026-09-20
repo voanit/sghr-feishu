@@ -1,7 +1,9 @@
 """MCP Bearer 鉴权与 Streamable HTTP 协议测试。"""
 from __future__ import annotations
 
+import json
 import uuid
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI
@@ -82,19 +84,22 @@ def test_mcp_protocol_lists_exact_tools_when_sdk_is_available() -> None:
     from app.mcp.server import mcp
 
     assert set(mcp._tool_manager._tools) == {  # noqa: SLF001
+        "open_recruitment_workbench",
+        "get_interview_calendar_task",
         "list_interview_calendar_tasks",
         "prepare_interview_calendar",
         "record_interview_calendar_result",
     }
 
 
-def test_mcp_protocol_accepts_any_host() -> None:
+def test_mcp_protocol_accepts_any_host_and_serves_workbench(monkeypatch) -> None:
     pytest.importorskip("mcp", reason="当前后端镜像未安装 pyproject 新增的 MCP SDK")
+    from app.mcp import server
     from app.mcp.auth import McpBearerAuthMiddleware
-    from app.mcp.server import mcp_http_app
 
-    plaintext, _user = _token()
-    app = McpBearerAuthMiddleware(mcp_http_app, session_factory=TestingSession)
+    plaintext, user = _token()
+    monkeypatch.setattr(server, "SessionLocal", TestingSession)
+    app = McpBearerAuthMiddleware(server.mcp_http_app, session_factory=TestingSession)
     with TestClient(app) as client:
         response = client.post(
             "/",
@@ -115,4 +120,36 @@ def test_mcp_protocol_accepts_any_host() -> None:
             },
         )
 
-    assert response.status_code == 200, response.text
+        assert response.status_code == 200, response.text
+
+        def rpc(method: str, params: dict) -> dict:
+            response = client.post("/", headers={
+                "Authorization": f"Bearer {plaintext}",
+                "Accept": "application/json, text/event-stream",
+            }, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+            assert response.status_code == 200
+            return response.json()
+
+        tools = rpc("tools/list", {})["result"]["tools"]
+        opening = next(tool for tool in tools if tool["name"] == "open_recruitment_workbench")
+        assert opening["_meta"]["ui"]["resourceUri"] == server.WORKBENCH_URI
+        result = rpc("tools/call", {"name": "open_recruitment_workbench",
+                                    "arguments": {"period": "today"}})["result"]
+        assert result["structuredContent"]["period"] == "today"
+        assert result["_meta"] == opening["_meta"]
+        html = rpc("resources/read", {"uri": server.WORKBENCH_URI})["result"]["contents"][0]
+        assert html["mimeType"] == "text/html;profile=mcp-app"
+        assert "拾光招聘工作台" in html["text"]
+        assert "<script" in html["text"]
+        uri = "freeaihr://workbench/tasks/" + quote(json.dumps({"offset": 100}), safe="")
+        data = rpc("resources/read", {"uri": uri})["result"]["contents"][0]
+        page = json.loads(data["text"])
+        assert page["items"] == []
+        assert page["offset"] == 100
+        invalid_uri = "freeaihr://workbench/tasks/" + quote('{"tenant_id":"injected"}', safe="")
+        assert "error" in rpc("resources/read", {"uri": invalid_uri})
+        with TestingSession() as db:
+            db.get(User, user.id).role = "viewer"
+            db.commit()
+        assert "error" in rpc("resources/read", {"uri": uri})
+        assert rpc("tools/call", {"name": "open_recruitment_workbench", "arguments": {}})["result"]["isError"]

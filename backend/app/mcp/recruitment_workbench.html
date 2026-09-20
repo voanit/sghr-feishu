@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>拾光招聘工作台</title>
+  <style>
+    :root { color-scheme: light dark; --bg: light-dark(#fff, #181b1a); --ink: light-dark(#202824, #edf2ee); --muted: light-dark(#6d7871, #a6b2aa); --line: light-dark(#e4e9e5, #343d37); --soft: light-dark(#f5f7f5, #232b26); --green: light-dark(#216747, #89d8a9); --green-bg: light-dark(#eaf4ed, #223d2d); --red: light-dark(#a23d35, #efa49b); --amber: light-dark(#916316, #e6c280); }
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 "PingFang SC", "Microsoft YaHei", sans-serif; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 7px 13px; min-height: 36px; }
+    button:hover:not(:disabled) { border-color: var(--green); color: var(--green); }
+    button:disabled { opacity: .45; cursor: default; }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    h1 { font-size: 22px; letter-spacing: -.5px; margin: 0 0 5px; font-weight: 650; }
+    p { margin: 0; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); margin: 24px 0 20px; border-block: 1px solid var(--line); }
+    .metric { padding: 16px 18px; border-right: 1px solid var(--line); }
+    .metric:first-child { padding-left: 0; }
+    .metric:last-child { border: 0; }
+    .metric span { display: block; color: var(--muted); font-size: 12px; }
+    .metric strong { display: block; font-size: 27px; font-variant-numeric: tabular-nums; font-weight: 600; margin-top: 3px; }
+    .metric .green { color: var(--green); }
+    .metric .amber { color: var(--amber); }
+    .metric .red { color: var(--red); }
+    .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 20px 0 14px; }
+    .periods { display: flex; border: 1px solid var(--line); border-radius: 7px; padding: 3px; gap: 3px; }
+    .periods button { border: 0; padding: 5px 14px; }
+    .periods button[aria-pressed="true"] { color: var(--green); background: var(--green-bg); font-weight: 600; }
+    label { color: var(--muted); font-size: 12px; }
+    select, input { background: var(--bg); border: 1px solid var(--line); padding: 7px 9px; border-radius: 6px; min-height: 36px; }
+    .status-control { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px; background: var(--soft); border-radius: 6px; margin-bottom: 14px; }
+    form label { display: flex; align-items: center; gap: 6px; }
+    .primary { color: var(--green); border-color: var(--green); }
+    .list-heading { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: space-between; color: var(--muted); font-size: 12px; margin: 15px 0 6px; }
+    .task { display: grid; grid-template-columns: 145px minmax(0, 1fr) 150px; gap: 20px; align-items: center; padding: 18px 0; border-bottom: 1px solid var(--line); }
+    .task time { font-variant-numeric: tabular-nums; }
+    .day { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .time { display: block; font-size: 15px; font-weight: 600; }
+    .candidate { margin: 0 0 3px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+    .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .detail + .detail { margin-top: 3px; }
+    .actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+    .badge { font-size: 12px; color: var(--muted); }
+    .badge.success { color: var(--green); }
+    .badge.pending, .badge.sending { color: var(--amber); }
+    .badge.attention { color: var(--red); }
+    .error { color: var(--red); background: var(--soft); border-radius: 6px; padding: 12px; margin: 12px 0; }
+    .empty { padding: 40px 12px; text-align: center; color: var(--muted); }
+    footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px; }
+    .pagination { display: flex; align-items: center; gap: 10px; }
+    .pagination span { font-size: 12px; color: var(--muted); }
+    @media (max-width: 640px) {
+      main { padding: 16px; }
+      h1 { font-size: 20px; }
+      .metric { padding: 12px 9px; }
+      .metric strong { font-size: 23px; }
+      .task { grid-template-columns: 1fr auto; gap: 8px 14px; }
+      .task > time { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; }
+      .day { margin: 0; }
+      .status-control { margin-left: 0; }
+      button, input, select { min-height: 44px; }
+      footer { align-items: flex-start; flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: no-preference) { button { transition: border-color .12s, color .12s; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>拾光招聘工作台</h1><p id="scope" class="muted">正在连接工作台…</p></div>
+      <button id="refresh" type="button" disabled>刷新</button>
+    </header>
+    <section id="metrics" class="metrics" aria-label="所选时间范围统计" hidden>
+      <div class="metric"><span>面试排期</span><strong id="total">—</strong></div>
+      <div class="metric"><span>待操作</span><strong id="pending" class="amber">—</strong></div>
+      <div class="metric"><span>已创建日程</span><strong id="success" class="green">—</strong></div>
+      <div class="metric"><span>异常需处理</span><strong id="attention" class="red">—</strong></div>
+    </section>
+    <div class="toolbar">
+      <nav class="periods" aria-label="时间范围">
+        <button type="button" data-period="all" aria-pressed="true">全部</button>
+        <button type="button" data-period="today" aria-pressed="false">今日</button>
+        <button type="button" data-period="range" aria-pressed="false">日期范围</button>
+      </nav>
+      <label class="status-control">日程状态
+        <select id="status"><option value="all">全部状态</option><option value="pending">待操作</option><option value="attention">异常</option><option value="success">已创建</option><option value="sending">创建中</option><option value="cancelled">已取消</option></select>
+      </label>
+    </div>
+    <form id="dates" hidden>
+      <label>开始日期<input id="from" type="date" required aria-label="开始日期"></label>
+      <label>结束日期<input id="through" type="date" required aria-label="结束日期"></label>
+      <button class="primary" type="submit">查询</button>
+    </form>
+    <p id="notice" role="status" class="muted" hidden></p>
+    <p id="error" role="alert" class="error" hidden></p>
+    <div class="list-heading"><span id="count">已排期面试</span><span id="updated"></span></div>
+    <section id="tasks" aria-label="面试排期" aria-live="polite"><p class="empty">正在连接工作台…</p></section>
+    <footer>
+      <span class="muted">支持历史排期 · 统计覆盖所选时间范围</span>
+      <nav class="pagination" aria-label="分页"><button id="previous" type="button" disabled>上一页</button><span id="page">—</span><button id="next" type="button" disabled>下一页</button></nav>
+    </footer>
+  </main>
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const dayFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+    const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const state = { period: "all", status_filter: "all", offset: 0, from: "", through: "" };
+    const labels = { not_requested: "待创建", queued: "待创建", failed: "创建失败，可重试", uncertain: "结果需核对", sending: "创建中", success: "已创建", cancelled: "已取消" };
+    let app, connected = false, sequence = 0, pendingOpen = null;
+
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      node.className = className;
+      node.textContent = text;
+      return node;
+    }
+    function dateInput(date) {
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    }
+    function midnight(value, nextDay = false) {
+      const [year, month, day] = value.split("-").map(Number);
+      // 本地零点转 UTC；结束日期按次日零点排除，跨月和夏令时交给 Date 处理。
+      return new Date(year, month - 1, day + (nextDay ? 1 : 0)).toISOString();
+    }
+    function query() {
+      const result = { status_filter: state.status_filter, limit: 20, offset: state.offset };
+      if (state.period !== "all") {
+        const today = dateInput(new Date());
+        const from = state.period === "today" ? today : state.from;
+        const through = state.period === "today" ? today : state.through;
+        result.scheduled_from = midnight(from);
+        result.scheduled_before = midnight(through, true);
+      }
+      return result;
+    }
+    function updateControls() {
+      document.querySelectorAll("[data-period]").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.period === state.period));
+      });
+      $("dates").hidden = state.period !== "range";
+      $("status").value = state.status_filter;
+      const scope = state.period === "all" ? "全部面试排期" : state.period === "today" ? "今日面试排期" : `${state.from} 至 ${state.through}`;
+      $("scope").textContent = `${scope} · ${zone}`;
+    }
+    function render(page) {
+      $("metrics").hidden = page.summary.total === 0;
+      ["total", "pending", "success", "attention"].forEach((key) => { $(key).textContent = page.summary[key]; });
+      $("count").textContent = `符合筛选 ${page.total} 场 · ${state.period === "all" ? "最近排期在前" : "按时间顺序"}`;
+      const list = $("tasks");
+      list.replaceChildren();
+      for (const task of page.items) {
+        const row = element("article", "task", "");
+        const start = new Date(task.scheduled_at), end = new Date(task.scheduled_end_at);
+        const time = document.createElement("time");
+        time.dateTime = task.scheduled_at;
+        time.append(element("span", "day", dayFormat.format(start)));
+        const crossDay = dateInput(start) !== dateInput(end) ? `${dayFormat.format(end)} ` : "";
+        time.append(element("span", "time", `${timeFormat.format(start)} – ${crossDay}${timeFormat.format(end)}`));
+        const details = document.createElement("div");
+        details.append(element("h2", "candidate", task.candidate_name));
+        details.append(element("p", "detail", `${task.job_title} · ${task.stage_label}`));
+        details.append(element("p", "detail", `${task.location || "地点待确认"} · 需求人：${task.owners.map((owner) => owner.name).join("、") || "待配置"}`));
+        const actions = element("div", "actions", "");
+        const status = task.round_status === "cancelled" ? "cancelled" : task.calendar_status;
+        const tone = ["failed", "uncertain"].includes(status) ? "attention" : ["not_requested", "queued"].includes(status) ? "pending" : status;
+        actions.append(element("span", `badge ${tone}`, labels[status] || status));
+        if (["not_requested", "queued", "failed"].includes(status)) {
+          const button = element("button", "primary", "创建日程");
+          button.type = "button";
+          button.dataset.roundId = task.round_id;
+          button.addEventListener("click", () => createCalendar(button));
+          actions.append(button);
+        }
+        row.append(time, details, actions);
+        list.append(row);
+      }
+      if (!page.items.length) {
+        const text = state.period === "today" && state.status_filter === "all" ? "今天暂无面试安排" : "当前筛选下暂无面试排期";
+        list.append(element("p", "empty", text));
+      }
+      $("previous").disabled = page.offset === 0;
+      $("next").disabled = page.offset + page.limit >= page.total;
+      $("page").textContent = page.total ? `${Math.floor(page.offset / page.limit) + 1} / ${Math.ceil(page.total / page.limit)}` : "0 / 0";
+      $("updated").textContent = `更新于 ${timeFormat.format(new Date())}`;
+    }
+    async function load() {
+      if (!connected) return;
+      const request = ++sequence;
+      updateControls();
+      $("error").hidden = true;
+      $("refresh").disabled = true;
+      $("previous").disabled = true;
+      $("next").disabled = true;
+      $("metrics").hidden = true;
+      $("updated").textContent = "";
+      $("page").textContent = "—";
+      $("count").textContent = "正在查询…";
+      $("tasks").setAttribute("aria-busy", "true");
+      $("tasks").replaceChildren(element("p", "empty", "正在加载面试排期…"));
+      try {
+        const uri = "freeaihr://workbench/tasks/" + encodeURIComponent(JSON.stringify(query()));
+        const result = await app.readServerResource({ uri });
+        if (request !== sequence) return; // 仅渲染最后一次筛选，避免较慢旧请求覆盖新结果。
+        const page = JSON.parse(result.contents[0].text);
+        if (page.offset > 0 && page.offset >= page.total) {
+          state.offset = page.total ? Math.floor((page.total - 1) / page.limit) * page.limit : 0;
+          await load();
+          return;
+        }
+        render(page);
+      } catch {
+        if (request !== sequence) return;
+        $("error").textContent = "排期加载失败，请点击刷新重试；若持续失败，请重新连接 freeaihr MCP。";
+        $("error").hidden = false;
+        $("count").textContent = "暂未取得排期";
+        $("tasks").replaceChildren();
+      } finally {
+        if (request === sequence) {
+          $("refresh").disabled = false;
+          $("tasks").setAttribute("aria-busy", "false");
+        }
+      }
+    }
+    async function createCalendar(button) {
+      button.disabled = true;
+      $("error").hidden = true;
+      try {
+        // 创建仍交由专家校验身份、忙闲与幂等；页面只传轮次 ID，绝不回传显示数据。
+        const result = await app.sendMessage({ role: "user", content: [{ type: "text", text: "[拾光HR创建面试日程]" + JSON.stringify({ round_id: button.dataset.roundId }) }] });
+        if (result.isError) throw new Error("宿主未投递创建请求");
+        button.textContent = "已交给专家";
+        $("notice").textContent = "请在对话中查看日程处理结果，完成后可刷新排期。";
+        $("notice").hidden = false;
+      } catch {
+        button.disabled = false;
+        $("error").textContent = "未能交给专家处理，请重试或在对话中提出创建日程请求。";
+        $("error").hidden = false;
+      }
+    }
+    function applyOpening(result) {
+      if (!result.structuredContent) return;
+      if (!connected) { pendingOpen = result; return; }
+      state.period = result.structuredContent.period;
+      state.status_filter = result.structuredContent.status_filter;
+      state.offset = 0;
+      load();
+    }
+    document.querySelectorAll("[data-period]").forEach((button) => {
+      button.addEventListener("click", () => { state.period = button.dataset.period; state.offset = 0; load(); });
+    });
+    $("status").addEventListener("change", () => { state.status_filter = $("status").value; state.offset = 0; load(); });
+    $("dates").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if ($("from").value > $("through").value) {
+        $("through").setCustomValidity("结束日期不能早于开始日期");
+        $("through").reportValidity();
+        return;
+      }
+      state.from = $("from").value;
+      state.through = $("through").value;
+      state.offset = 0;
+      load();
+    });
+    ["from", "through"].forEach((id) => $(id).addEventListener("input", () => $("through").setCustomValidity("")));
+    $("refresh").addEventListener("click", load);
+    $("previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - 20); load(); });
+    $("next").addEventListener("click", () => { state.offset += 20; load(); });
+    const today = new Date(), weekAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+    $("from").value = state.from = dateInput(weekAgo);
+    $("through").value = state.through = dateInput(today);
+    try {
+      const { App } = await import("https://cdn.jsdelivr.net/npm/@modelcontextprotocol/ext-apps@1.7.5/dist/src/app-with-deps.js");
+      app = new App({ name: "拾光招聘工作台", version: "1.0.0" }, {}, { autoResize: true });
+      app.ontoolresult = applyOpening;
+      app.onhostcontextchanged = (context) => { if (context.theme) document.documentElement.dataset.theme = context.theme; };
+      await app.connect();
+      connected = true;
+      const theme = app.getHostContext()?.theme;
+      if (theme) document.documentElement.dataset.theme = theme;
+      if (pendingOpen) applyOpening(pendingOpen); else load();
+    } catch {
+      $("scope").textContent = "工作台尚未连接";
+      $("tasks").replaceChildren(element("p", "empty", "请在 WorkBuddy 专家中打开此工作台；若已在专家中，请检查网络并重新展开。"));
+    }
+  </script>
+</body>
+</html>

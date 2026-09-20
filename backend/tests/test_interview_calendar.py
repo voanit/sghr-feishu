@@ -209,6 +209,65 @@ def test_list_tasks_applies_tenant_and_org_scope() -> None:
         assert tasks[0].owners[0].wecom_userid == "owner-wecom"
 
 
+def test_workbench_pages_complete_history_with_scoped_statistics() -> None:
+    from app.services.interview_calendar import list_workbench_tasks
+
+    with _session() as db:
+        context = _calendar_context(db)
+        for index in range(105):
+            start = datetime(2025, 1, 1) + timedelta(days=index)
+            candidate = Candidate(tenant_id=context.tenant.id,
+                                  org_unit_id=context.visible_candidate.org_unit_id,
+                                  name=f"历史候选人{index}")
+            db.add(candidate)
+            db.flush()
+            db.add(InterviewRound(
+                tenant_id=context.tenant.id,
+                candidate_id=candidate.id,
+                job_id=context.visible_job.id,
+                stage="initial", round_no=index + 10,
+                status="cancelled" if index == 0 else "completed",
+                scheduled_at=start, scheduled_end_at=start + timedelta(hours=1),
+                calendar_status="success",
+            ))
+        db.flush()
+        page = list_workbench_tasks(db, context.hr_user, limit=20, offset=100)
+        assert page.total == 106
+        assert len(page.items) == 6
+        assert page.items[-1].round_status == "cancelled"
+        assert page.summary == {"total": 106, "pending": 1, "attention": 0,
+                                "success": 104, "sending": 0, "cancelled": 1}
+        pending = list_workbench_tasks(db, context.hr_user, status_filter="pending")
+        assert pending.total == 1
+        assert pending.summary == page.summary  # 指标统计整个时间范围，不受当前分页和状态筛选影响。
+        assert pending.items[0].round_id == context.visible_round.id
+        with pytest.raises(HTTPException) as denied:
+            list_workbench_tasks(db, context.viewer)
+        assert denied.value.status_code == 403
+
+
+def test_workbench_date_range_and_exact_task_respect_permissions() -> None:
+    from app.services.interview_calendar import get_calendar_task, list_workbench_tasks
+
+    with _session() as db:
+        context = _calendar_context(db)
+        context.visible_round.scheduled_at = datetime(2026, 9, 17, 16)
+        context.visible_round.scheduled_end_at = datetime(2026, 9, 17, 17)
+        db.flush()
+        start = datetime(2026, 9, 18, tzinfo=timezone(timedelta(hours=8)))
+        page = list_workbench_tasks(db, context.hr_user,
+                                    scheduled_from=start, scheduled_before=start + timedelta(days=1))
+        assert page.total == 1
+        assert get_calendar_task(db, context.hr_user, context.visible_round.id).round_id == context.visible_round.id
+        for row in (context.hidden_round, context.other_round):
+            with pytest.raises(HTTPException):
+                get_calendar_task(db, context.hr_user, row.id)
+        with pytest.raises(HTTPException):
+            list_workbench_tasks(db, context.hr_user, offset=-1)
+        with pytest.raises(HTTPException):
+            list_workbench_tasks(db, context.hr_user, status_filter="unknown")
+
+
 def test_calendar_task_serializes_stored_utc_time_with_timezone() -> None:
     from app.services.interview_calendar import list_calendar_tasks
 

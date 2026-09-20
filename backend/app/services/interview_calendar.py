@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.domain.models import (
@@ -51,6 +51,7 @@ class CalendarOwner(BaseModel):
 
 class CalendarTask(BaseModel):
     round_id: str
+    round_status: str
     candidate_name: str
     job_title: str
     stage: str
@@ -71,6 +72,14 @@ class CalendarPreparation(CalendarTask):
     description: str
     current_user_email: str
     current_user_wecom_userid: str
+
+
+class WorkbenchPage(BaseModel):
+    items: list[CalendarTask]
+    total: int
+    limit: int
+    offset: int
+    summary: dict[str, int]
 
 
 class ResolvedOwnerIdentity(BaseModel):
@@ -146,6 +155,7 @@ def _calendar_task(
     scheduled_end_at = round_row.scheduled_end_at.replace(tzinfo=UTC)
     return CalendarTask(
         round_id=round_row.id,
+        round_status=round_row.status,
         candidate_name=candidate.name,
         job_title=job.title,
         stage=round_row.stage,
@@ -212,22 +222,15 @@ def _require_calendar_access(
     return round_row, candidate, job
 
 
-def list_calendar_tasks(
+def _calendar_tasks_query(
     db: Session,
     current: User,
     *,
-    statuses: Sequence[str] | None = None,
     scheduled_from: datetime | None = None,
     scheduled_before: datetime | None = None,
-    limit: int = 50,
-) -> list[CalendarTask]:
+):
+    """列表与工作台共用同一租户、组织和时间边界，统计也必须复用此范围。"""
     _require_write_permission(current)
-    if limit < 1:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "limit 必须大于 0")
-    selected_statuses = tuple(statuses or DEFAULT_CALENDAR_STATUSES)
-    unknown_statuses = set(selected_statuses) - set(DEFAULT_CALENDAR_STATUSES)
-    if unknown_statuses:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "存在不支持的日程状态")
     start_at = _utc_naive_boundary(scheduled_from, "scheduled_from")
     end_at = _utc_naive_boundary(scheduled_before, "scheduled_before")
     if start_at is not None and end_at is not None and end_at <= start_at:
@@ -247,8 +250,6 @@ def list_calendar_tasks(
             Job.tenant_id == current.tenant_id,
             InterviewRound.scheduled_at.is_not(None),
             InterviewRound.scheduled_end_at.is_not(None),
-            InterviewRound.status != "cancelled",
-            InterviewRound.calendar_status.in_(selected_statuses),
         )
     )
     if start_at is not None:
@@ -257,7 +258,31 @@ def list_calendar_tasks(
         stmt = stmt.where(InterviewRound.scheduled_at < end_at)
     stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
     stmt = apply_org_filter(stmt, org_column=Job.org_unit_id, scope=scope)
-    stmt = stmt.order_by(InterviewRound.scheduled_at.asc()).limit(min(limit, 100))
+    return stmt
+
+
+def list_calendar_tasks(
+    db: Session,
+    current: User,
+    *,
+    statuses: Sequence[str] | None = None,
+    scheduled_from: datetime | None = None,
+    scheduled_before: datetime | None = None,
+    limit: int = 50,
+) -> list[CalendarTask]:
+    stmt = _calendar_tasks_query(
+        db, current, scheduled_from=scheduled_from, scheduled_before=scheduled_before,
+    )
+    if limit < 1:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "limit 必须大于 0")
+    selected_statuses = tuple(statuses or DEFAULT_CALENDAR_STATUSES)
+    if set(selected_statuses) - set(DEFAULT_CALENDAR_STATUSES):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "存在不支持的日程状态")
+    # 保持原列表工具的范围和上限，完整历史使用工作台分页接口。
+    stmt = stmt.where(
+        InterviewRound.status != "cancelled",
+        InterviewRound.calendar_status.in_(selected_statuses),
+    ).order_by(InterviewRound.scheduled_at.asc(), InterviewRound.id.asc()).limit(min(limit, 100))
     rows = db.execute(stmt).all()
     return [
         _calendar_task(
@@ -268,6 +293,68 @@ def list_calendar_tasks(
         )
         for round_row, candidate, job in rows
     ]
+
+
+def get_calendar_task(db: Session, current: User, round_id: str) -> CalendarTask:
+    """创建前按轮次精确重读，不依赖工作台当前日期、页码或旧列表的 100 条上限。"""
+    round_row, candidate, job = _require_calendar_access(db, current, round_id)
+    return _calendar_task(
+        round_row, candidate, job,
+        _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id),
+    )
+
+
+def list_workbench_tasks(
+    db: Session,
+    current: User,
+    *,
+    scheduled_from: datetime | None = None,
+    scheduled_before: datetime | None = None,
+    status_filter: str = "all",
+    limit: int = 20,
+    offset: int = 0,
+) -> WorkbenchPage:
+    stmt = _calendar_tasks_query(
+        db, current, scheduled_from=scheduled_from, scheduled_before=scheduled_before,
+    )
+    filters = {
+        "pending": PREPARABLE_CALENDAR_STATUSES,
+        "attention": ("failed", "uncertain"),
+        "success": ("success",),
+        "sending": ("sending",),
+        "cancelled": ("cancelled",),
+    }
+    if status_filter != "all" and status_filter not in filters:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "不支持的工作台筛选")
+    if limit < 1 or limit > 100 or offset < 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "分页参数超出范围")
+    # 历史保留已取消排期；轮次取消优先于旧日程状态，防止已取消任务出现创建按钮。
+    effective_status = case(
+        (InterviewRound.status == "cancelled", "cancelled"),
+        else_=InterviewRound.calendar_status,
+    )
+    counts = dict(db.execute(
+        stmt.with_only_columns(effective_status, func.count(), maintain_column_froms=True)
+        .group_by(effective_status),
+    ).all())
+    summary = {"total": sum(counts.values())}
+    summary.update({key: sum(counts.get(value, 0) for value in values)
+                    for key, values in filters.items()})
+    total = summary["total"] if status_filter == "all" else summary[status_filter]
+    if status_filter != "all":
+        stmt = stmt.where(effective_status.in_(filters[status_filter]))
+    # 历史优先展示最近排期；指定日期范围时按时间正序，ID 保证相同时间下分页稳定。
+    order = InterviewRound.scheduled_at.desc() if scheduled_from is None else InterviewRound.scheduled_at.asc()
+    rows = db.execute(stmt.order_by(order, InterviewRound.id.asc()).limit(limit).offset(offset)).all()
+    owners_by_job = {
+        job.id: _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id)
+        for job in {row[2].id: row[2] for row in rows}.values()
+    }
+    return WorkbenchPage(
+        items=[_calendar_task(row, candidate, job, owners_by_job[job.id])
+               for row, candidate, job in rows],
+        total=total, limit=limit, offset=offset, summary=summary,
+    )
 
 
 def _validate_preparation(
