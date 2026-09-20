@@ -27,18 +27,16 @@ RUN if [ -n "$APT_MIRROR" ]; then \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
-# 装运行时 + dev 依赖(pytest 等),便于在容器内直接跑测试。
-# M3 优化时拆分为 prod / dev 两个镜像。
+# 生产镜像只安装运行依赖，测试和静态检查工具保留在开发环境执行。
 # 国内 pypi 常超时,build 时可指定:
 #   --build-arg PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PIP_INDEX=""
 RUN pip install --upgrade pip ${PIP_INDEX:+--index-url $PIP_INDEX} \
- && pip install -e ".[dev]" ${PIP_INDEX:+--index-url $PIP_INDEX}
+ && pip install -e "." ${PIP_INDEX:+--index-url $PIP_INDEX}
 
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
-COPY tests ./tests
 
 EXPOSE 8000
 

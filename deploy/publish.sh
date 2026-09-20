@@ -9,7 +9,7 @@
 #   DEPLOY_SSH_TARGET   默认 root@101.201.232.190
 #   DEPLOY_REMOTE_DIR   默认 /root/freeaihr
 #   DEPLOY_HEALTH_URL   默认 http://127.0.0.1:6688/api/healthz
-#   FREEHIRE_PIP_INDEX  服务器构建镜像时使用的 Python 镜像源
+#   FREEHIRE_PIP_INDEX  Python 镜像源，默认使用阿里云镜像
 
 set -Eeuo pipefail
 
@@ -43,7 +43,7 @@ COMMIT_MESSAGE="${1:-}"
 SSH_TARGET="${2:-${DEPLOY_SSH_TARGET:-root@101.201.232.190}}"
 REMOTE_DIR="${3:-${DEPLOY_REMOTE_DIR:-/root/freeaihr}}"
 HEALTH_URL="${DEPLOY_HEALTH_URL:-http://127.0.0.1:6688/api/healthz}"
-PIP_INDEX="${FREEHIRE_PIP_INDEX:-}"
+PIP_INDEX="${FREEHIRE_PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple}"
 REMOTE_BUNDLE="/tmp/freeaihr-publish-$$.bundle"
 BUNDLE_FILE=""
 REMOTE_BUNDLE_UPLOADED=0
