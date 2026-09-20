@@ -30,6 +30,22 @@
     .metric .green { color: var(--green); }
     .metric .amber { color: var(--amber); }
     .metric .red { color: var(--red); }
+    .overview-metrics { display: grid; grid-template-columns: repeat(4, 1fr); margin: 24px 0 20px; border-block: 1px solid var(--line); }
+    .overview-metric { padding: 16px 18px; border-right: 1px solid var(--line); }
+    .overview-metric:first-child { padding-left: 0; }
+    .overview-metric:last-child { border: 0; }
+    .overview-metric span { display: block; color: var(--muted); font-size: 12px; }
+    .overview-metric strong { display: block; font-size: 27px; font-variant-numeric: tabular-nums; font-weight: 600; margin-top: 3px; }
+    .overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .overview-panel { min-width: 0; border-top: 1px solid var(--line); }
+    .overview-panel header { padding: 13px 0 9px; }
+    .overview-panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+    .overview-panel header span { color: var(--muted); font-size: 12px; }
+    .data-row { padding: 11px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+    .data-main { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+    .data-meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .data-meta + .data-meta { margin-top: 2px; }
+    .overview-empty { padding: 18px 0; color: var(--muted); font-size: 13px; }
     .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 20px 0 14px; }
     .periods { display: flex; border: 1px solid var(--line); border-radius: 7px; padding: 3px; gap: 3px; }
     .periods button { border: 0; padding: 5px 14px; }
@@ -63,6 +79,11 @@
       h1 { font-size: 20px; }
       .metric { padding: 12px 9px; }
       .metric strong { font-size: 23px; }
+      .overview-metrics { grid-template-columns: repeat(2, 1fr); }
+      .overview-metric { padding: 12px 9px; border-bottom: 1px solid var(--line); }
+      .overview-metric:nth-child(2n) { border-right: 0; }
+      .overview-metric:first-child { padding-left: 9px; }
+      .overview-grid { grid-template-columns: 1fr; gap: 22px; }
       .task { grid-template-columns: 1fr auto; gap: 8px 14px; }
       .task > time { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; }
       .day { margin: 0; }
@@ -79,6 +100,26 @@
       <div><h1>拾光招聘工作台</h1><p id="scope" class="muted">正在连接工作台…</p></div>
       <button id="refresh" type="button" disabled>刷新</button>
     </header>
+    <section class="overview-metrics" aria-label="招聘数据概览">
+      <div class="overview-metric"><span>候选人</span><strong id="candidate-total">—</strong></div>
+      <div class="overview-metric"><span>岗位</span><strong id="job-total">—</strong></div>
+      <div class="overview-metric"><span>AI 面试</span><strong id="interview-total">—</strong></div>
+      <div class="overview-metric"><span>面试排期</span><strong id="schedule-total">—</strong></div>
+    </section>
+    <section class="overview-grid" aria-label="招聘数据">
+      <section class="overview-panel">
+        <header><h2>候选人</h2><span id="candidate-count"></span></header>
+        <div id="candidates"><p class="overview-empty">正在加载…</p></div>
+      </section>
+      <section class="overview-panel">
+        <header><h2>岗位</h2><span id="job-count"></span></header>
+        <div id="jobs"><p class="overview-empty">正在加载…</p></div>
+      </section>
+      <section class="overview-panel">
+        <header><h2>AI 面试</h2><span id="interview-count"></span></header>
+        <div id="interviews"><p class="overview-empty">正在加载…</p></div>
+      </section>
+    </section>
     <section id="metrics" class="metrics" aria-label="所选时间范围统计" hidden>
       <div class="metric"><span>面试排期</span><strong id="total">—</strong></div>
       <div class="metric"><span>待操作</span><strong id="pending" class="amber">—</strong></div>
@@ -116,6 +157,8 @@
     const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
     const state = { period: "all", status_filter: "all", offset: 0, from: "", through: "" };
     const labels = { not_requested: "待创建", queued: "待创建", failed: "创建失败，可重试", uncertain: "结果需核对", sending: "创建中", success: "已创建", cancelled: "已取消" };
+    const stageLabels = { pending_contact: "待联系", contacted: "已联系", scheduled: "已约面", interviewing: "面试中", passed: "通过", rejected: "淘汰", offer_pending: "待发 Offer", onboarded: "已入职" };
+    const interviewLabels = { in_progress: "进行中", done: "已完成", abandoned: "已中止" };
     let app, connected = false, sequence = 0, pendingOpen = null;
 
     function element(tag, className, text) {
@@ -149,12 +192,52 @@
       });
       $("dates").hidden = state.period !== "range";
       $("status").value = state.status_filter;
-      const scope = state.period === "all" ? "全部面试排期" : state.period === "today" ? "今日面试排期" : `${state.from} 至 ${state.through}`;
+      const scope = state.period === "all" ? "招聘概览 · 全部面试排期" : state.period === "today" ? "招聘概览 · 今日面试排期" : `招聘概览 · ${state.from} 至 ${state.through}`;
       $("scope").textContent = `${scope} · ${zone}`;
     }
+    function renderRows(id, rows, emptyText, createRow) {
+      const list = $(id);
+      list.replaceChildren();
+      if (!rows.length) {
+        list.append(element("p", "overview-empty", emptyText));
+        return;
+      }
+      rows.forEach((row) => list.append(createRow(row)));
+    }
+    function renderOverview(overview) {
+      $("candidate-total").textContent = overview.candidate_total;
+      $("job-total").textContent = overview.job_total;
+      $("interview-total").textContent = overview.interview_total;
+      $("candidate-count").textContent = `共 ${overview.candidate_total} 位，显示最近 ${overview.candidates.length} 位`;
+      $("job-count").textContent = `共 ${overview.job_total} 个，显示最近 ${overview.jobs.length} 个`;
+      $("interview-count").textContent = `共 ${overview.interview_total} 场，显示最近 ${overview.interviews.length} 场`;
+      renderRows("candidates", overview.candidates, "暂无候选人", (candidate) => {
+        const row = element("article", "data-row", "");
+        row.append(element("div", "data-main", candidate.name));
+        row.append(element("div", "data-meta", `${candidate.job_title || "尚未关联岗位"} · ${candidate.city || "城市待补充"}`));
+        row.append(element("div", "data-meta", `${stageLabels[candidate.stage] || candidate.stage} · ${candidate.status === "active" ? "活跃" : "已归档"}`));
+        return row;
+      });
+      renderRows("jobs", overview.jobs, "暂无岗位", (job) => {
+        const row = element("article", "data-row", "");
+        row.append(element("div", "data-main", job.title));
+        row.append(element("div", "data-meta", `${job.level} · ${job.status === "open" ? "招聘中" : job.status === "paused" ? "已暂停" : "已关闭"}`));
+        row.append(element("div", "data-meta", `治理状态：${job.publish_status} · v${job.current_version || 1}`));
+        return row;
+      });
+      renderRows("interviews", overview.interviews, "暂无 AI 面试", (interview) => {
+        const row = element("article", "data-row", "");
+        row.append(element("div", "data-main", interview.candidate_name));
+        row.append(element("div", "data-meta", `${interview.job_title} · ${interview.mode === "remote" ? "远程面试" : interview.mode}`));
+        row.append(element("div", "data-meta", `${interviewLabels[interview.status] || interview.status} · ${dayFormat.format(new Date(interview.started_at))}`));
+        return row;
+      });
+    }
     function render(page) {
+      renderOverview(page.overview);
       $("metrics").hidden = page.summary.total === 0;
       ["total", "pending", "success", "attention"].forEach((key) => { $(key).textContent = page.summary[key]; });
+      $("schedule-total").textContent = page.summary.total;
       $("count").textContent = `符合筛选 ${page.total} 场 · ${state.period === "all" ? "最近排期在前" : "按时间顺序"}`;
       const list = $("tasks");
       list.replaceChildren();

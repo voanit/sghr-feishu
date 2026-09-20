@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.domain.models import (
     Candidate,
+    Interview,
     InterviewRound,
     Job,
     JobOwner,
@@ -80,6 +81,49 @@ class WorkbenchPage(BaseModel):
     limit: int
     offset: int
     summary: dict[str, int]
+    overview: "WorkbenchOverview"
+
+
+class WorkbenchCandidate(BaseModel):
+    id: str
+    name: str
+    job_title: str | None
+    city: str | None
+    stage: str
+    status: str
+    created_at: datetime
+
+
+class WorkbenchJob(BaseModel):
+    id: str
+    title: str
+    level: str
+    status: str
+    publish_status: str
+    current_version: int
+    created_at: datetime
+
+
+class WorkbenchInterview(BaseModel):
+    id: str
+    candidate_name: str
+    job_title: str
+    mode: str
+    status: str
+    stage: str | None
+    started_at: datetime
+    finished_at: datetime | None
+
+
+class WorkbenchOverview(BaseModel):
+    """招聘全局概览；列表只返回当前用户可见的轻量字段。"""
+
+    candidate_total: int
+    job_total: int
+    interview_total: int
+    candidates: list[WorkbenchCandidate]
+    jobs: list[WorkbenchJob]
+    interviews: list[WorkbenchInterview]
 
 
 class ResolvedOwnerIdentity(BaseModel):
@@ -167,6 +211,89 @@ def _calendar_task(
         calendar_error=round_row.calendar_error,
         calendar_source=round_row.calendar_source,
         owners=_calendar_owners(owners),
+    )
+
+
+def _workbench_overview(db: Session, current: User, *, limit: int) -> WorkbenchOverview:
+    """读取招聘概览，和排期一样按租户及组织范围过滤，避免工作台只显示空排期。"""
+    scope = get_org_scope(db, current)
+
+    candidate_stmt = select(Candidate).where(Candidate.tenant_id == current.tenant_id)
+    candidate_stmt = apply_org_filter(candidate_stmt, org_column=Candidate.org_unit_id, scope=scope)
+    candidate_total = int(
+        db.scalar(select(func.count()).select_from(candidate_stmt.order_by(None).subquery())) or 0
+    )
+    candidates = db.scalars(
+        candidate_stmt.order_by(Candidate.created_at.desc(), Candidate.id.asc()).limit(limit)
+    ).all()
+
+    job_stmt = select(Job).where(Job.tenant_id == current.tenant_id)
+    job_stmt = apply_org_filter(job_stmt, org_column=Job.org_unit_id, scope=scope)
+    job_total = int(db.scalar(select(func.count()).select_from(job_stmt.order_by(None).subquery())) or 0)
+    jobs = db.scalars(job_stmt.order_by(Job.created_at.desc(), Job.id.asc()).limit(limit)).all()
+
+    interview_stmt = (
+        select(Interview, Candidate, Job)
+        .join(Candidate, Candidate.id == Interview.candidate_id)
+        .join(Job, Job.id == Interview.job_id)
+        .where(
+            Interview.tenant_id == current.tenant_id,
+            Candidate.tenant_id == current.tenant_id,
+            Job.tenant_id == current.tenant_id,
+            Interview.mode == "remote",
+        )
+    )
+    interview_stmt = apply_org_filter(
+        interview_stmt, org_column=Candidate.org_unit_id, scope=scope
+    )
+    interview_total = int(
+        db.scalar(select(func.count()).select_from(interview_stmt.order_by(None).subquery())) or 0
+    )
+    interviews = db.execute(
+        interview_stmt.order_by(Interview.started_at.desc(), Interview.id.asc()).limit(limit)
+    ).all()
+
+    return WorkbenchOverview(
+        candidate_total=candidate_total,
+        job_total=job_total,
+        interview_total=interview_total,
+        candidates=[
+            WorkbenchCandidate(
+                id=candidate.id,
+                name=candidate.name,
+                job_title=candidate.job_title,
+                city=candidate.city,
+                stage=candidate.stage,
+                status=candidate.status,
+                created_at=candidate.created_at,
+            )
+            for candidate in candidates
+        ],
+        jobs=[
+            WorkbenchJob(
+                id=job.id,
+                title=job.title,
+                level=job.level,
+                status=job.status,
+                publish_status=job.publish_status,
+                current_version=job.current_version,
+                created_at=job.created_at,
+            )
+            for job in jobs
+        ],
+        interviews=[
+            WorkbenchInterview(
+                id=interview.id,
+                candidate_name=candidate.name,
+                job_title=job.title,
+                mode=interview.mode,
+                status=interview.status,
+                stage=interview.stage,
+                started_at=interview.started_at,
+                finished_at=interview.finished_at,
+            )
+            for interview, candidate, job in interviews
+        ],
     )
 
 
@@ -354,6 +481,7 @@ def list_workbench_tasks(
         items=[_calendar_task(row, candidate, job, owners_by_job[job.id])
                for row, candidate, job in rows],
         total=total, limit=limit, offset=offset, summary=summary,
+        overview=_workbench_overview(db, current, limit=limit),
     )
 
 

@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 from app.domain.models import (
     Base,
     Candidate,
+    Interview,
     InterviewRound,
     Job,
     JobOwner,
@@ -244,6 +245,36 @@ def test_workbench_pages_complete_history_with_scoped_statistics() -> None:
         with pytest.raises(HTTPException) as denied:
             list_workbench_tasks(db, context.viewer)
         assert denied.value.status_code == 403
+
+
+def test_workbench_overview_includes_recruitment_data_in_scope() -> None:
+    from app.services.interview_calendar import list_workbench_tasks
+
+    with _session() as db:
+        context = _calendar_context(db)
+        db.add(
+            Interview(
+                tenant_id=context.tenant.id,
+                job_id=context.visible_job.id,
+                candidate_id=context.visible_candidate.id,
+                mode="remote",
+                status="in_progress",
+                level="intermediate",
+                question_count=5,
+                kinds=["tech"],
+                started_at=_now(),
+            )
+        )
+        db.commit()
+
+        page = list_workbench_tasks(db, context.hr_user)
+
+        assert page.overview.candidate_total == 1
+        assert page.overview.job_total == 1
+        assert page.overview.interview_total == 1
+        assert page.overview.candidates[0].name == "候选人甲"
+        assert page.overview.jobs[0].title == "后端工程师"
+        assert page.overview.interviews[0].status == "in_progress"
 
 
 def test_workbench_date_range_and_exact_task_respect_permissions() -> None:
