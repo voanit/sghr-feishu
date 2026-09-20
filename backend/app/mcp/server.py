@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 from urllib.parse import unquote
@@ -29,7 +30,11 @@ from app.services.interview_calendar import (
 )
 from app.services.permissions import PERM_WRITE_RESUMES, has_permission
 
-WORKBENCH_URI = "ui://freeaihr/recruitment-workbench"
+WORKBENCH_HTML_PATH = Path(__file__).with_name("recruitment_workbench.html")
+# 页面内容变化后生成新资源 URI，避免 MCP 宿主按旧 URI 复用缓存页面。
+WORKBENCH_HTML = WORKBENCH_HTML_PATH.read_text(encoding="utf-8")
+WORKBENCH_VERSION = sha256(WORKBENCH_HTML.encode("utf-8")).hexdigest()[:12]
+WORKBENCH_URI = f"ui://freeaihr/recruitment-workbench/{WORKBENCH_VERSION}"
 WORKBENCH_META = {"ui": {"resourceUri": WORKBENCH_URI}}
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 
@@ -102,7 +107,7 @@ def open_recruitment_workbench(
 )
 def recruitment_workbench_html() -> str:
     """只提供版本化固定页面，不把业务数据或个人凭据拼入 HTML。"""
-    return Path(__file__).with_name("recruitment_workbench.html").read_text(encoding="utf-8")
+    return WORKBENCH_HTML
 
 
 @mcp.resource(

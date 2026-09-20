@@ -99,6 +99,8 @@ def test_mcp_protocol_accepts_any_host_and_serves_workbench(monkeypatch) -> None
 
     plaintext, user = _token()
     monkeypatch.setattr(server, "SessionLocal", TestingSession)
+    assert server.WORKBENCH_URI.startswith("ui://freeaihr/recruitment-workbench/")
+    assert server.WORKBENCH_VERSION in server.WORKBENCH_URI
     app = McpBearerAuthMiddleware(server.mcp_http_app, session_factory=TestingSession)
     with TestClient(app) as client:
         response = client.post(
