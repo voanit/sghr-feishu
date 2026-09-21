@@ -53,6 +53,9 @@ from app.services.recruitment_mcp import (
 from app.services.recruitment_mcp import (
     preview_offer as preview_offer_data,
 )
+from app.services.recruitment_mcp import (
+    schedule_interview_round as schedule_interview_round_data,
+)
 
 WORKBENCH_HTML_PATH = Path(__file__).with_name("recruitment_workbench.html")
 # 页面内容变化后生成新资源 URI，避免 MCP 宿主按旧 URI 复用缓存页面。
@@ -287,6 +290,52 @@ def confirm_offer(
             if not has_permission(current, PERM_WRITE_RESUMES):
                 raise ToolError("权限不足")
             return confirm_offer_data(db, current, offer_id, confirmation)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool()
+def schedule_interview_round(
+    candidate_id: str,
+    job_id: str,
+    scheduled_at: datetime,
+    scheduled_end_at: datetime,
+    stage: Literal["initial", "second", "final"] = "initial",
+    round_no: int = 1,
+    location: str | None = None,
+    meeting_url: str | None = None,
+    meeting_no: str | None = None,
+    notify_email: str | None = None,
+    group_id: str | None = None,
+    notify_candidate_email: bool = False,
+    notify_group: bool = False,
+) -> dict[str, Any]:
+    """按候选人和岗位创建或恢复面试轮次,默认不发送外部通知。
+
+    已取消的同阶段轮次会原地改期;已有进行中或已完成轮次会拒绝,避免重复排期。
+    成功后使用返回的 ``round_id`` 调用日历准备和结果回写工具。
+    """
+    try:
+        with _principal_session() as (db, current):
+            if not has_permission(current, PERM_WRITE_RESUMES):
+                raise ToolError("权限不足")
+            return schedule_interview_round_data(
+                db,
+                current,
+                candidate_id=candidate_id,
+                job_id=job_id,
+                stage=stage,
+                round_no=round_no,
+                scheduled_at=scheduled_at,
+                scheduled_end_at=scheduled_end_at,
+                location=location,
+                meeting_url=meeting_url,
+                meeting_no=meeting_no,
+                notify_email=notify_email,
+                group_id=group_id,
+                notify_candidate_email=notify_candidate_email,
+                notify_group=notify_group,
+            )
     except HTTPException as exc:
         _raise_tool_error(exc)
 

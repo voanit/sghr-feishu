@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api._pagination import apply_q_ilike
@@ -18,21 +19,30 @@ from app.domain.models import (
     Offer,
     Resume,
     User,
+    WeComInternalGroup,
 )
 from app.infra.crypto import decrypt
 from app.infra.invite_tokens import hash_invite_token
+from app.services.audit import write_audit
 from app.services.email_templates import render_template
 from app.services.offer_delivery import (
     current_response_token,
     prepare_offer_document,
     public_origin,
 )
-from app.services.permissions import apply_org_filter, ensure_can_see, get_org_scope
+from app.services.permissions import (
+    PERM_WRITE_RESUMES,
+    apply_org_filter,
+    ensure_can_see,
+    get_org_scope,
+    has_permission,
+)
 
 _PAGE_MAX = 100
 _JOB_STATUSES = {"open", "paused", "closed"}
 _PENDING_CALENDAR_STATUSES = ("not_requested", "queued")
 _ATTENTION_CALENDAR_STATUSES = ("failed", "uncertain")
+_ROUND_STAGES = ("initial", "second", "final")
 
 
 def _page(limit: int, offset: int) -> tuple[int, int]:
@@ -41,6 +51,45 @@ def _page(limit: int, offset: int) -> tuple[int, int]:
     if offset < 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "offset 不能小于 0")
     return limit, offset
+
+
+def _round_time(value: datetime, field_name: str) -> datetime:
+    """MCP 排期必须带时区,入库统一为 naive UTC。"""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{field_name} 必须包含时区",
+        )
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _require_write_permission(current: User) -> None:
+    if not has_permission(current, PERM_WRITE_RESUMES):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "权限不足")
+
+
+def _round_result(round_row: InterviewRound, action: str) -> dict[str, Any]:
+    def iso(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
+
+    return {
+        "action": action,
+        "round_id": round_row.id,
+        "candidate_id": round_row.candidate_id,
+        "job_id": round_row.job_id,
+        "stage": round_row.stage,
+        "round_no": round_row.round_no,
+        "status": round_row.status,
+        "scheduled_at": iso(round_row.scheduled_at),
+        "scheduled_end_at": iso(round_row.scheduled_end_at),
+        "location": round_row.location,
+        "meeting_url": round_row.meeting_url,
+        "calendar_status": round_row.calendar_status,
+        "candidate_email_status": round_row.candidate_email_status,
+        "group_notify_status": round_row.group_notify_status,
+    }
 
 
 def _range_boundary(value: datetime | None, field_name: str) -> datetime | None:
@@ -90,6 +139,144 @@ def _scoped_interviews(db: Session, current: User):
         )
     )
     return apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=get_org_scope(db, current))
+
+
+def schedule_interview_round(
+    db: Session,
+    current: User,
+    *,
+    candidate_id: str,
+    job_id: str,
+    stage: str,
+    round_no: int = 1,
+    scheduled_at: datetime,
+    scheduled_end_at: datetime,
+    location: str | None = None,
+    meeting_url: str | None = None,
+    meeting_no: str | None = None,
+    notify_email: str | None = None,
+    group_id: str | None = None,
+    notify_candidate_email: bool = False,
+    notify_group: bool = False,
+) -> dict[str, Any]:
+    """通过 MCP 创建或恢复一条轮次,随后由日历工具继续处理企业微信日程。
+
+    ``candidate_id + job_id + stage`` 已有数据库唯一约束;已取消轮次只能原地恢复,
+    进行中或已完成轮次直接拒绝,避免 MCP 重试造成重复面试。
+    """
+    _require_write_permission(current)
+    if stage not in _ROUND_STAGES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "不支持的面试阶段")
+    if round_no < 1 or round_no > 10:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "round_no 必须在 1 到 10 之间")
+    start = _round_time(scheduled_at, "scheduled_at")
+    end = _round_time(scheduled_end_at, "scheduled_end_at")
+    if end <= start:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试结束时间必须晚于开始时间")
+    candidate = db.get(Candidate, candidate_id)
+    job = db.get(Job, job_id)
+    if (
+        candidate is None
+        or job is None
+        or candidate.tenant_id != current.tenant_id
+        or job.tenant_id != current.tenant_id
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "候选人或岗位不存在")
+    scope = get_org_scope(db, current)
+    ensure_can_see(scope, candidate.org_unit_id)
+    ensure_can_see(scope, job.org_unit_id)
+    if group_id:
+        group = db.get(WeComInternalGroup, group_id)
+        if group is None or group.tenant_id != current.tenant_id or not group.is_enabled:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "内部面试群不存在或已停用")
+    if notify_group and not group_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "启用群通知时必须选择内部面试群")
+
+    round_row = db.scalar(
+        select(InterviewRound).where(
+            InterviewRound.tenant_id == current.tenant_id,
+            InterviewRound.candidate_id == candidate_id,
+            InterviewRound.job_id == job_id,
+            InterviewRound.stage == stage,
+        )
+    )
+    if round_row is not None and round_row.status != "cancelled":
+        raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有未取消轮次")
+
+    action = "rescheduled" if round_row is not None else "created"
+    if round_row is None:
+        round_row = InterviewRound(
+            tenant_id=current.tenant_id,
+            candidate_id=candidate_id,
+            job_id=job_id,
+            stage=stage,
+            round_no=round_no,
+            created_by=current.id,
+        )
+        db.add(round_row)
+    else:
+        round_row.round_no = round_no
+
+    round_row.scheduled_at = start
+    round_row.scheduled_end_at = end
+    round_row.location = location.strip() if location else None
+    round_row.meeting_url = meeting_url.strip() if meeting_url else None
+    round_row.meeting_no = meeting_no.strip() if meeting_no else None
+    round_row.notify_email = (notify_email or candidate.display_email or "").strip() or None
+    round_row.group_id = group_id
+    # 新排期交给 WorkBuddy 日历工具,不复用历史自建应用的日程凭据。
+    round_row.calendar_status = "not_requested"
+    round_row.calendar_error = None
+    round_row.calendar_source = None
+    round_row.calendar_operation_id = None
+    round_row.calendar_operation_started_at = None
+    round_row.group_notify_status = "queued" if notify_group else "not_requested"
+    round_row.group_notify_error = None
+    round_row.candidate_email_status = "queued" if notify_candidate_email else "not_requested"
+    round_row.candidate_email_error = None
+    round_row.status = "pending"
+    round_row.updated_at = datetime.now(UTC).replace(tzinfo=None)
+    try:
+        # 新建行的 UUID 由 SQLAlchemy 在 flush 时生成,审计必须记录真实 round_id。
+        db.flush()
+        write_audit(
+            db,
+            actor=current,
+            entity_type="interview_round",
+            entity_id=round_row.id,
+            action=action,
+            detail={
+                "source": "mcp",
+                "stage": stage,
+                "scheduled_at": start.isoformat(),
+                "scheduled_end_at": end.isoformat(),
+            },
+            ip="mcp",
+            user_agent="freeaihr-mcp",
+        )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有轮次") from None
+    db.refresh(round_row)
+
+    if notify_candidate_email or notify_group:
+        try:
+            from app.workers.tasks.round_notification import notify_interview_round
+
+            notify_interview_round.delay(round_row.id, "schedule")
+        except Exception as exc:  # noqa: BLE001
+            for status_field, error_field in (
+                ("group_notify_status", "group_notify_error"),
+                ("candidate_email_status", "candidate_email_error"),
+            ):
+                if getattr(round_row, status_field) == "queued":
+                    setattr(round_row, status_field, "failed")
+                    setattr(round_row, error_field, "通知任务提交失败，请稍后重试")
+            db.commit()
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "面试通知任务提交失败，请稍后重试") from exc
+        db.refresh(round_row)
+    return _round_result(round_row, action)
 
 
 def _scoped_rounds(db: Session, current: User):

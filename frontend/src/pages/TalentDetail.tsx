@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ClipboardList,
   Download,
+  ArrowUpRight,
   FileText,
   GitBranch,
   ListChecks,
@@ -544,7 +545,19 @@ export function TalentDetail() {
 
           {canSetStage && <ResumeShareCard candidate={c} />}
 
-          <Section icon={FileText} title="简历版本">
+          <Section
+            icon={FileText}
+            title="简历版本"
+            action={
+              <Link
+                to="/resumes"
+                className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+              >
+                查看简历库
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
+            }
+          >
             {c.resumes.length === 0 ? (
               <Empty
                 icon={FileText}
@@ -802,17 +815,22 @@ export function TalentDetail() {
 function Section({
   title,
   icon: Icon,
+  action,
   children,
 }: {
   title: string;
   icon: any;
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <section className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-3">
-      <div className="flex items-center gap-2 text-[var(--color-text-primary)]">
-        <Icon className="w-4 h-4" />
-        <h3 className="font-heading font-semibold text-base">{title}</h3>
+      <div className="flex items-center justify-between gap-3 text-[var(--color-text-primary)]">
+        <div className="flex items-center gap-2">
+          <Icon className="w-4 h-4" />
+          <h3 className="font-heading font-semibold text-base">{title}</h3>
+        </div>
+        {action}
       </div>
       {children}
     </section>

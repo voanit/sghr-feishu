@@ -158,7 +158,19 @@ def _context(db: Session):
     )
     db.add(offer)
     db.commit()
-    return type("Context", (), {"tenant": tenant, "hr": hr, "visible": visible, "job": job, "interview": interview, "offer": offer})
+    return type(
+        "Context",
+        (),
+        {
+            "tenant": tenant,
+            "hr": hr,
+            "visible": visible,
+            "job": job,
+            "round": round_row,
+            "interview": interview,
+            "offer": offer,
+        },
+    )
 
 
 def test_recruitment_queries_return_scoped_overview_candidates_and_positions() -> None:
@@ -206,6 +218,64 @@ def test_recruitment_queries_validate_paging_and_visibility() -> None:
         with pytest.raises(HTTPException) as exc:
             get_candidate_detail(db, context.hr, "missing")
         assert exc.value.status_code == 404
+
+
+def test_schedule_interview_round_reschedules_cancelled_round_without_notifications() -> None:
+    from app.services.recruitment_mcp import schedule_interview_round
+
+    with _session() as db:
+        context = _context(db)
+        context.round.status = "cancelled"
+        db.commit()
+        result = schedule_interview_round(
+            db,
+            context.hr,
+            candidate_id=context.visible.id,
+            job_id=context.job.id,
+            stage="initial",
+            scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
+            scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
+        )
+
+        assert result["action"] == "rescheduled"
+        assert result["round_id"] == context.round.id
+        assert result["calendar_status"] == "not_requested"
+        assert result["candidate_email_status"] == "not_requested"
+        assert result["group_notify_status"] == "not_requested"
+        db.refresh(context.round)
+        assert context.round.status == "pending"
+        assert context.round.scheduled_at == datetime(2026, 9, 21, 19)
+        assert context.round.scheduled_end_at == datetime(2026, 9, 21, 20)
+
+
+def test_schedule_interview_round_rejects_active_duplicate_and_naive_time() -> None:
+    from app.services.recruitment_mcp import schedule_interview_round
+
+    with _session() as db:
+        context = _context(db)
+        with pytest.raises(HTTPException) as exc:
+            schedule_interview_round(
+                db,
+                context.hr,
+                candidate_id=context.visible.id,
+                job_id=context.job.id,
+                stage="initial",
+                scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
+                scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
+            )
+        assert exc.value.status_code == 409
+
+        with pytest.raises(HTTPException) as exc:
+            schedule_interview_round(
+                db,
+                context.hr,
+                candidate_id=context.visible.id,
+                job_id=context.job.id,
+                stage="second",
+                scheduled_at=datetime(2026, 9, 21, 19),
+                scheduled_end_at=datetime(2026, 9, 21, 20),
+            )
+        assert exc.value.status_code == 422
 
 
 def test_email_preview_requires_explicit_confirmation_and_is_idempotent(monkeypatch) -> None:

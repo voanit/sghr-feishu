@@ -93,6 +93,7 @@ def test_mcp_protocol_lists_exact_tools_when_sdk_is_available() -> None:
         "confirm_interview_invite",
         "preview_offer",
         "confirm_offer",
+        "schedule_interview_round",
         "get_interview_calendar_task",
         "list_interview_calendar_tasks",
         "prepare_interview_calendar",
@@ -151,6 +152,22 @@ def test_mcp_protocol_accepts_any_host_and_serves_workbench(monkeypatch) -> None
             "interview_status",
             "limit",
             "offset",
+        }
+        schedule_tool = next(tool for tool in tools if tool["name"] == "schedule_interview_round")
+        assert set(schedule_tool["inputSchema"]["properties"]) == {
+            "candidate_id",
+            "job_id",
+            "scheduled_at",
+            "scheduled_end_at",
+            "stage",
+            "round_no",
+            "location",
+            "meeting_url",
+            "meeting_no",
+            "notify_email",
+            "group_id",
+            "notify_candidate_email",
+            "notify_group",
         }
         candidate_result = rpc(
             "tools/call",
