@@ -21,7 +21,7 @@ import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from pathlib import Path
 
 from sqlalchemy import select
@@ -108,6 +108,10 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
         raise EmailFetchError("无法解密邮箱密码(可能加密 KEY 已变更)")
 
     last_uid, uid_validity = _read_cursor(account.id)
+    since = account.last_synced_at
+    if since is None and account.sync_start_date is not None:
+        since = datetime.combine(account.sync_start_date, time.min)
+
     fetch_result = await asyncio.to_thread(
         fetch_resume_attachments,
         host=account.imap_host,
@@ -116,7 +120,8 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
         email=account.email,
         password=password,
         folder=account.folder,
-        since=account.last_synced_at,
+        # 首次同步按账户配置的开始日期筛选；留空时传 None，让 IMAP 做全量扫描。
+        since=since,
         sender_allowlist=_parse_allowlist(account.sender_allowlist),
         timeout=settings.email_sync_imap_timeout_seconds,
         last_uid=last_uid,

@@ -159,10 +159,10 @@ def schedule_interview_round(
     notify_candidate_email: bool = False,
     notify_group: bool = False,
 ) -> dict[str, Any]:
-    """通过 MCP 创建或恢复一条轮次,随后由日历工具继续处理企业微信日程。
+    """通过 MCP 创建或复用一条轮次,随后由日历工具继续处理企业微信日程。
 
-    ``candidate_id + job_id + stage`` 已有数据库唯一约束;已取消轮次只能原地恢复,
-    进行中或已完成轮次直接拒绝,避免 MCP 重试造成重复面试。
+    同一候选人、岗位和阶段的未完成轮次直接复用，避免 WorkBuddy 重试时
+    因重复创建被 409 拦住；已创建成功、进行中或结果不确定的日程仍禁止自动覆盖。
     """
     _require_write_permission(current)
     if stage not in _ROUND_STAGES:
@@ -201,9 +201,21 @@ def schedule_interview_round(
         )
     )
     if round_row is not None and round_row.status != "cancelled":
-        raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有未取消轮次")
+        if round_row.status not in {"pending", "scheduled"}:
+            raise HTTPException(status.HTTP_409_CONFLICT, "该面试轮次已开始或已结束，不能自动改期")
+        if round_row.calendar_status in {"sending", "uncertain"}:
+            raise HTTPException(status.HTTP_409_CONFLICT, "该日程创建结果不确定，请先人工核对")
+        if round_row.calendar_status == "success":
+            raise HTTPException(status.HTTP_409_CONFLICT, "该轮次已有企业微信日程，请先人工调整")
 
-    action = "rescheduled" if round_row is not None else "created"
+        action = (
+            "existing"
+            if round_row.scheduled_at == start and round_row.scheduled_end_at == end
+            else "rescheduled"
+        )
+    else:
+        action = "rescheduled" if round_row is not None else "created"
+
     if round_row is None:
         round_row = InterviewRound(
             tenant_id=current.tenant_id,
@@ -217,44 +229,50 @@ def schedule_interview_round(
     else:
         round_row.round_no = round_no
 
-    round_row.scheduled_at = start
-    round_row.scheduled_end_at = end
-    round_row.location = location.strip() if location else None
-    round_row.meeting_url = meeting_url.strip() if meeting_url else None
-    round_row.meeting_no = meeting_no.strip() if meeting_no else None
-    round_row.notify_email = (notify_email or candidate.display_email or "").strip() or None
-    round_row.group_id = group_id
-    # 新排期交给 WorkBuddy 日历工具,不复用历史自建应用的日程凭据。
-    round_row.calendar_status = "not_requested"
-    round_row.calendar_error = None
-    round_row.calendar_source = None
-    round_row.calendar_operation_id = None
-    round_row.calendar_operation_started_at = None
-    round_row.group_notify_status = "queued" if notify_group else "not_requested"
-    round_row.group_notify_error = None
-    round_row.candidate_email_status = "queued" if notify_candidate_email else "not_requested"
-    round_row.candidate_email_error = None
-    round_row.status = "pending"
-    round_row.updated_at = datetime.now(UTC).replace(tzinfo=None)
+    if action != "existing":
+        round_row.scheduled_at = start
+        round_row.scheduled_end_at = end
+        round_row.location = location.strip() if location else None
+        round_row.meeting_url = meeting_url.strip() if meeting_url else None
+        round_row.meeting_no = meeting_no.strip() if meeting_no else None
+        round_row.notify_email = (notify_email or candidate.display_email or "").strip() or None
+        round_row.group_id = group_id
+        # 新排期交给 WorkBuddy 日历工具,不复用历史自建应用的日程凭据。
+        round_row.calendar_status = "not_requested"
+        round_row.calendar_error = None
+        round_row.calendar_source = None
+        round_row.calendar_operation_id = None
+        round_row.calendar_operation_started_at = None
+        round_row.group_notify_status = "queued" if notify_group else "not_requested"
+        round_row.group_notify_error = None
+        round_row.candidate_email_status = "queued" if notify_candidate_email else "not_requested"
+        round_row.candidate_email_error = None
+        round_row.status = "pending"
+        round_row.updated_at = datetime.now(UTC).replace(tzinfo=None)
+    else:
+        # 同一时间的重试只返回已有轮次,保留原通知状态和审计时间。
+        db.refresh(round_row)
+
     try:
-        # 新建行的 UUID 由 SQLAlchemy 在 flush 时生成,审计必须记录真实 round_id。
-        db.flush()
-        write_audit(
-            db,
-            actor=current,
-            entity_type="interview_round",
-            entity_id=round_row.id,
-            action=action,
-            detail={
-                "source": "mcp",
-                "stage": stage,
-                "scheduled_at": start.isoformat(),
-                "scheduled_end_at": end.isoformat(),
-            },
-            ip="mcp",
-            user_agent="freeaihr-mcp",
-        )
-        db.commit()
+        if action != "existing":
+            # 新建行的 UUID 由 SQLAlchemy 在 flush 时生成,审计必须记录真实 round_id。
+            db.flush()
+            write_audit(
+                db,
+                actor=current,
+                entity_type="interview_round",
+                entity_id=round_row.id,
+                action=action,
+                detail={
+                    "source": "mcp",
+                    "stage": stage,
+                    "scheduled_at": start.isoformat(),
+                    "scheduled_end_at": end.isoformat(),
+                },
+                ip="mcp",
+                user_agent="freeaihr-mcp",
+            )
+            db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有轮次") from None

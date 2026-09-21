@@ -24,6 +24,7 @@ type Account = {
   imap_ssl: boolean;
   folder: string;
   sender_allowlist: string | null;
+  sync_start_date: string | null;
   is_enabled: boolean;
   password_masked: string;
   last_synced_at: string | null;
@@ -32,6 +33,16 @@ type Account = {
   created_at: string;
   updated_at: string;
 };
+
+const DEFAULT_SENDER_ALLOWLIST = "cv@service.bosszhipin.com";
+
+function defaultSyncStartDate() {
+  const date = new Date();
+  date.setDate(date.getDate() - 90);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
 
 const PROVIDER_PRESETS: {
   label: string;
@@ -314,7 +325,8 @@ function AccountModal({
   const [port, setPort] = useState(993);
   const [ssl, setSsl] = useState(true);
   const [folder, setFolder] = useState("INBOX");
-  const [senderAllowlist, setSenderAllowlist] = useState("");
+  const [senderAllowlist, setSenderAllowlist] = useState(DEFAULT_SENDER_ALLOWLIST);
+  const [syncStartDate, setSyncStartDate] = useState(defaultSyncStartDate);
   const [password, setPassword] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -328,6 +340,7 @@ function AccountModal({
         setSsl(account.imap_ssl);
         setFolder(account.folder);
         setSenderAllowlist(account.sender_allowlist ?? "");
+        setSyncStartDate(account.sync_start_date ?? "");
         setPassword("");
         setEnabled(account.is_enabled);
       } else {
@@ -336,7 +349,8 @@ function AccountModal({
         setPort(993);
         setSsl(true);
         setFolder("INBOX");
-        setSenderAllowlist("");
+        setSenderAllowlist(DEFAULT_SENDER_ALLOWLIST);
+        setSyncStartDate(defaultSyncStartDate());
         setPassword("");
         setEnabled(true);
       }
@@ -358,7 +372,8 @@ function AccountModal({
         imap_port: port,
         imap_ssl: ssl,
         folder: folder.trim() || "INBOX",
-            sender_allowlist: senderAllowlist.trim() || null,
+        sender_allowlist: senderAllowlist.trim() || null,
+        sync_start_date: syncStartDate || null,
         password: password.trim() || null,
         is_enabled: enabled,
       };
@@ -483,8 +498,22 @@ function AccountModal({
           label="发件人白名单（逗号分隔，留空拉取全部）"
           value={senderAllowlist}
           onChange={(e) => setSenderAllowlist(e.target.value)}
-          placeholder="hr@company.com, @example.com"
+          placeholder={DEFAULT_SENDER_ALLOWLIST}
         />
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[13px] font-medium text-[#374151] font-body">
+            首次拉取开始日期（留空拉取全部）
+          </label>
+          <input
+            type="date"
+            value={syncStartDate}
+            onChange={(e) => setSyncStartDate(e.target.value)}
+            className="h-10 rounded-lg border border-[var(--color-border-subtle)] px-3 text-sm font-body text-[var(--color-text-primary)]"
+          />
+          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            默认拉取最近三个月的邮件；清空后将不限制邮件日期。
+          </span>
+        </div>
         <Input
           label={isEdit ? "密码 / 授权码 (留空则不变)" : "密码 / 授权码"}
           type="password"

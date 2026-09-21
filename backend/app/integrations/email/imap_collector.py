@@ -3,7 +3,7 @@
 以 :func:`fetch_resume_attachments` 为唯一公开入口:
 - 连接 IMAP(SSL/明文均支持)
 - 选择 folder(默认 INBOX)
-- 拉取 ``since`` 之后的所有邮件
+- 拉取 ``since`` 之后的所有邮件；``since=None`` 时全量扫描
 - 遍历附件,只保留 .pdf/.docx/.txt(旧版 .doc 不再支持)
 - 返回 :class:`AttachmentBundle` 列表(主调用方负责入库 + 解析)
 
@@ -154,7 +154,7 @@ def fetch_resume_attachments(
     """按 IMAP UID 增量拉取简历附件。
 
     有有效游标时只下载 UID 更大的新邮件；首次同步或 UIDVALIDITY 变化时，
-    仍按 ``since`` 日期做一次补偿扫描，避免漏掉尚未入库的邮件。
+    按 ``since`` 日期扫描，``since=None`` 表示不设日期限制。
     """
     mb = _open_mailbox(
         host=host,
@@ -185,11 +185,9 @@ def fetch_resume_attachments(
         if cursor_valid:
             candidate_uids = [uid for uid in all_uids if int(uid) > last_uid]
         else:
-            if since is None:
-                # 首次同步保守拉 7 天，完成后以当前最大 UID 建立增量游标。
-                since = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-                since = since.replace(day=max(1, since.day - 7))
-            candidate_uids = list(mb.uids(AND(date_gte=since.date())))
+            candidate_uids = list(
+                mb.uids(AND(date_gte=since.date())) if since else mb.uids("ALL")
+            )
 
         candidate_uids = sorted(set(candidate_uids), key=int)
         selected_uids = candidate_uids[:_MAX_MESSAGES]

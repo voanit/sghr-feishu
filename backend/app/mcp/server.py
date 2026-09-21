@@ -310,10 +310,10 @@ def schedule_interview_round(
     notify_candidate_email: bool = False,
     notify_group: bool = False,
 ) -> dict[str, Any]:
-    """按候选人和岗位创建或恢复面试轮次,默认不发送外部通知。
+    """按候选人和岗位创建或复用面试轮次,默认不发送外部通知。
 
-    已取消的同阶段轮次会原地改期;已有进行中或已完成轮次会拒绝,避免重复排期。
-    成功后使用返回的 ``round_id`` 调用日历准备和结果回写工具。
+    未完成的同阶段轮次会复用或改期；已有成功日程、进行中或结果不确定的轮次会拒绝覆盖。
+    成功返回后使用 ``round_id`` 调用日历准备和结果回写工具。
     """
     try:
         with _principal_session() as (db, current):

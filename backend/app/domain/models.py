@@ -14,12 +14,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Integer,
@@ -577,6 +578,9 @@ class EmailAccount(Base):
     password_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     folder: Mapped[str] = mapped_column(String(64), nullable=False, default="INBOX")
     sender_allowlist: Mapped[str | None] = mapped_column(Text, nullable=True, comment="发件人白名单，逗号分隔，支持 @domain 通配")
+    sync_start_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True, comment="首次同步开始日期，留空表示全量"
+    )
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(32), nullable=True)

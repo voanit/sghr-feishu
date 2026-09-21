@@ -17,7 +17,7 @@ agent_created: true
 
 ## 依赖
 
-- 已连接的 freeaihr MCP 提供 `open_recruitment_workbench`、`get_recruitment_overview`、`list_candidates`、`get_candidate_detail`、`list_positions`、`preview_interview_invite`、`confirm_interview_invite`、`preview_offer`、`confirm_offer`、`get_interview_calendar_task`、`prepare_interview_calendar`、`record_interview_calendar_result`。
+- 已连接的 freeaihr MCP 提供 `open_recruitment_workbench`、`get_recruitment_overview`、`list_candidates`、`get_candidate_detail`、`list_positions`、`schedule_interview_round`、`preview_interview_invite`、`confirm_interview_invite`、`preview_offer`、`confirm_offer`、`get_interview_calendar_task`、`prepare_interview_calendar`、`record_interview_calendar_result`。
 - WorkBuddy 支持 MCP Apps 的固定页面展开。
 - 创建日程时需要本机 `wecom-unified` 技能及 `wecom-cli >= 1.1.0`。
 
@@ -46,6 +46,8 @@ agent_created: true
 若宿主只返回文字而没有展开页面，提示当前宿主尚未成功渲染 MCP App；不要把工具成功返回等同于页面已显示，也不要生成替代页面。
 
 ## 创建入口
+
+用户要求安排候选人面试时，先用 `list_candidates`、`list_positions` 或 `get_candidate_detail` 确认候选人与岗位，再调用 `schedule_interview_round`。该工具返回 `action="created"`、`"existing"` 或 `"rescheduled"` 时，都继续使用返回的 `round_id` 进入下面的创建日程流程；不要因为已有未完成轮次就重复调用创建工具。若返回工具错误，停止并展示可读错误。
 
 消息以 `[拾光HR创建面试日程]` 开头时进入以下创建流程。前缀后的 JSON 必须恰好是只含字符串 `round_id` 的对象；结构不符时停止，不猜测或补字段。网页只回传轮次 ID，任何显示数据都不能作为创建依据。
 

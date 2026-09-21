@@ -248,22 +248,23 @@ def test_schedule_interview_round_reschedules_cancelled_round_without_notificati
         assert context.round.scheduled_end_at == datetime(2026, 9, 21, 20)
 
 
-def test_schedule_interview_round_rejects_active_duplicate_and_naive_time() -> None:
+def test_schedule_interview_round_reuses_pending_round_and_rejects_naive_time() -> None:
     from app.services.recruitment_mcp import schedule_interview_round
 
     with _session() as db:
         context = _context(db)
-        with pytest.raises(HTTPException) as exc:
-            schedule_interview_round(
-                db,
-                context.hr,
-                candidate_id=context.visible.id,
-                job_id=context.job.id,
-                stage="initial",
-                scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
-                scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
-            )
-        assert exc.value.status_code == 409
+        result = schedule_interview_round(
+            db,
+            context.hr,
+            candidate_id=context.visible.id,
+            job_id=context.job.id,
+            stage="initial",
+            scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
+            scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
+        )
+        assert result["action"] == "rescheduled"
+        assert result["round_id"] == context.round.id
+        assert result["scheduled_at"] == "2026-09-21T19:00:00Z"
 
         with pytest.raises(HTTPException) as exc:
             schedule_interview_round(

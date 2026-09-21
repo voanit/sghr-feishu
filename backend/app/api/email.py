@@ -1,7 +1,7 @@
 """邮箱配置 CRUD + 测试 + 手动同步(管理员专用)。"""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -31,7 +31,15 @@ class EmailIn(BaseModel):
     imap_port: int = Field(993, ge=1, le=65535)
     imap_ssl: bool = True
     folder: str = Field("INBOX", max_length=64)
-    sender_allowlist: str | None = Field(None, max_length=1024, description="发件人白名单，逗号分隔，支持 @domain 通配")
+    sender_allowlist: str | None = Field(
+        "cv@service.bosszhipin.com",
+        max_length=1024,
+        description="发件人白名单，逗号分隔，支持 @domain 通配",
+    )
+    sync_start_date: date | None = Field(
+        default_factory=lambda: date.today() - timedelta(days=90),
+        description="首次同步开始日期，留空表示全量",
+    )
     password: str | None = Field(None, description="留空表示保留原密码")
     is_enabled: bool = True
 
@@ -44,6 +52,7 @@ class EmailOut(BaseModel):
     imap_ssl: bool
     folder: str
     sender_allowlist: str | None
+    sync_start_date: date | None
     is_enabled: bool
     password_masked: str
     last_synced_at: datetime | None
@@ -62,6 +71,7 @@ def _to_out(a: EmailAccount) -> EmailOut:
         imap_ssl=a.imap_ssl,
         folder=a.folder,
         sender_allowlist=a.sender_allowlist,
+        sync_start_date=a.sync_start_date,
         is_enabled=a.is_enabled,
         password_masked=mask_secret(decrypt(a.password_encrypted)),
         last_synced_at=a.last_synced_at,
@@ -103,6 +113,7 @@ def create_account(
         imap_ssl=body.imap_ssl,
         folder=body.folder.strip() or "INBOX",
         sender_allowlist=body.sender_allowlist.strip() if body.sender_allowlist else None,
+        sync_start_date=body.sync_start_date,
         password_encrypted=encrypt(body.password),
         is_enabled=body.is_enabled,
         created_by=current.id,
@@ -130,6 +141,7 @@ def update_account(
     a.imap_ssl = body.imap_ssl
     a.folder = body.folder.strip() or "INBOX"
     a.sender_allowlist = body.sender_allowlist.strip() if body.sender_allowlist else None
+    a.sync_start_date = body.sync_start_date
     a.is_enabled = body.is_enabled
     if body.password:
         a.password_encrypted = encrypt(body.password)
