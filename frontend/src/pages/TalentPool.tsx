@@ -344,7 +344,7 @@ export function TalentPool() {
                         className="block min-w-0"
                       >
                         <div className="flex flex-col gap-0.5 min-w-0">
-                          <span className="font-medium text-[var(--color-text-primary)] truncate">
+                          <span className="text-[14px] font-semibold text-[var(--color-text-primary)] truncate">
                             {cleanPersonName(t.name)}
                           </span>
                           <span className="text-[12px] text-[var(--color-text-tertiary)] truncate">

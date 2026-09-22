@@ -442,7 +442,7 @@ export function TalentDetail() {
         返回人才库
       </Link>
 
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-col xl:flex-row items-start justify-between gap-6">
         <div className="flex items-start gap-4 min-w-0">
           <div className="w-12 h-12 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center text-base font-heading font-semibold shrink-0">
             {cleanPersonName(c.name).slice(0, 2)}
@@ -533,20 +533,37 @@ export function TalentDetail() {
             </span>
           </div>
         </div>
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="flex flex-col gap-6 min-w-0">
+        <div className="w-full xl:w-[420px] shrink-0 xl:flex xl:justify-end xl:pt-1">
           <TagsCard
             tags={c.tags}
             candidateId={c.id}
             canWrite={canWrite}
             qc={qc}
           />
+        </div>
+      </div>
 
-          <ApplicationJobCard candidate={c} />
-
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="flex flex-col gap-6 min-w-0">
           {canSetStage && <ResumeShareCard candidate={c} />}
+
+          <RoundsCard
+            candidateId={c.id}
+            rounds={rounds ?? []}
+            jobs={candidateJobs}
+            candidateEmail={c.display_email}
+            canWrite={canWrite}
+            qc={qc}
+          />
+
+          <OffersCard
+            candidateId={c.id}
+            offers={offers ?? []}
+            jobs={candidateJobs}
+            candidateEmail={c.display_email}
+            canWrite={canWrite}
+            qc={qc}
+          />
 
           <Section
             icon={FileText}
@@ -561,101 +578,13 @@ export function TalentDetail() {
               </Link>
             }
           >
-            {c.resumes.length === 0 ? (
-              <Empty
-                icon={FileText}
-                title="还没有简历"
-                description="候选人首次上传简历后会沉淀到这里"
-              />
-            ) : (
-              <ul className="flex flex-col">
-                {c.resumes.map((r, i) => (
-                  <li
-                    key={r.id}
-                    className={`flex items-start gap-3 py-2.5 ${
-                      i === c.resumes.length - 1
-                        ? ""
-                        : "border-b border-[var(--color-border-row)]"
-                    }`}
-                  >
-                    <div className="flex-1 flex flex-col gap-0.5 min-w-0">
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          void handlePreview(r);
-                        }}
-                        disabled={dlId === r.id}
-                        className="font-medium text-sm text-[var(--color-text-primary)] hover:underline text-left truncate disabled:opacity-50"
-                        title="在新标签页预览简历（不会下载）"
-                      >
-                        预览：{r.file_name}
-                      </button>
-                      <span className="text-[12px] text-[var(--color-text-tertiary)]">
-                        投递 {formatRelative(r.delivery_at)} · 来源 {r.source_email ?? (r.source === "upload" ? "手动上传" : "历史数据未记录")} · {r.parse_status}
-                      </span>
-                      {(r.applied_job_title || r.job_title) && (
-                        <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
-                          应聘岗位：
-                          {r.applied_job_id ? (
-                            <Link
-                              to={`/jobs/${r.applied_job_id}`}
-                              className="font-medium text-[var(--color-text-primary)] hover:underline"
-                            >
-                              {r.applied_job_title ?? r.job_title}
-                            </Link>
-                          ) : (
-                            r.job_title
-                          )}
-                        </span>
-                      )}
-                      {dlErr[r.id] && (
-                        <span className="text-[12px] text-red-500">{dlErr[r.id]}</span>
-                      )}
-                      {r.skills.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {r.skills.slice(0, 8).map((s) => (
-                            <span
-                              key={s}
-                              className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]"
-                            >
-                              {s}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        void handleDownload(r);
-                      }}
-                      disabled={dlId === r.id}
-                      title="下载简历原文件"
-                      className="shrink-0 mt-0.5 p-1.5 rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)] disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      {dlId === r.id ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Download className="h-4 w-4" />
-                      )}
-                    </button>
-                    <Link
-                      to={`/resumes?resumeId=${encodeURIComponent(r.id)}`}
-                      title="在简历库查看并修改简历信息"
-                      aria-label={`在简历库修改${r.file_name}`}
-                      className="shrink-0 mt-0.5 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)]"
-                    >
-                      <Pencil className="h-4 w-4" />
-                      编辑
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <ResumeVersionsContent
+              resumes={c.resumes}
+              dlId={dlId}
+              dlErr={dlErr}
+              onPreview={handlePreview}
+              onDownload={handleDownload}
+            />
           </Section>
 
           <Section icon={Video} title="面试历史">
@@ -735,24 +664,6 @@ export function TalentDetail() {
             )}
           </Section>
 
-          <RoundsCard
-            candidateId={c.id}
-            rounds={rounds ?? []}
-            jobs={candidateJobs}
-            candidateEmail={c.display_email}
-            canWrite={canWrite}
-            qc={qc}
-          />
-
-          <OffersCard
-            candidateId={c.id}
-            offers={offers ?? []}
-            jobs={candidateJobs}
-            candidateEmail={c.display_email}
-            canWrite={canWrite}
-            qc={qc}
-          />
-
           <NotesCard
             candidateId={c.id}
             notes={c.recent_notes}
@@ -762,6 +673,26 @@ export function TalentDetail() {
         </div>
 
         <Section icon={GitBranch} title="时间线">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[12px] font-medium text-[var(--color-text-secondary)] font-body">
+              简历版本
+            </span>
+            <Link
+              to={c.resumes[0] ? `/resumes?resumeId=${encodeURIComponent(c.resumes[0].id)}` : "/resumes"}
+              className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
+            >
+              查看简历库
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <ResumeVersionsContent
+            resumes={c.resumes}
+            dlId={dlId}
+            dlErr={dlErr}
+            onPreview={handlePreview}
+            onDownload={handleDownload}
+          />
+          <div className="border-t border-[var(--color-border-row)]" />
           {!timeline || timeline.length === 0 ? (
             <div className="text-[12px] text-[var(--color-text-tertiary)] font-body py-4">
               暂无事件
@@ -815,6 +746,120 @@ export function TalentDetail() {
   );
 }
 
+function ResumeVersionsContent({
+  resumes,
+  dlId,
+  dlErr,
+  onPreview,
+  onDownload,
+}: {
+  resumes: ResumeRow[];
+  dlId: string | null;
+  dlErr: Record<string, string>;
+  onPreview: (resume: ResumeRow) => Promise<void>;
+  onDownload: (resume: ResumeRow) => Promise<void>;
+}) {
+  if (resumes.length === 0) {
+    return (
+      <Empty
+        icon={FileText}
+        title="还没有简历"
+        description="候选人首次上传简历后会沉淀到这里"
+      />
+    );
+  }
+
+  return (
+    <ul className="flex flex-col">
+      {resumes.map((r, i) => (
+        <li
+          key={r.id}
+          className={`flex items-start gap-3 py-2.5 ${
+            i === resumes.length - 1
+              ? ""
+              : "border-b border-[var(--color-border-row)]"
+          }`}
+        >
+          <div className="flex-1 flex flex-col gap-0.5 min-w-0">
+            <button
+              type="button"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                void onPreview(r);
+              }}
+              disabled={dlId === r.id}
+              className="font-medium text-sm text-[var(--color-text-primary)] hover:underline text-left truncate disabled:opacity-50"
+              title="在新标签页预览简历（不会下载）"
+            >
+              预览：{r.file_name}
+            </button>
+            <span className="text-[12px] text-[var(--color-text-tertiary)]">
+              投递 {formatRelative(r.delivery_at)} · 来源 {r.source_email ?? (r.source === "upload" ? "手动上传" : "历史数据未记录")} · {r.parse_status}
+            </span>
+            {(r.applied_job_title || r.job_title) && (
+              <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
+                应聘岗位：
+                {r.applied_job_id ? (
+                  <Link
+                    to={`/jobs/${r.applied_job_id}`}
+                    className="font-medium text-[var(--color-text-primary)] hover:underline"
+                  >
+                    {r.applied_job_title ?? r.job_title}
+                  </Link>
+                ) : (
+                  r.job_title
+                )}
+              </span>
+            )}
+            {dlErr[r.id] && (
+              <span className="text-[12px] text-red-500">{dlErr[r.id]}</span>
+            )}
+            {r.skills.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1">
+                {r.skills.slice(0, 8).map((s) => (
+                  <span
+                    key={s}
+                    className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]"
+                  >
+                    {s}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void onDownload(r);
+            }}
+            disabled={dlId === r.id}
+            title="下载简历原文件"
+            className="shrink-0 mt-0.5 p-1.5 rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)] disabled:opacity-50 disabled:pointer-events-none"
+          >
+            {dlId === r.id ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+          </button>
+          <Link
+            to={`/resumes?resumeId=${encodeURIComponent(r.id)}`}
+            title="在简历库查看并修改简历信息"
+            aria-label={`在简历库修改${r.file_name}`}
+            className="shrink-0 mt-0.5 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)]"
+          >
+            <Pencil className="h-4 w-4" />
+            编辑
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Section({
   title,
   icon: Icon,
@@ -862,14 +907,19 @@ function TagsCard({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["talent", candidateId] });
       qc.invalidateQueries({ queryKey: ["talents"] });
+      setInput("");
       setEditing(null);
     },
   });
 
   return (
-    <Section icon={Tag} title="标签">
+    <div className="w-full xl:max-w-[420px] flex flex-col gap-2 xl:items-end">
       {editing ? (
-        <div className="flex flex-col gap-2">
+        <div className="w-full flex flex-col gap-2 rounded-lg border border-[var(--color-border-subtle)] bg-white p-3">
+          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-text-secondary)] font-body">
+            <Tag className="w-3.5 h-3.5" />
+            编辑标签
+          </span>
           <div className="flex flex-wrap gap-1.5">
             {editing.map((t) => (
               <span
@@ -916,7 +966,15 @@ function TagsCard({
               取消
             </Button>
             <Button
-              onClick={() => save.mutate(editing)}
+              onClick={() => {
+                // 直接点击保存时，也提交输入框中尚未按回车确认的标签。
+                const pending = input.trim();
+                save.mutate(
+                  pending
+                    ? Array.from(new Set([...editing, pending]))
+                    : editing,
+                );
+              }}
               disabled={save.isPending}
               className="px-3 py-2"
             >
@@ -925,16 +983,20 @@ function TagsCard({
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap xl:justify-end min-h-9 rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 py-1.5 shadow-sm">
+          <span className="inline-flex items-center gap-1.5 mr-0.5 text-[12px] font-medium text-[var(--color-text-primary)] font-body">
+            <Tag className="w-3.5 h-3.5" />
+            标签
+          </span>
           {tags.length === 0 ? (
-            <span className="text-[12px] text-[var(--color-text-tertiary)]">
-              还没有标签
+            <span className="text-[12px] text-[var(--color-text-secondary)]">
+              暂无
             </span>
           ) : (
             tags.map((t) => (
               <span
                 key={t}
-                className="px-2 py-0.5 rounded bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-primary)] font-body"
+                className="px-2 py-0.5 rounded border border-[var(--color-border-subtle)] bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-primary)] font-body"
               >
                 {t}
               </span>
@@ -944,15 +1006,20 @@ function TagsCard({
             <button
               type="button"
               onClick={() => setEditing([...tags])}
-              className="px-2 py-0.5 rounded text-[12px] text-[var(--color-text-primary)] border border-dashed border-[var(--color-border-subtle)] hover:bg-[var(--color-bg-muted)] font-body inline-flex items-center gap-1"
+              className="p-1.5 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-subtle)] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-muted)]"
+              title={tags.length === 0 ? "添加标签" : "编辑标签"}
+              aria-label={tags.length === 0 ? "添加标签" : "编辑标签"}
             >
-              <Plus className="w-3 h-3" />
-              编辑标签
+              {tags.length === 0 ? (
+                <Plus className="w-3.5 h-3.5" />
+              ) : (
+                <Pencil className="w-3.5 h-3.5" />
+              )}
             </button>
           )}
         </div>
       )}
-    </Section>
+    </div>
   );
 }
 
@@ -1318,47 +1385,6 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
           </div>
         </div>
       </Modal>
-    </Section>
-  );
-}
-
-function ApplicationJobCard({ candidate }: { candidate: TalentDetail }) {
-  return (
-    <Section icon={Briefcase} title="应聘岗位">
-      {candidate.applied_job_id ? (
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-4 py-3">
-          <div className="flex flex-col gap-0.5 min-w-0">
-            <Link
-              to={`/jobs/${candidate.applied_job_id}`}
-              className="text-sm font-medium text-[var(--color-text-primary)] hover:underline truncate"
-            >
-              {candidate.applied_job_title ?? candidate.job_title ?? "未命名岗位"}
-            </Link>
-            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-              来自最近一份简历；岗位信息可在岗位详情中继续完善
-            </span>
-          </div>
-          <Link
-            to={`/jobs/${candidate.applied_job_id}`}
-            className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
-          >
-            查看岗位
-          </Link>
-        </div>
-      ) : candidate.job_title ? (
-        <div className="flex flex-col gap-1 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-4 py-3">
-          <span className="text-sm font-medium text-[var(--color-text-primary)]">
-            {candidate.job_title}
-          </span>
-          <span className="text-[12px] text-[var(--color-warning-text)] font-body">
-            尚未关联真实岗位，迁移后会自动创建并关联
-          </span>
-        </div>
-      ) : (
-        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-          最近一份简历未识别出应聘岗位
-        </span>
-      )}
     </Section>
   );
 }
