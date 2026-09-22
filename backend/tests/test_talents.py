@@ -298,7 +298,23 @@ def test_list_uses_latest_resume_delivery_metadata_and_date_filters(db_session):
         assert response.status_code == 200
         item = next(row for row in response.json()["items"] if row["id"] == c.id)
         assert item["delivery_at"] == "2026-09-20T09:30:00"
-        assert item["source_email"] == "jobs@example.com"
+        by_source = client.get(
+            "/api/talents?source_email=jobs@example.com",
+            headers=_hdr(hr),
+        )
+        assert any(row["id"] == c.id for row in by_source.json()["items"])
+
+        other_source = client.get(
+            "/api/talents?source_email=old-jobs@example.com",
+            headers=_hdr(hr),
+        )
+        assert all(row["id"] != c.id for row in other_source.json()["items"])
+
+        source_options = client.get(
+            "/api/talents/source-emails",
+            headers=_hdr(hr),
+        )
+        assert source_options.json() == ["jobs@example.com", "old-jobs@example.com"]
 
         in_range = client.get(
             "/api/talents?delivery_from=2026-09-20&delivery_to=2026-09-20",
@@ -311,6 +327,35 @@ def test_list_uses_latest_resume_delivery_metadata_and_date_filters(db_session):
             headers=_hdr(hr),
         )
         assert all(row["id"] != c.id for row in out_of_range.json()["items"])
+    finally:
+        _cleanup(db_session, t)
+
+
+def test_list_invalid_filter_requires_email_phone_and_job_all_missing(db_session):
+    t = _make_tenant(db_session)
+    hr = _make_user(db_session, t)
+    invalid = Candidate(tenant_id=t.id, name="无效简历")
+    has_email = Candidate(
+        tenant_id=t.id,
+        name="有邮箱",
+        display_email="candidate@example.com",
+    )
+    has_phone = Candidate(
+        tenant_id=t.id,
+        name="有手机",
+        display_phone="13800000000",
+    )
+    has_job = Candidate(tenant_id=t.id, name="有岗位", job_title="招生顾问")
+    db_session.add_all([invalid, has_email, has_phone, has_job])
+    db_session.commit()
+    try:
+        response = TestClient(app).get(
+            "/api/talents?invalid=true",
+            headers=_hdr(hr),
+        )
+        assert response.status_code == 200
+        ids = {row["id"] for row in response.json()["items"]}
+        assert ids == {invalid.id}
     finally:
         _cleanup(db_session, t)
 

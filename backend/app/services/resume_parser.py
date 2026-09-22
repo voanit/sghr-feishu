@@ -376,7 +376,7 @@ def _extract_skills(text: str) -> list[str]:
 
 
 def _name_hint_from_filename(file_name: str) -> str | None:
-    stem = Path(file_name).stem
+    stem = _logical_filename_stem(file_name)
     # 简单清洗:去掉 "简历" / "Resume" 等通用词
     for noise in ("简历", "Resume", "resume", "CV", "cv", "_", "-"):
         stem = stem.replace(noise, " ")
@@ -392,6 +392,11 @@ _BRACKET_META_RE = re.compile(r"【([^】]+)】")
 _WORK_YEARS_RE = re.compile(r"(一?[0-9一二三四五六七八九十]+\s*[-~到]?\s*[0-9一二三四五六七八九十]*\s*年(?:以内|以上|内|上)?)\s*$")
 
 
+def _logical_filename_stem(file_name: str) -> str:
+    """仅移除扩展名，保留薪资单位中的 ``/``，避免被当作路径分隔符。"""
+    return re.sub(r"\.[^.]+$", "", file_name.strip())
+
+
 def parse_filename_meta(file_name: str) -> FileMeta:
     """从简历文件名拆出结构化元数据(岗位/城市/薪资/姓名/年限)。
 
@@ -400,7 +405,7 @@ def parse_filename_meta(file_name: str) -> FileMeta:
     统一归一为空格再拆。薪资「30 50K」「30-50K」归一为「30-50K」。
     解析失败时各字段留空,不抛错 — 文件名只是信息来源之一。
     """
-    stem = Path(file_name).stem
+    stem = _logical_filename_stem(file_name)
     # 归一分隔符:下划线/横线 → 空格(中括号内外统一处理)
     stem = stem.replace("_", " ").replace("-", " ")
     stem = re.sub(r"\s+", " ", stem).strip()

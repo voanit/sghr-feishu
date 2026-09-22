@@ -19,6 +19,7 @@ from docx import Document
 from app.services.resume_parser import (
     _extract_email_phone,
     _maybe_dedup_garbled,
+    parse_filename_meta,
     parse_resume,
 )
 
@@ -285,3 +286,15 @@ def test_name_hint_from_filename(fn, expected):
     from app.services.resume_parser import _name_hint_from_filename
 
     assert _name_hint_from_filename(fn) == expected
+
+
+def test_parse_filename_meta_keeps_salary_unit_slash():
+    meta = parse_filename_meta(
+        "【教育机构招生地推_北京_40-100元/时】武慧军_14年.pdf"
+    )
+
+    assert meta.job_title == "教育机构招生地推"
+    assert meta.city == "北京"
+    assert meta.salary == "40-100元/时"
+    assert meta.person_name == "武慧军"
+    assert meta.work_years == "14年"

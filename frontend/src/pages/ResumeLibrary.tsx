@@ -371,7 +371,7 @@ function ResumeRow({
             {meta}
           </span>
           <span className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate">
-            投递 {formatRelative(resume.delivery_at)} · 来源邮箱 {resume.source_email ?? "—"}
+            投递 {formatRelative(resume.delivery_at)}
           </span>
         </div>
       </div>
@@ -661,7 +661,7 @@ function ResumeDrawer({
           </Section>
 
           <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-            投递于 {formatRelative(data.delivery_at)} · 来源邮箱 {data.source_email ?? "—"} · 来源 {data.source}
+            投递于 {formatRelative(data.delivery_at)} · 来源 {data.source_email ?? (data.source === "upload" ? "手动上传" : "历史数据未记录")}
           </div>
         </div>
       )}

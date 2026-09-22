@@ -593,7 +593,7 @@ export function TalentDetail() {
                         预览：{r.file_name}
                       </button>
                       <span className="text-[12px] text-[var(--color-text-tertiary)]">
-                        投递 {formatRelative(r.delivery_at)} · 来源邮箱 {r.source_email ?? "—"} · {r.parse_status}
+                        投递 {formatRelative(r.delivery_at)} · 来源 {r.source_email ?? (r.source === "upload" ? "手动上传" : "历史数据未记录")} · {r.parse_status}
                       </span>
                       {(r.applied_job_title || r.job_title) && (
                         <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
