@@ -303,7 +303,7 @@ function Meta({
 function StatusChip({ status }: { status: QuestionSetDetail["status"] }) {
   if (status === "done") {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
         <CheckCircle2 className="w-3 h-3" />
         已生成
       </span>
@@ -311,13 +311,13 @@ function StatusChip({ status }: { status: QuestionSetDetail["status"] }) {
   }
   if (status === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)] font-body">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)] font-body">
         失败
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)] font-body">
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)] font-body">
       <Loader2 className="w-3 h-3 animate-spin" />
       {status === "pending" ? "排队中" : "生成中"}
     </span>
@@ -340,7 +340,7 @@ function QuestionCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-1.5 min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[11px] font-mono text-[var(--color-text-tertiary)]">
+            <span className="text-[12px] font-mono text-[var(--color-text-tertiary)]">
               Q{idx}
             </span>
             <DiffChip difficulty={q.difficulty} />
@@ -373,7 +373,7 @@ function QuestionCard({
       {/* 答题要点 */}
       {q.answer_points.length > 0 && (
         <div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--color-border-row)]">
-          <span className="text-[11px] text-[var(--color-text-tertiary)] tracking-wider font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] tracking-wider font-body">
             答题要点
           </span>
           <ul className="flex flex-col gap-1">
@@ -392,7 +392,7 @@ function QuestionCard({
 
       {q.follow_up && (
         <div className="flex flex-col gap-1 pt-1 border-t border-[var(--color-border-row)]">
-          <span className="text-[11px] text-[var(--color-text-tertiary)] tracking-wider font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] tracking-wider font-body">
             追问
           </span>
           <span className="text-[12px] text-[var(--color-text-secondary)] font-body italic">

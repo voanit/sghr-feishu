@@ -341,7 +341,7 @@ export function SmtpSettings() {
             placeholder={isEdit ? data?.password_masked ?? "" : "••••••••"}
             autoComplete="new-password"
           />
-          <p className="text-[11px] text-[var(--color-text-tertiary)] font-body -mt-2">
+          <p className="text-[12px] text-[var(--color-text-tertiary)] font-body -mt-2">
             ⚠️ Gmail / QQ / 163 通常需要使用「授权码」而非登录密码。
           </p>
 
@@ -538,7 +538,7 @@ function EmailTemplateEditor({
             {data.allowed_variables.map((variable) => (
               <code
                 key={variable}
-                className="rounded bg-[var(--color-bg-muted)] px-2 py-1 text-[11px] text-[var(--color-text-secondary)]"
+                className="rounded bg-[var(--color-bg-muted)] px-2 py-1 text-[12px] text-[var(--color-text-secondary)]"
               >
                 {`{{${variable}}}`}
               </code>

@@ -106,14 +106,14 @@ export function Sidebar() {
         <span className="font-heading font-semibold text-base">拾光HR</span>
       </div>
       <nav className="flex-1 overflow-y-auto flex flex-col gap-1 mt-4 -mx-1 px-1">
-        <div className="px-3 py-1 text-[11px] font-medium text-[var(--color-text-tertiary)] tracking-wider font-body">
+        <div className="px-3 py-1 text-[12px] font-medium text-[var(--color-text-tertiary)] tracking-wider font-body">
           工作台
         </div>
         {visibleMainNav.map((it) => (
           <NavRow key={it.to} {...it} />
         ))}
         <div className="h-4" />
-        <div className="px-3 py-1 text-[11px] font-medium text-[var(--color-text-tertiary)] tracking-wider font-body">
+        <div className="px-3 py-1 text-[12px] font-medium text-[var(--color-text-tertiary)] tracking-wider font-body">
           系统
         </div>
         {visibleSysNav.map((it) => (
@@ -135,7 +135,7 @@ export function Sidebar() {
             <span className="text-[13px] font-medium truncate font-body">
               {user?.email ?? "未登录"}
             </span>
-            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               {formatRoleLabel(user?.role)}
             </span>
           </div>

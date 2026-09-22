@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 
 os.environ.setdefault("MACHINE_FINGERPRINT_OVERRIDE", "test-machine-id-pagination")
 
@@ -233,6 +234,8 @@ def _mk_resume(
     cand_name: str,
     email: str | None = None,
     phone: str | None = None,
+    received_at: datetime | None = None,
+    source_email: str | None = None,
 ):
     cand = Candidate(
         tenant_id=tenant.id,
@@ -251,6 +254,8 @@ def _mk_resume(
         file_mime="application/pdf",
         storage_key=f"resumes/{uuid.uuid4().hex}.pdf",
         source="upload",
+        received_at=received_at,
+        source_email=source_email,
         parse_status="done",
         parsed_data={"skills": []},
     )
@@ -258,6 +263,23 @@ def _mk_resume(
     db.commit()
     db.refresh(r)
     return r
+
+
+def test_resumes_list_serializes_delivery_metadata(setup, db_session):
+    t, u, c = setup
+    received_at = datetime(2026, 9, 22, 3, 4, 5, tzinfo=UTC).replace(tzinfo=None)
+    _mk_resume(
+        db_session,
+        t,
+        file_name="email-resume.pdf",
+        cand_name="邮箱候选人",
+        received_at=received_at,
+        source_email="jobs@example.com",
+    )
+    item = c.get("/api/resumes/", headers=_auth(u)).json()["items"][0]
+    assert item["received_at"] == "2026-09-22T03:04:05"
+    assert item["source_email"] == "jobs@example.com"
+    assert item["delivery_at"] == "2026-09-22T03:04:05"
 
 
 def test_resumes_q_hits_candidate_fields(setup, db_session):

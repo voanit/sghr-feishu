@@ -52,6 +52,9 @@ type Resume = {
   file_mime: string;
   source: string;
   created_at: string;
+  received_at: string | null;
+  source_email: string | null;
+  delivery_at: string;
   candidate: Candidate;
   skills: string[];
   // upload 后立即返回 pending,worker 解析完转 done
@@ -343,7 +346,7 @@ function ResumeRow({
             {profileBits.map((v, i) => (
               <span
                 key={`${v}-${i}`}
-                className={`text-[11px] font-body truncate ${
+                className={`text-[12px] font-body truncate ${
                   i === 0
                     ? "text-[var(--color-text-primary)] font-medium"
                     : "text-[var(--color-text-tertiary)]"
@@ -359,13 +362,16 @@ function ResumeRow({
           {resume.skills.slice(0, 6).map((s) => (
             <span
               key={s}
-              className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[11px] text-[var(--color-text-secondary)] font-mono"
+              className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-secondary)] font-mono"
             >
               {s}
             </span>
           ))}
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body truncate">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate">
             {meta}
+          </span>
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate">
+            投递 {formatRelative(resume.delivery_at)} · 来源邮箱 {resume.source_email ?? "—"}
           </span>
         </div>
       </div>
@@ -547,7 +553,7 @@ function ResumeDrawer({
                       key={f.label}
                       className="flex flex-col gap-0.5 px-3 py-2 rounded-md bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
                     >
-                      <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                      <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                         {f.label}
                       </span>
                       <span className="text-[13px] text-[var(--color-text-primary)] font-body">
@@ -654,8 +660,8 @@ function ResumeDrawer({
             <MatchesForResume resumeId={data.id} />
           </Section>
 
-          <div className="text-[11px] text-[var(--color-text-tertiary)] font-body">
-            上传于 {formatRelative(data.created_at)} · 来源 {data.source}
+          <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">
+            投递于 {formatRelative(data.delivery_at)} · 来源邮箱 {data.source_email ?? "—"} · 来源 {data.source}
           </div>
         </div>
       )}
@@ -743,7 +749,7 @@ function EditableContact({
         <Icon className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
       </div>
       <div className="flex flex-col gap-1 min-w-0 flex-1">
-        <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           {label}
         </span>
         {editing ? (
@@ -786,7 +792,7 @@ function EditableContact({
               </button>
             </div>
             {err && (
-              <span className="text-[11px] text-[var(--color-danger)] font-body">
+              <span className="text-[12px] text-[var(--color-danger)] font-body">
                 {err}
               </span>
             )}
@@ -895,7 +901,7 @@ function QuestionSetsForResume({ resumeId }: { resumeId: string }) {
                   </span>
                 )}
               </div>
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono shrink-0 ml-3">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono shrink-0 ml-3">
                 {formatRelative(q.finished_at ?? q.created_at)}
               </span>
             </Link>
@@ -994,7 +1000,7 @@ function GenerateQSForm({
                   prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k],
                 )
               }
-              className={`px-2.5 py-1 rounded-md text-[11px] font-body transition-colors ${
+              className={`px-2.5 py-1 rounded-md text-[12px] font-body transition-colors ${
                 kinds.includes(k)
                   ? "bg-[var(--color-text-primary)] text-white"
                   : "bg-white border border-[var(--color-border-subtle)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)]"
@@ -1032,7 +1038,7 @@ function Field({
 }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+      <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
         {label}
       </span>
       {children}
@@ -1075,7 +1081,7 @@ function ParseStatusBanner({
     return (
       <div className="text-[12px] bg-[var(--color-danger-soft)] text-[var(--color-danger)] p-3 rounded-lg font-body">
         <div className="font-medium mb-1">简历解析失败</div>
-        <div className="text-[11px] opacity-80">
+        <div className="text-[12px] opacity-80">
           {error || "未知错误。建议重新上传。"}
         </div>
       </div>
@@ -1179,7 +1185,7 @@ function MatchesForResume({ resumeId }: { resumeId: string }) {
                   {m.job_title ?? "(岗位已删除)"}
                 </span>
                 {m.comment && (
-                  <span className="text-[11px] text-[var(--color-text-tertiary)] font-body line-clamp-2">
+                  <span className="text-[12px] text-[var(--color-text-tertiary)] font-body line-clamp-2">
                     {m.comment}
                   </span>
                 )}
@@ -1188,7 +1194,7 @@ function MatchesForResume({ resumeId }: { resumeId: string }) {
                 <button
                   type="button"
                   onClick={() => regen.mutate(m.id)}
-                  className="text-[11px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] font-body shrink-0 self-center"
+                  className="text-[12px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] font-body shrink-0 self-center"
                   title="重新评估"
                 >
                   重评
@@ -1200,13 +1206,13 @@ function MatchesForResume({ resumeId }: { resumeId: string }) {
       )}
 
       {!isLoading && matchItems.length === 0 && (
-        <div className="text-[11px] text-[var(--color-text-tertiary)] font-body py-2">
+        <div className="text-[12px] text-[var(--color-text-tertiary)] font-body py-2">
           还没有岗位匹配评估结果。
         </div>
       )}
 
       {feedback && (
-        <div className="text-[11px] bg-[var(--color-info-soft)] text-[var(--color-info)] px-3 py-1.5 rounded-md font-body">
+        <div className="text-[12px] bg-[var(--color-info-soft)] text-[var(--color-info)] px-3 py-1.5 rounded-md font-body">
           {feedback}
         </div>
       )}

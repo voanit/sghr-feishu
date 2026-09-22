@@ -212,7 +212,7 @@ export function CandidateInvite() {
             {verify.isPending ? "校验中…" : "开始面试"}
           </Button>
 
-          <div className="text-[11px] text-[var(--color-text-tertiary)] font-body text-center">
+          <div className="text-[12px] text-[var(--color-text-tertiary)] font-body text-center">
             {isVoice
               ? "需要安静环境与可工作的麦克风。提交后 AI 将自动评分,结果不会显示给你 — 由 HR 审阅。"
               : "提交后 AI 将自动评分,结果不会显示给你 — 由 HR 审阅。"}
@@ -262,7 +262,7 @@ function Rules({
         value={new Date(expiresAt).toLocaleString("zh-CN")}
         icon={<Clock className="w-3.5 h-3.5" />}
       />
-      <div className="text-[11px] text-[var(--color-text-tertiary)] font-body pt-2 border-t border-[var(--color-border-row)]">
+      <div className="text-[12px] text-[var(--color-text-tertiary)] font-body pt-2 border-t border-[var(--color-border-row)]">
         {modality === "voice"
           ? "AI 用语音念题,听完后自动开始录音 — 全程不可暂停、不可重录。"
           : "请在截止时间前完成。一道一道答,提交后会自动出下一题。"}

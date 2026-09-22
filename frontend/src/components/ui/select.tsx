@@ -135,7 +135,7 @@ export function Select({
                 <div className="flex flex-col flex-1 min-w-0 gap-0.5">
                   <span className="truncate">{o.label}</span>
                   {o.hint && (
-                    <span className="text-[11px] text-[var(--color-text-tertiary)] font-body truncate">
+                    <span className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate">
                       {o.hint}
                     </span>
                   )}

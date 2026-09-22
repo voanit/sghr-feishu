@@ -45,6 +45,8 @@ type TalentItem = {
   blacklist_reason: string | null;
   last_active_at: string | null;
   created_at: string;
+  delivery_at: string | null;
+  source_email: string | null;
   resume_count: number;
   interview_count: number;
   last_interview_status: string | null;
@@ -68,6 +70,8 @@ export function TalentPool() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [blacklistOnly, setBlacklistOnly] = useState<string>("");
   const [jobFilter, setJobFilter] = useState<string>("");
+  const [deliveryFrom, setDeliveryFrom] = useState<string>("");
+  const [deliveryTo, setDeliveryTo] = useState<string>("");
   const stageFilter = searchParams.get("stage") ?? "";
   const setStageFilter = (stage: string) => {
     setSearchParams((prev) => {
@@ -148,6 +152,8 @@ export function TalentPool() {
     blacklisted: blacklistOnly || undefined,
     job_id: jobFilter || undefined,
     stage: stageFilter || undefined,
+    delivery_from: deliveryFrom || undefined,
+    delivery_to: deliveryTo || undefined,
   };
 
   const { data, isLoading, page, pageCount, total, goto, reset, q, setQ } =
@@ -165,7 +171,7 @@ export function TalentPool() {
   useEffect(() => {
     reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blacklistOnly, jobFilter, stageFilter]);
+  }, [blacklistOnly, jobFilter, stageFilter, deliveryFrom, deliveryTo]);
 
   const { data: jobPage } = useQuery({
     queryKey: ["jobs", "talent-filter"],
@@ -232,13 +238,33 @@ export function TalentPool() {
               ...STAGE_OPTIONS,
             ]}
           />
-          {(blacklistOnly || jobFilter || stageFilter || q) && (
+          <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-text-secondary)]">
+            投递从
+            <input
+              type="date"
+              value={deliveryFrom}
+              onChange={(e) => setDeliveryFrom(e.target.value)}
+              className="h-9 rounded-md border border-[var(--color-border-subtle)] px-2 text-[12px] bg-white"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--color-text-secondary)]">
+            至
+            <input
+              type="date"
+              value={deliveryTo}
+              onChange={(e) => setDeliveryTo(e.target.value)}
+              className="h-9 rounded-md border border-[var(--color-border-subtle)] px-2 text-[12px] bg-white"
+            />
+          </label>
+          {(blacklistOnly || jobFilter || stageFilter || deliveryFrom || deliveryTo || q) && (
             <button
               type="button"
               onClick={() => {
                 setBlacklistOnly("");
                 setJobFilter("");
                 setStageFilter("");
+                setDeliveryFrom("");
+                setDeliveryTo("");
                 setQ("");
                 setInputQ("");
               }}
@@ -266,12 +292,13 @@ export function TalentPool() {
         ) : (
           <>
             <table className="w-full text-[13px] font-body">
-              <thead className="text-[11px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
+              <thead className="text-[12px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
                 <tr>
                   <th className="text-left px-6 py-2.5 font-medium">候选人</th>
                   <th className="text-left px-4 py-2.5 font-medium">应聘岗位</th>
                   <th className="text-left px-4 py-2.5 font-medium">标签</th>
                   <th className="text-left px-4 py-2.5 font-medium">最近活动</th>
+                  <th className="text-left px-4 py-2.5 font-medium">投递时间</th>
                   <th className="text-left px-4 py-2.5 font-medium">简历 / 面试</th>
                   <th className="text-left px-4 py-2.5 font-medium">最高匹配</th>
                   <th className="text-left px-4 py-2.5 font-medium">面试状态</th>
@@ -297,7 +324,7 @@ export function TalentPool() {
                           <span className="font-medium text-[var(--color-text-primary)] truncate">
                             {cleanPersonName(t.name)}
                           </span>
-                          <span className="text-[11px] text-[var(--color-text-tertiary)] truncate">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)] truncate">
                             {t.display_email ?? "—"}
                             {t.display_phone ? ` · ${t.display_phone}` : ""}
                           </span>
@@ -320,31 +347,31 @@ export function TalentPool() {
                               {t.job_title ?? "—"}
                             </span>
                           )}
-                          <span className="text-[11px] text-[var(--color-text-tertiary)] truncate">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)] truncate">
                             {[t.city, t.salary, t.work_years].filter(Boolean).join(" · ") || "岗位信息待完善"}
                           </span>
                         </div>
                       ) : (
-                        <span className="text-[11px] text-[var(--color-text-tertiary)]">—</span>
+                        <span className="text-[12px] text-[var(--color-text-tertiary)]">—</span>
                       )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1">
                         {t.tags.length === 0 && (
-                          <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)]">
                             —
                           </span>
                         )}
                         {t.tags.slice(0, 3).map((tag) => (
                           <span
                             key={tag}
-                            className="px-1.5 py-0.5 rounded text-[11px] bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]"
+                            className="px-1.5 py-0.5 rounded text-[12px] bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]"
                           >
                             {tag}
                           </span>
                         ))}
                         {t.tags.length > 3 && (
-                          <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)]">
                             +{t.tags.length - 3}
                           </span>
                         )}
@@ -354,9 +381,17 @@ export function TalentPool() {
                       {t.last_active_at ? formatRelative(t.last_active_at) : "—"}
                     </td>
                     <td className="px-4 py-3 text-[var(--color-text-secondary)] whitespace-nowrap">
+                      <div className="flex flex-col gap-0.5">
+                        <span>{t.delivery_at ? formatRelative(t.delivery_at) : "—"}</span>
+                        <span className="text-[12px] text-[var(--color-text-tertiary)] truncate max-w-[180px]">
+                          {t.source_email ?? "来源邮箱 —"}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--color-text-secondary)] whitespace-nowrap">
                       {t.resume_count} 份简历 / {t.interview_count} 次面试
                       {t.last_interview_status && (
-                        <span className="ml-1 text-[11px] text-[var(--color-text-tertiary)]">
+                        <span className="ml-1 text-[12px] text-[var(--color-text-tertiary)]">
                           (最近{STATUS_LABEL[t.last_interview_status] ?? t.last_interview_status})
                         </span>
                       )}
@@ -367,7 +402,7 @@ export function TalentPool() {
                           <span className="font-mono text-[var(--color-text-primary)]">
                             {t.top_match_score}
                           </span>
-                          <span className="ml-1 text-[11px] text-[var(--color-text-tertiary)]">
+                          <span className="ml-1 text-[12px] text-[var(--color-text-tertiary)]">
                             · {t.top_match_job_title}
                           </span>
                         </>
@@ -397,14 +432,14 @@ export function TalentPool() {
                             }
                           />
                           {stageError[t.id] && (
-                            <span className="text-[11px] text-[var(--color-danger)] max-w-[140px]">
+                            <span className="text-[12px] text-[var(--color-danger)] max-w-[140px]">
                               {stageError[t.id]}
                             </span>
                           )}
                         </div>
                       ) : (
                         <span
-                          className={`inline-flex px-2 py-1 rounded text-[11px] font-medium ${stageBadgeClass(t.stage)}`}
+                          className={`inline-flex px-2 py-1 rounded text-[12px] font-medium ${stageBadgeClass(t.stage)}`}
                         >
                           {STAGE_LABEL[t.stage] ?? t.stage}
                         </span>
@@ -412,12 +447,12 @@ export function TalentPool() {
                     </td>
                     <td className="px-4 py-3">
                       {t.is_blacklisted ? (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)]">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)]">
                           <Ban className="w-3 h-3" />
                           黑名单
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)]">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)]">
                           <CheckCircle2 className="w-3 h-3" />
                           活跃
                         </span>

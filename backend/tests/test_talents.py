@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 
 os.environ.setdefault("MACHINE_FINGERPRINT_OVERRIDE", "test-machine-id-talents")
 
@@ -252,6 +253,64 @@ def test_list_aggregates_resume_interview_match_counts(db_session):
         assert item["last_interview_status"] == "done"
         assert item["top_match_job_title"] == "Python 后端"
         assert item["top_match_score"] == 87
+    finally:
+        _cleanup(db_session, t)
+
+
+def test_list_uses_latest_resume_delivery_metadata_and_date_filters(db_session):
+    t = _make_tenant(db_session)
+    hr = _make_user(db_session, t)
+    c = _make_candidate(db_session, t)
+    old_received_at = datetime(2026, 9, 1, 8, tzinfo=UTC).replace(tzinfo=None)
+    latest_received_at = datetime(2026, 9, 20, 9, 30, tzinfo=UTC).replace(tzinfo=None)
+    db_session.add_all(
+        [
+            Resume(
+                tenant_id=t.id,
+                candidate_id=c.id,
+                file_name="old.pdf",
+                file_size=10,
+                file_mime="application/pdf",
+                storage_key="old-key",
+                source="email",
+                received_at=old_received_at,
+                source_email="old-jobs@example.com",
+                parse_status="done",
+            ),
+            Resume(
+                tenant_id=t.id,
+                candidate_id=c.id,
+                file_name="latest.pdf",
+                file_size=10,
+                file_mime="application/pdf",
+                storage_key="latest-key",
+                source="email",
+                received_at=latest_received_at,
+                source_email="jobs@example.com",
+                parse_status="done",
+            ),
+        ]
+    )
+    db_session.commit()
+    try:
+        client = TestClient(app)
+        response = client.get("/api/talents", headers=_hdr(hr))
+        assert response.status_code == 200
+        item = next(row for row in response.json()["items"] if row["id"] == c.id)
+        assert item["delivery_at"] == "2026-09-20T09:30:00"
+        assert item["source_email"] == "jobs@example.com"
+
+        in_range = client.get(
+            "/api/talents?delivery_from=2026-09-20&delivery_to=2026-09-20",
+            headers=_hdr(hr),
+        )
+        assert any(row["id"] == c.id for row in in_range.json()["items"])
+
+        out_of_range = client.get(
+            "/api/talents?delivery_from=2026-09-21",
+            headers=_hdr(hr),
+        )
+        assert all(row["id"] != c.id for row in out_of_range.json()["items"])
     finally:
         _cleanup(db_session, t)
 

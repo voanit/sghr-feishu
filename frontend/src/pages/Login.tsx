@@ -86,7 +86,7 @@ export function Login() {
               <Building2 className="w-4 h-4" />
               {sso.display_name || "企业统一登录"}
             </Button>
-            <div className="flex items-center gap-2 text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <div className="flex items-center gap-2 text-[12px] text-[var(--color-text-tertiary)] font-body">
               <span className="flex-1 h-px bg-[var(--color-border-subtle)]" />
               <span>或使用账号密码登录</span>
               <span className="flex-1 h-px bg-[var(--color-border-subtle)]" />

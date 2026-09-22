@@ -285,7 +285,7 @@ export function VoiceRecorder({
 
       {/* 倒计时进度条 */}
       <div className="w-full max-w-sm flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11px] font-mono text-[var(--color-text-tertiary)]">
+        <div className="flex items-center justify-between text-[12px] font-mono text-[var(--color-text-tertiary)]">
           <span>{formatMs(elapsedMs)}</span>
           <span>剩余 {remainingSec}s</span>
         </div>
@@ -311,7 +311,7 @@ export function VoiceRecorder({
         {uploading ? "上传中…" : "提交答案"}
       </Button>
 
-      <div className="text-[11px] text-[var(--color-text-tertiary)] font-body text-center max-w-sm">
+      <div className="text-[12px] text-[var(--color-text-tertiary)] font-body text-center max-w-sm">
         全程录音 · 不可暂停 · 不可重录
         <br />
         {remainingSec <= 10 && remainingSec > 0

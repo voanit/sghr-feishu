@@ -246,7 +246,7 @@ export function AuditCenter() {
           <>
             <div className="overflow-x-auto">
               <table className="w-full text-[13px] font-body">
-                <thead className="text-[11px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
+                <thead className="text-[12px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
                   <tr>
                     <th className="text-left px-6 py-2.5 font-medium">时间</th>
                     <th className="text-left px-4 py-2.5 font-medium">操作人</th>
@@ -266,7 +266,7 @@ export function AuditCenter() {
                       <td className="px-6 py-3 whitespace-nowrap text-[var(--color-text-secondary)]">
                         <div className="flex flex-col gap-0.5">
                           <span>{formatRelative(row.created_at)}</span>
-                          <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono">
                             {row.created_at.slice(0, 19).replace("T", " ")}
                           </span>
                         </div>
@@ -277,7 +277,7 @@ export function AuditCenter() {
                       <td className="px-4 py-3 text-[var(--color-text-secondary)]">
                         <div className="flex items-center gap-1.5">
                           <span>{labelOf(ENTITY_LABEL, row.entity_type)}</span>
-                          <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono">
+                          <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono">
                             {row.entity_id.slice(0, 8)}
                           </span>
                         </div>
@@ -326,7 +326,7 @@ function ResultBadge({ result }: { result: AuditEvent["result"] }) {
         : AlertTriangle;
   return (
     <span
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium font-body ${RESULT_TONE[result]}`}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium font-body ${RESULT_TONE[result]}`}
     >
       <Icon className="w-3 h-3" />
       {labelOf(RESULT_LABEL, result)}
@@ -368,7 +368,7 @@ function EventDetailDrawer({
             <span className="text-[var(--color-text-primary)] font-medium">
               {ev.actor_email}
             </span>
-            <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">
+            <span className="font-mono text-[12px] text-[var(--color-text-tertiary)]">
               {ev.actor_id}
             </span>
           </div>
@@ -376,7 +376,7 @@ function EventDetailDrawer({
         <DetailRow label="对象">
           <div className="flex flex-col gap-0.5">
             <span>{labelOf(ENTITY_LABEL, ev.entity_type)}</span>
-            <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">
+            <span className="font-mono text-[12px] text-[var(--color-text-tertiary)]">
               {ev.entity_id}
             </span>
           </div>

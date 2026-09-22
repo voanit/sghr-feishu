@@ -261,7 +261,7 @@ function Row({
               {DIFF_LABEL[item.difficulty] ?? item.difficulty}
             </span>
             {item.category && (
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 {item.category}
               </span>
             )}
@@ -289,7 +289,7 @@ function Row({
               )}
             </ul>
           )}
-          <div className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             {formatRelative(item.created_at)}
           </div>
         </div>

@@ -248,7 +248,7 @@ function FunnelChart({ stages }: { stages: FunnelStage[] }) {
               <span className="text-[var(--color-text-secondary)]">
                 <span className="font-mono">{s.count}</span>
                 {conv && (
-                  <span className="ml-2 text-[11px] text-[var(--color-text-tertiary)]">
+                  <span className="ml-2 text-[12px] text-[var(--color-text-tertiary)]">
                     ↘ 转化 {conv}%
                   </span>
                 )}
@@ -317,7 +317,7 @@ function ScoreDistribution({ dist }: { dist: ScoreDist }) {
 function QuestionTable({ items }: { items: QuestionStat[] }) {
   return (
     <div className="flex flex-col">
-      <div className="grid grid-cols-[1fr_60px_60px] gap-3 text-[11px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider px-1 py-2 border-b border-[var(--color-border-row)] font-body">
+      <div className="grid grid-cols-[1fr_60px_60px] gap-3 text-[12px] font-medium text-[var(--color-text-tertiary)] uppercase tracking-wider px-1 py-2 border-b border-[var(--color-border-row)] font-body">
         <span>题干</span>
         <span className="text-right">次数</span>
         <span className="text-right">均分</span>

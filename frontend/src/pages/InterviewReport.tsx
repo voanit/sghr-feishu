@@ -151,7 +151,7 @@ export function InterviewReport() {
       {/* 总体推荐 + 平均分 */}
       <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-8 flex items-start gap-8">
         <div className="flex flex-col gap-2 shrink-0">
-          <span className="text-[11px] text-[var(--color-text-tertiary)] tracking-wider font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] tracking-wider font-body">
             综合得分
           </span>
           <span className="font-heading font-semibold text-5xl text-[var(--color-text-primary)] tabular-nums">
@@ -292,11 +292,11 @@ function TurnDetail({
     >
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px] font-mono text-[var(--color-text-tertiary)]">
+          <span className="text-[12px] font-mono text-[var(--color-text-tertiary)]">
             第 {turn.idx} 题
           </span>
           {displayedScores && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-body">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-body">
               <ScoreChip label="准确性" value={displayedScores.accuracy} />
               <ScoreChip label="完整度" value={displayedScores.completeness} />
               <ScoreChip label="表达清晰" value={displayedScores.clarity} />
@@ -310,7 +310,7 @@ function TurnDetail({
           )}
         </div>
         {turn.latency_ms != null && (
-          <span className="text-[11px] font-mono text-[var(--color-text-tertiary)]">
+          <span className="text-[12px] font-mono text-[var(--color-text-tertiary)]">
             用时 {(turn.latency_ms / 1000).toFixed(1)}s
           </span>
         )}
@@ -376,14 +376,14 @@ function TurnDetail({
               </button>
             )}
             {turn.hr_scored_at && (
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 复核于 {formatRelative(turn.hr_scored_at)}
               </span>
             )}
           </div>
 
           {showRaw && turn.llm_raw_output && (
-            <pre className="text-[11px] bg-[var(--color-bg-subtle)] rounded-md p-3 overflow-x-auto font-mono text-[var(--color-text-secondary)]">
+            <pre className="text-[12px] bg-[var(--color-bg-subtle)] rounded-md p-3 overflow-x-auto font-mono text-[var(--color-text-secondary)]">
               {JSON.stringify(turn.llm_raw_output, null, 2)}
             </pre>
           )}
@@ -490,7 +490,7 @@ function VoiceSignalsBar({ signals }: { signals: VoiceSignals }) {
   const othersTone = others > 0 ? "danger" : "ok";
 
   return (
-    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+    <div className="flex flex-wrap items-center gap-2 text-[12px] font-mono">
       <SignalChip label={`语速 ${wpm} WPM`} tone={wpmTone} />
       <SignalChip label={`静默 ${silencePct}%`} tone={silenceTone} />
       <SignalChip label={`填充词 ${fillers}`} tone={fillerTone} />

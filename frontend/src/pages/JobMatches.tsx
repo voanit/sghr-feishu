@@ -223,11 +223,11 @@ function MatchRow({
             {match.candidate_name ?? "(候选人不存在)"}
           </span>
           {level && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[11px] text-[var(--color-text-secondary)] font-body">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-secondary)] font-body">
               对 {levelLabel(level)} 岗位
             </span>
           )}
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono ml-auto">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono ml-auto">
             {match.finished_at ? formatRelative(match.finished_at) : ""}
           </span>
         </div>
@@ -241,7 +241,7 @@ function MatchRow({
             {match.strengths.slice(0, 3).map((s, idx) => (
               <span
                 key={`s-${idx}`}
-                className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[11px] font-body"
+                className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[12px] font-body"
               >
                 ✓ {s}
               </span>
@@ -249,7 +249,7 @@ function MatchRow({
             {match.gaps.slice(0, 2).map((g, idx) => (
               <span
                 key={`g-${idx}`}
-                className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[11px] font-body"
+                className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[12px] font-body"
               >
                 ✗ {g}
               </span>

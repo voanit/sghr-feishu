@@ -190,12 +190,12 @@ function ProviderRow({
             {provider.name}
           </span>
           {provider.is_active && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[11px] font-medium font-body">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[12px] font-medium font-body">
               已激活
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-[var(--color-text-tertiary)] font-mono">
+        <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-mono">
           <span>{provider.model}</span>
           <span>·</span>
           <span>{provider.api_key_masked}</span>
@@ -210,7 +210,7 @@ function ProviderRow({
         </div>
         {testing && (
           <div
-            className={`text-[11px] font-body mt-1 ${
+            className={`text-[12px] font-body mt-1 ${
               testing.ok
                 ? "text-[var(--color-success)]"
                 : "text-[var(--color-danger)]"

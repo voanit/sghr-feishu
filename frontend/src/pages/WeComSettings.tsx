@@ -546,7 +546,7 @@ export function WeComSettings() {
                           {token.revoked_at ? "已撤销" : "有效"}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] text-[var(--color-text-tertiary)]">
+                      <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
                         创建于 {formatRelative(token.created_at)} · {token.last_used_at ? `最近使用 ${formatRelative(token.last_used_at)}` : "尚未使用"}
                       </p>
                     </div>
@@ -706,7 +706,7 @@ export function WeComSettings() {
                       {group.is_enabled ? "已启用" : "已停用"}
                     </span>
                   </div>
-                  <p className="mt-1 truncate text-[11px] text-[var(--color-text-tertiary)]">
+                  <p className="mt-1 truncate text-[12px] text-[var(--color-text-tertiary)]">
                     {group.description || "未填写说明"} · {group.webhook_set ? "Webhook 已配置" : "Webhook 未配置"}
                   </p>
                   <div className="mt-1">

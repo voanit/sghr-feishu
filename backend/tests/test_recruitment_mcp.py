@@ -279,6 +279,49 @@ def test_schedule_interview_round_reuses_pending_round_and_rejects_naive_time() 
         assert exc.value.status_code == 422
 
 
+def test_schedule_interview_round_treats_empty_group_id_as_unselected() -> None:
+    from app.services.recruitment_mcp import schedule_interview_round
+
+    with _session() as db:
+        context = _context(db)
+        result = schedule_interview_round(
+            db,
+            context.hr,
+            candidate_id=context.visible.id,
+            job_id=context.job.id,
+            stage="second",
+            scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
+            scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
+            group_id="",
+        )
+
+        round_row = db.get(InterviewRound, result["round_id"])
+        assert round_row is not None
+        assert round_row.group_id is None
+
+
+def test_schedule_interview_round_moves_contacted_candidate_to_scheduled() -> None:
+    from app.services.recruitment_mcp import schedule_interview_round
+
+    with _session() as db:
+        context = _context(db)
+        context.visible.stage = "contacted"
+        db.commit()
+
+        schedule_interview_round(
+            db,
+            context.hr,
+            candidate_id=context.visible.id,
+            job_id=context.job.id,
+            stage="initial",
+            scheduled_at=datetime(2026, 9, 21, 19, tzinfo=UTC),
+            scheduled_end_at=datetime(2026, 9, 21, 20, tzinfo=UTC),
+        )
+
+        db.refresh(context.visible)
+        assert context.visible.stage == "scheduled"
+
+
 def test_email_preview_requires_explicit_confirmation_and_is_idempotent(monkeypatch) -> None:
     from app.services.recruitment_mcp import (
         confirm_interview_invite,

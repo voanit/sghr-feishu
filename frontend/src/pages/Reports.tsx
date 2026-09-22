@@ -270,7 +270,7 @@ function KpiCard({
       <span className="font-heading font-semibold text-3xl text-[var(--color-text-primary)] tabular-nums">
         {value}
       </span>
-      <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+      <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
         {hint}
       </span>
     </div>

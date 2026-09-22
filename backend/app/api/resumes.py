@@ -75,6 +75,9 @@ class ResumeOut(BaseModel):
     file_mime: str
     source: str
     created_at: datetime
+    received_at: datetime | None
+    source_email: str | None
+    delivery_at: datetime
     candidate: CandidateOut
     skills: list[str]
     # pending / parsing / done / failed,UI 据此显示"解析中"/"解析失败"
@@ -105,6 +108,9 @@ def _serialize(r: Resume, c: Candidate) -> ResumeOut:
         file_mime=r.file_mime,
         source=r.source,
         created_at=r.created_at,
+        received_at=r.received_at,
+        source_email=r.source_email,
+        delivery_at=r.received_at or r.created_at,
         candidate=CandidateOut(
             id=c.id,
             name=c.name,
@@ -136,6 +142,9 @@ def _serialize_detail(r: Resume, c: Candidate) -> ResumeDetailOut:
         file_mime=r.file_mime,
         source=r.source,
         created_at=r.created_at,
+        received_at=r.received_at,
+        source_email=r.source_email,
+        delivery_at=r.received_at or r.created_at,
         candidate=CandidateOut(
             id=c.id,
             name=c.name,

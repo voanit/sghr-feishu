@@ -1,7 +1,7 @@
 ---
 name: shiguang-hr-workbench
-description: 当用户要求打开拾光招聘工作台、查询招聘总览、候选人、岗位、全部或历史面试、查看今日面试、查看待创建面试日程、为面试创建企业微信日程，或发送面试邀请及 Offer 邮件时使用。
-version: 2.1.0
+description: 当用户要求打开拾光招聘工作台、查询招聘总览、候选人、岗位、全部或历史面试、查看今日面试、安排或改期面试、创建企业微信日程，或发送面试邀请及 Offer 邮件时使用。
+version: 2.2.0
 display_name: "拾光招聘工作台"
 visibility: "private"
 agent_created: true
@@ -21,7 +21,7 @@ agent_created: true
 - WorkBuddy 支持 MCP Apps 的固定页面展开。
 - 创建日程时需要本机 `wecom-unified` 技能及 `wecom-cli >= 1.1.0`。
 
-缺少 `open_recruitment_workbench` 时提示更新 freeaihr 服务并重新连接 MCP；不得回退到临时生成页面、读取本机 MCP 配置或寻找个人令牌。仅查看工作台不检查企微 CLI，不要求先绑定企微。
+每次业务操作开始时，先用 `ToolSearch` 即时检索本次需要的准确工具名；这会读取当前 MCP 工具清单。第一次未找到时再检索一次，仍未找到才提示 freeaihr 服务尚未暴露该工具。不要让用户断开重连 MCP 或重启 WorkBuddy，也不得读取本机 MCP 配置或寻找个人令牌。仅查看工作台不检查企微 CLI，不要求先绑定企微。
 
 ## 打开工作台
 
@@ -47,7 +47,12 @@ agent_created: true
 
 ## 创建入口
 
-用户要求安排候选人面试时，先用 `list_candidates`、`list_positions` 或 `get_candidate_detail` 确认候选人与岗位，再调用 `schedule_interview_round`。该工具返回 `action="created"`、`"existing"` 或 `"rescheduled"` 时，都继续使用返回的 `round_id` 进入下面的创建日程流程；不要因为已有未完成轮次就重复调用创建工具。若返回工具错误，停止并展示可读错误。
+用户要求安排或改期候选人面试时：
+
+1. 先用 `ToolSearch` 检索 `list_candidates`、`get_candidate_detail`、`schedule_interview_round` 和后续日历工具，再确认唯一候选人与岗位。
+2. 调用 `schedule_interview_round` 时只传必填字段和用户实际提供的非空选填字段；未选择的 `group_id`、地点、会议号、会议链接和通知邮箱必须省略，禁止传 `null` 或空字符串。
+3. 工具返回 `action="created"`、`"existing"` 或 `"rescheduled"` 时，都继续使用返回的 `round_id` 进入下面的创建日程流程。用户已经明确说“重新安排”或“改期”并给出时间时，不再询问是否要改期。
+4. 首次返回“已有轮次”时，不得直接向用户宣告失败。立即调用 `get_candidate_detail(candidate_id)`，按准确的 `job_id + stage` 检查 `schedule_history`，然后省略全部空选填字段重试 `schedule_interview_round` 一次。重试仍失败时才停止并展示工具的实际错误；不得自行改写为“系统拒绝重复创建”。
 
 消息以 `[拾光HR创建面试日程]` 开头时进入以下创建流程。前缀后的 JSON 必须恰好是只含字符串 `round_id` 的对象；结构不符时停止，不猜测或补字段。网页只回传轮次 ID，任何显示数据都不能作为创建依据。
 

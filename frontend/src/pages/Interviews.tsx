@@ -354,23 +354,23 @@ function InterviewRow({
           <span className="font-medium text-sm text-[var(--color-text-primary)] font-body truncate">
             {interview.candidate_name}
           </span>
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             ·
           </span>
           <span className="text-[13px] text-[var(--color-text-secondary)] font-body truncate">
             {interview.job_title}
           </span>
-          <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[11px] text-[var(--color-text-secondary)] font-body">
+          <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-secondary)] font-body">
             {levelLabel(interview.level)}
           </span>
           {interview.modality === "voice" && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-accent-soft)] text-[11px] text-[var(--color-text-primary)] font-body inline-flex items-center gap-1">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-accent-soft)] text-[12px] text-[var(--color-text-primary)] font-body inline-flex items-center gap-1">
               <Mic className="w-3 h-3" />
               语音
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-body">
           <span>
             {interview.turns.filter((t) => t.answer).length} /{" "}
             {interview.question_count} 题
@@ -444,14 +444,14 @@ function StatusTag({ interview }: { interview: Interview }) {
     interview;
   if (status === "done") {
     return (
-      <span className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
+      <span className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
         已完成
       </span>
     );
   }
   if (status === "abandoned" || (mode === "remote" && !has_invite)) {
     return (
-      <span className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] font-body">
+      <span className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] font-body">
         已撤销
       </span>
     );
@@ -462,20 +462,20 @@ function StatusTag({ interview }: { interview: Interview }) {
     new Date(expires_at).getTime() < Date.now()
   ) {
     return (
-      <span className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] font-body">
+      <span className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] font-body">
         已过期
       </span>
     );
   }
   if (mode === "remote" && !candidate_started_at) {
     return (
-      <span className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--color-info-soft)] text-[var(--color-info)] font-body">
+      <span className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--color-info-soft)] text-[var(--color-info)] font-body">
         待候选人答题
       </span>
     );
   }
   return (
-    <span className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[var(--color-info-soft)] text-[var(--color-info)] font-body">
+    <span className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[var(--color-info-soft)] text-[var(--color-info)] font-body">
       进行中
     </span>
   );

@@ -108,7 +108,7 @@ export function Topbar({ title }: { title: string }) {
             onClick={() =>
               setOpenMenu((s) => (s === "user" ? "none" : "user"))
             }
-            className="w-8 h-8 rounded-full bg-[var(--color-bg-subtle)] hover:bg-[var(--color-border-subtle)] flex items-center justify-center text-[11px] font-heading font-semibold transition-colors"
+            className="w-8 h-8 rounded-full bg-[var(--color-bg-subtle)] hover:bg-[var(--color-border-subtle)] flex items-center justify-center text-[12px] font-heading font-semibold transition-colors"
             aria-label="个人信息"
           >
             {initials}
@@ -119,7 +119,7 @@ export function Topbar({ title }: { title: string }) {
                 <span className="text-[13px] font-medium text-[var(--color-text-primary)] font-body truncate">
                   {user?.email ?? "未登录"}
                 </span>
-                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body capitalize">
+                <span className="text-[12px] text-[var(--color-text-tertiary)] font-body capitalize">
                   {formatRoleLabel(user?.role)}
                 </span>
               </div>

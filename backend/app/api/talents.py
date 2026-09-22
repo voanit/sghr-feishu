@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -163,6 +163,8 @@ class TalentListItem(BaseModel):
     blacklist_reason: str | None
     last_active_at: datetime | None
     created_at: datetime
+    delivery_at: datetime | None
+    source_email: str | None
     resume_count: int
     interview_count: int
     last_interview_status: str | None
@@ -253,6 +255,9 @@ def _serialize_resume(r: Resume, applied_job_title: str | None) -> dict[str, Any
         "source": r.source,
         "parse_status": r.parse_status,
         "created_at": r.created_at,
+        "received_at": r.received_at,
+        "source_email": r.source_email,
+        "delivery_at": r.received_at or r.created_at,
         "skills": (r.parsed_data or {}).get("skills") or [],
     }
 
@@ -321,6 +326,8 @@ def list_talents(
     ),
     blacklisted: bool | None = Query(default=None, description="是否黑名单"),
     stage: str | None = Query(default=None, description="招聘阶段精确匹配"),
+    delivery_from: date | None = Query(default=None, description="最新简历投递日期起"),
+    delivery_to: date | None = Query(default=None, description="最新简历投递日期止"),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> PageOut[TalentListItem]:
@@ -335,6 +342,25 @@ def list_talents(
 
     stmt = select(Candidate).where(Candidate.tenant_id == current.tenant_id)
     stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
+    latest_delivery = (
+        select(func.coalesce(Resume.received_at, Resume.created_at))
+        .where(Resume.candidate_id == Candidate.id)
+        .order_by(
+            func.coalesce(Resume.received_at, Resume.created_at).desc(),
+            Resume.id.desc(),
+        )
+        .limit(1)
+        .scalar_subquery()
+    )
+    if delivery_from:
+        stmt = stmt.where(
+            latest_delivery >= datetime.combine(delivery_from, time.min)
+        )
+    if delivery_to:
+        # 日期筛选的结束值采用次日排他边界，包含结束日全天。
+        stmt = stmt.where(
+            latest_delivery < datetime.combine(delivery_to + timedelta(days=1), time.min)
+        )
     if q:
         stmt = apply_q_ilike(
             stmt, q, Candidate.name, Candidate.display_email, Candidate.display_phone
@@ -380,6 +406,18 @@ def list_talents(
             .group_by(Resume.candidate_id)
         ).all()
     )
+    latest_resume_rows = db.execute(
+        select(Resume)
+        .where(Resume.candidate_id.in_(cand_ids))
+        .order_by(
+            Resume.candidate_id,
+            func.coalesce(Resume.received_at, Resume.created_at).desc(),
+            Resume.id.desc(),
+        )
+    ).scalars().all()
+    latest_resume_map: dict[str, Resume] = {}
+    for resume in latest_resume_rows:
+        latest_resume_map.setdefault(resume.candidate_id, resume)
     interview_rows = db.execute(
         select(
             Interview.candidate_id,
@@ -469,6 +507,16 @@ def list_talents(
             blacklist_reason=r.blacklist_reason,
             last_active_at=r.last_active_at,
             created_at=r.created_at,
+            delivery_at=(
+                (latest_resume_map[r.id].received_at or latest_resume_map[r.id].created_at)
+                if r.id in latest_resume_map
+                else None
+            ),
+            source_email=(
+                latest_resume_map[r.id].source_email
+                if r.id in latest_resume_map
+                else None
+            ),
             resume_count=int(resume_counts.get(r.id, 0)),
             interview_count=int(iv_count_map.get(r.id, 0)),
             last_interview_status=iv_status_map.get(r.id),
@@ -509,7 +557,10 @@ def get_talent(
     resumes = db.scalars(
         select(Resume)
         .where(Resume.candidate_id == c.id)
-        .order_by(Resume.created_at.desc())
+        .order_by(
+            func.coalesce(Resume.received_at, Resume.created_at).desc(),
+            Resume.id.desc(),
+        )
         .limit(20)
     ).all()
     interviews = db.scalars(

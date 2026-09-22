@@ -185,6 +185,8 @@ def schedule_interview_round(
     scope = get_org_scope(db, current)
     ensure_can_see(scope, candidate.org_unit_id)
     ensure_can_see(scope, job.org_unit_id)
+    # WorkBuddy 对未选择的可选字符串可能传空串，外键字段必须按未选择入库。
+    group_id = (group_id or "").strip() or None
     if group_id:
         group = db.get(WeComInternalGroup, group_id)
         if group is None or group.tenant_id != current.tenant_id or not group.is_enabled:
@@ -192,14 +194,13 @@ def schedule_interview_round(
     if notify_group and not group_id:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "启用群通知时必须选择内部面试群")
 
-    round_row = db.scalar(
-        select(InterviewRound).where(
-            InterviewRound.tenant_id == current.tenant_id,
-            InterviewRound.candidate_id == candidate_id,
-            InterviewRound.job_id == job_id,
-            InterviewRound.stage == stage,
-        )
+    round_lookup = select(InterviewRound).where(
+        InterviewRound.tenant_id == current.tenant_id,
+        InterviewRound.candidate_id == candidate_id,
+        InterviewRound.job_id == job_id,
+        InterviewRound.stage == stage,
     )
+    round_row = db.scalar(round_lookup)
     if round_row is not None and round_row.status != "cancelled":
         if round_row.status not in {"pending", "scheduled"}:
             raise HTTPException(status.HTTP_409_CONFLICT, "该面试轮次已开始或已结束，不能自动改期")
@@ -253,6 +254,12 @@ def schedule_interview_round(
         # 同一时间的重试只返回已有轮次,保留原通知状态和审计时间。
         db.refresh(round_row)
 
+    # MCP 已成功落下排期时，待沟通/已沟通候选人同步进入“已约面”；更后阶段不回退。
+    stage_changed = candidate.stage in {"pending_contact", "contacted"}
+    if stage_changed:
+        candidate.stage = "scheduled"
+        candidate.last_active_at = datetime.now(UTC).replace(tzinfo=None)
+
     try:
         if action != "existing":
             # 新建行的 UUID 由 SQLAlchemy 在 flush 时生成,审计必须记录真实 round_id。
@@ -273,9 +280,16 @@ def schedule_interview_round(
                 user_agent="freeaihr-mcp",
             )
             db.commit()
+        elif stage_changed:
+            db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有轮次") from None
+        if db.scalar(round_lookup) is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "该候选人此岗位此阶段已有轮次") from None
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "面试轮次保存失败，请检查关联数据",
+        ) from None
     db.refresh(round_row)
 
     if notify_candidate_email or notify_group:

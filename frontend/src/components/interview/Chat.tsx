@@ -172,7 +172,7 @@ function TurnView({ turn }: { turn: ChatTurn }) {
           <Sparkles className="w-3.5 h-3.5" />
         </div>
         <div className="flex flex-col gap-1 max-w-[75%]">
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             第 {turn.idx} 题
           </span>
           <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl rounded-tl-md px-4 py-3 text-sm text-[var(--color-text-primary)] font-body whitespace-pre-wrap">
@@ -185,7 +185,7 @@ function TurnView({ turn }: { turn: ChatTurn }) {
       {turn.answer && (
         <div className="flex items-start gap-3 justify-end">
           <div className="flex flex-col gap-1 max-w-[75%] items-end">
-            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               {turn.latency_ms != null
                 ? `用时 ${(turn.latency_ms / 1000).toFixed(1)}s`
                 : ""}
@@ -239,7 +239,7 @@ function ScoringFailedNotice({ error }: { error: string | null }) {
   return (
     <div className="text-[12px] bg-[var(--color-danger-soft)] text-[var(--color-danger)] p-3 rounded-lg font-body">
       <div className="font-medium mb-1">评分失败</div>
-      <div className="text-[11px] opacity-80">
+      <div className="text-[12px] opacity-80">
         {error || "LLM 调用异常,本次评分未完成。"} 请联系管理员检查 LLM Provider
         配置,或刷新页面重试。
       </div>

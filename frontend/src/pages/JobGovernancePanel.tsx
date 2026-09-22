@@ -203,7 +203,7 @@ function ApprovalCard({
       title="审批与发布"
       trailing={
         <span
-          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium font-body ${PUBLISH_STATUS_TONE[status]}`}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] font-medium font-body ${PUBLISH_STATUS_TONE[status]}`}
         >
           {PUBLISH_STATUS_LABEL[status]} · v{gov.current_version}
         </span>
@@ -423,7 +423,7 @@ function CompetencyCard({
                     {item.name}
                   </span>
                 )}
-                <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono">
+                <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono">
                   权重 {(item.weight * 100).toFixed(0)}%
                 </span>
                 <span
@@ -469,7 +469,7 @@ function CompetencyCard({
                 )
               )}
               {editing && (
-                <div className="flex items-center gap-2 text-[11px] text-[var(--color-text-tertiary)] font-body">
+                <div className="flex items-center gap-2 text-[12px] text-[var(--color-text-tertiary)] font-body">
                   <label className="flex items-center gap-1">
                     <input
                       type="number"
@@ -650,7 +650,7 @@ function JDOptimizeCard({
               <pre className="p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)] text-[12px] text-[var(--color-text-primary)] font-body whitespace-pre-wrap max-h-[280px] overflow-auto">
                 {result.rewritten}
               </pre>
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 复制后可在「编辑」表单里粘贴并保存,作为新版本入库。
               </span>
             </div>
@@ -719,7 +719,7 @@ function CommentsCard({
               key={c.id}
               className="flex flex-col gap-0.5 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
             >
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 {c.author_email} · {formatRelative(c.created_at)}
               </span>
               <span className="text-[13px] text-[var(--color-text-primary)] font-body whitespace-pre-wrap break-words">
@@ -761,13 +761,13 @@ function VersionsCard({ jobId }: { jobId: string }) {
                   onClick={() => setOpenId(open ? null : v.id)}
                   className="w-full px-3 py-2 flex items-center gap-3 text-left hover:bg-[var(--color-bg-muted)] rounded-lg"
                 >
-                  <span className="text-[11px] font-mono text-[var(--color-text-tertiary)]">
+                  <span className="text-[12px] font-mono text-[var(--color-text-tertiary)]">
                     v{v.version_no}
                   </span>
                   <span className="text-sm text-[var(--color-text-primary)] font-body">
                     {CHANGE_KIND_LABEL[v.change_kind] ?? v.change_kind}
                   </span>
-                  <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                  <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                     {v.author_email} · {formatRelative(v.created_at)}
                   </span>
                   {open && (

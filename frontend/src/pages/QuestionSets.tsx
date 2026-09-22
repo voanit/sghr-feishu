@@ -196,7 +196,7 @@ function Row({
           </span>
           <StatusChip status={qs.status} />
         </div>
-        <div className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           {levelLabel(qs.level)} · {qs.count} 题
           {qs.kinds.length > 0 && ` · ${qs.kinds.join(" / ")}`}
           {" · "}

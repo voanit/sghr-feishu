@@ -451,7 +451,7 @@ function OrgTreeNodeView({
               </span>
             )}
           </div>
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             创建于 {formatRelative(node.created_at)}
           </span>
         </div>
@@ -532,7 +532,7 @@ function UserRowView({
             </span>
           )}
         </div>
-        <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           创建于 {formatRelative(user.created_at)}
           {user.last_login_at ? ` · 上次登录 ${formatRelative(user.last_login_at)}` : " · 从未登录"}
           {orgLabel ? ` · 归属 ${orgLabel}` : " · 未分配组织"}
@@ -562,7 +562,7 @@ function UserRowView({
               {formatRoleLabel(user.role)}
             </span>
             {orgLabel && (
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 {orgLabel}
               </span>
             )}

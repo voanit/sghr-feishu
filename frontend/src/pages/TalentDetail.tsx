@@ -76,6 +76,9 @@ type ResumeRow = {
   source: string;
   parse_status: string;
   created_at: string;
+  received_at: string | null;
+  source_email: string | null;
+  delivery_at: string;
   skills: string[];
 };
 
@@ -450,12 +453,12 @@ export function TalentDetail() {
                 {cleanPersonName(c.name)}
               </h2>
               {c.is_blacklisted ? (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)] font-body">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium bg-[var(--color-danger-soft)] text-[var(--color-danger)] font-body">
                   <Ban className="w-3 h-3" />
                   黑名单
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium bg-[var(--color-success-soft)] text-[var(--color-success)] font-body">
                   <CheckCircle2 className="w-3 h-3" />
                   活跃
                 </span>
@@ -483,7 +486,7 @@ export function TalentDetail() {
                 />
               ) : (
                 <span
-                  className={`inline-flex px-2 py-1 rounded text-[11px] font-medium ${stageBadgeClass(c.stage)}`}
+                  className={`inline-flex px-2 py-1 rounded text-[12px] font-medium ${stageBadgeClass(c.stage)}`}
                 >
                   {STAGE_OPTIONS.find((option) => option.value === c.stage)?.label ?? c.stage}
                 </span>
@@ -494,7 +497,7 @@ export function TalentDetail() {
               {c.display_phone ? ` · ${c.display_phone}` : ""}
             </span>
             {stageError && (
-              <span className="text-[11px] text-[var(--color-danger)] font-body">
+              <span className="text-[12px] text-[var(--color-danger)] font-body">
                 {stageError}
               </span>
             )}
@@ -524,7 +527,7 @@ export function TalentDetail() {
                 ))}
               </div>
             )}
-            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               入库 {formatRelative(c.created_at)}
               {c.last_active_at && ` · 最近活跃 ${formatRelative(c.last_active_at)}`}
             </span>
@@ -550,7 +553,7 @@ export function TalentDetail() {
             title="简历版本"
             action={
               <Link
-                to="/resumes"
+                to={c.resumes[0] ? `/resumes?resumeId=${encodeURIComponent(c.resumes[0].id)}` : "/resumes"}
                 className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 查看简历库
@@ -589,11 +592,11 @@ export function TalentDetail() {
                       >
                         预览：{r.file_name}
                       </button>
-                      <span className="text-[11px] text-[var(--color-text-tertiary)]">
-                        {r.source} · {formatRelative(r.created_at)} · {r.parse_status}
+                      <span className="text-[12px] text-[var(--color-text-tertiary)]">
+                        投递 {formatRelative(r.delivery_at)} · 来源邮箱 {r.source_email ?? "—"} · {r.parse_status}
                       </span>
                       {(r.applied_job_title || r.job_title) && (
-                        <span className="text-[11px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
+                        <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
                           应聘岗位：
                           {r.applied_job_id ? (
                             <Link
@@ -608,7 +611,7 @@ export function TalentDetail() {
                         </span>
                       )}
                       {dlErr[r.id] && (
-                        <span className="text-[11px] text-red-500">{dlErr[r.id]}</span>
+                        <span className="text-[12px] text-red-500">{dlErr[r.id]}</span>
                       )}
                       {r.skills.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-1">
@@ -677,7 +680,7 @@ export function TalentDetail() {
                       <span className="font-medium text-sm text-[var(--color-text-primary)]">
                         {iv.job_title ?? "未知岗位"}
                       </span>
-                      <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                      <span className="text-[12px] text-[var(--color-text-tertiary)]">
                         {iv.modality === "voice" ? "语音" : "文本"} ·{" "}
                         {STATUS_LABEL[iv.status] ?? iv.status}
                         {iv.recommendation && ` · ${iv.recommendation}`}
@@ -719,7 +722,7 @@ export function TalentDetail() {
                       <span className="font-medium text-sm text-[var(--color-text-primary)]">
                         {m.job_title ?? "未知岗位"}
                       </span>
-                      <span className="text-[11px] text-[var(--color-text-tertiary)]">
+                      <span className="text-[12px] text-[var(--color-text-tertiary)]">
                         {m.status === "done" ? "已评估" : m.status} · {formatRelative(m.created_at)}
                       </span>
                     </div>
@@ -1138,7 +1141,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
           <span className="text-sm font-medium text-[var(--color-text-primary)]">
             发到企业微信群
           </span>
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             发送候选人摘要和原简历，可选 @ 岗位需求人
           </span>
         </div>
@@ -1153,7 +1156,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
         </Button>
       </div>
       {sendableResumes.length === 0 && (
-        <span className="text-[11px] text-[var(--color-warning-text)] font-body">
+        <span className="text-[12px] text-[var(--color-warning-text)] font-body">
           候选人的简历尚未关联真实岗位，暂不能选择岗位需求人
         </span>
       )}
@@ -1204,7 +1207,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
               disabled={groupsLoading || share.isPending}
             />
             {groupsError && (
-              <span className="text-[11px] text-[var(--color-danger)]">
+              <span className="text-[12px] text-[var(--color-danger)]">
                 {groupsError instanceof ApiError ? groupsError.message : "内部群加载失败"}
               </span>
             )}
@@ -1247,7 +1250,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
                       />
                       <span className="text-[var(--color-text-primary)]">{owner.name}</span>
                       <span
-                        className={`ml-auto text-[11px] ${
+                        className={`ml-auto text-[12px] ${
                           owner.is_wecom_bound
                             ? "text-[var(--color-success)]"
                             : "text-[var(--color-text-tertiary)]"
@@ -1257,7 +1260,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
                       </span>
                     </label>
                   ))}
-                  <div className="px-3 py-2 text-[11px] text-[var(--color-text-tertiary)]">
+                  <div className="px-3 py-2 text-[12px] text-[var(--color-text-tertiary)]">
                     不勾选也可以发送；有企业微信账号的需求人可被提醒，没有账号时仅显示姓名。
                   </div>
                 </>
@@ -1331,7 +1334,7 @@ function ApplicationJobCard({ candidate }: { candidate: TalentDetail }) {
             >
               {candidate.applied_job_title ?? candidate.job_title ?? "未命名岗位"}
             </Link>
-            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               来自最近一份简历；岗位信息可在岗位详情中继续完善
             </span>
           </div>
@@ -1347,7 +1350,7 @@ function ApplicationJobCard({ candidate }: { candidate: TalentDetail }) {
           <span className="text-sm font-medium text-[var(--color-text-primary)]">
             {candidate.job_title}
           </span>
-          <span className="text-[11px] text-[var(--color-warning-text)] font-body">
+          <span className="text-[12px] text-[var(--color-warning-text)] font-body">
             尚未关联真实岗位，迁移后会自动创建并关联
           </span>
         </div>
@@ -1419,7 +1422,7 @@ function NotesCard({
               key={n.id}
               className="flex flex-col gap-0.5 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
             >
-              <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+              <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                 {n.author_email} · {formatRelative(n.created_at)}
               </span>
               <span className="text-[13px] text-[var(--color-text-primary)] font-body whitespace-pre-wrap break-words">
@@ -1554,23 +1557,23 @@ function RoundsCard({
               key={r.id}
               className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
             >
-              <span className="px-2 py-0.5 rounded text-[11px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+              <span className="px-2 py-0.5 rounded text-[12px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
                 {ROUND_STAGE_LABEL[r.stage] ?? r.stage}
               </span>
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
                 <span className="text-[13px] text-[var(--color-text-primary)] font-body">
                   第 {r.round_no} 轮
                 </span>
-                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                   {ROUND_STATUS_LABEL[r.status] ?? r.status}
                   {r.scheduled_at && ` · ${new Date(r.scheduled_at).toLocaleString("zh-CN")}`}
                   {r.score !== null && ` · 评分 ${r.score}`}
                 </span>
-                <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+                <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
                   邮件 {roundNotifyLabel(r.candidate_email_status)} · 日程 {calendarStatusLabel(r.calendar_status)} · 群通知 {roundNotifyLabel(r.group_notify_status)}
                 </span>
                 {(r.candidate_email_error || r.calendar_error || r.group_notify_error) && (
-                  <span className="text-[11px] text-[var(--color-danger)] font-body">
+                  <span className="text-[12px] text-[var(--color-danger)] font-body">
                     {r.candidate_email_error || r.calendar_error || r.group_notify_error}
                   </span>
                 )}
@@ -1789,12 +1792,12 @@ function OffersCard({
         <ul className="flex flex-col gap-2">
           {offers.map((offer) => (
             <li key={offer.id} className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]">
-              <span className="px-2 py-0.5 rounded text-[11px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+              <span className="px-2 py-0.5 rounded text-[12px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
                 {OFFER_STATUS_LABEL[offer.status] ?? offer.status}
               </span>
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
                 <span className="text-[13px] text-[var(--color-text-primary)] font-body">{offer.salary ?? "—"} · {offer.recipient_email ?? "未填写邮箱"}</span>
-                <span className={`text-[11px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
+                <span className={`text-[12px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
                   {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.has_pdf ? "PDF 已生成，待发送" : "草稿，尚未生成 PDF"}
                 </span>
               </div>

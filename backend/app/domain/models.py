@@ -337,6 +337,10 @@ class Resume(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="upload")
     parsed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # 邮箱同步时保存邮件接收时间；手动上传及历史记录为空，由接口用 created_at 补位。
+    received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    # 保存接收邮箱地址快照，避免邮箱配置删除或修改后丢失来源证据。
+    source_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
     # 简历解析改为 Celery 异步任务后,UI 通过 parse_status 轮询当前进度。
     # pending  — 入库,任务待 worker 拉取
     # parsing  — worker 已开工(parse_started_at 同步写入)

@@ -138,13 +138,13 @@ export function Jobs() {
                       {j.skills.slice(0, 6).map((s) => (
                         <span
                           key={s}
-                          className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[11px] text-[var(--color-text-secondary)] font-mono"
+                          className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[12px] text-[var(--color-text-secondary)] font-mono"
                         >
                           {s}
                         </span>
                       ))}
                       {j.skills.length > 6 && (
-                        <span className="text-[11px] text-[var(--color-text-tertiary)] font-mono">
+                        <span className="text-[12px] text-[var(--color-text-tertiary)] font-mono">
                           +{j.skills.length - 6}
                         </span>
                       )}
@@ -200,7 +200,7 @@ function LevelTag({ level }: { level: string }) {
   const c = map[level] ?? map.intermediate;
   return (
     <span
-      className={`px-2 py-0.5 rounded-md text-[11px] font-medium font-body ${c.bg} ${c.fg}`}
+      className={`px-2 py-0.5 rounded-md text-[12px] font-medium font-body ${c.bg} ${c.fg}`}
     >
       {levelLabel(level)}
     </span>
@@ -232,7 +232,7 @@ function StatusTag({ status }: { status: string }) {
   const c = map[status] ?? map.closed;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium font-body ${c.bg} ${c.fg}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[12px] font-medium font-body ${c.bg} ${c.fg}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full ${c.dot}`} aria-hidden />
       {c.label}

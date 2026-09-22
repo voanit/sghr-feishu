@@ -321,11 +321,11 @@ function QuestionCard({
   return (
     <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <span className="text-[11px] font-mono text-[var(--color-text-tertiary)]">
+        <span className="text-[12px] font-mono text-[var(--color-text-tertiary)]">
           第 {turn.idx} 题
         </span>
         {phase === "tts" && (
-          <span className="text-[11px] text-[var(--color-accent)] font-body inline-flex items-center gap-1">
+          <span className="text-[12px] text-[var(--color-accent)] font-body inline-flex items-center gap-1">
             <span className="inline-flex gap-0.5">
               <span className="w-1 h-1 rounded-full bg-current animate-bounce [animation-delay:0ms]" />
               <span className="w-1 h-1 rounded-full bg-current animate-bounce [animation-delay:150ms]" />

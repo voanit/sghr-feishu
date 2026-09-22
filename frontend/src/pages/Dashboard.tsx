@@ -123,7 +123,7 @@ function Stat({
       <span className="font-heading font-semibold text-3xl text-[var(--color-text-primary)]">
         {value}
       </span>
-      <span className={`font-mono text-[11px] ${deltaClass}`}>{delta}</span>
+      <span className={`font-mono text-[12px] ${deltaClass}`}>{delta}</span>
     </div>
   );
 }
@@ -149,7 +149,7 @@ function RecruitmentFunnel({ data }: { data?: RecruitmentDashboard }) {
     <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-4">
       <div className="flex items-center justify-between px-1">
         <h3 className="font-heading font-semibold text-base">招聘流程环节</h3>
-        <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           与人才库面试状态实时同步
         </span>
       </div>
@@ -164,7 +164,7 @@ function RecruitmentFunnel({ data }: { data?: RecruitmentDashboard }) {
             <span className="font-heading font-semibold text-xl text-[var(--color-text-primary)]">
               {item.count}
             </span>
-            <span className="text-[11px] text-[var(--color-text-secondary)] font-body whitespace-nowrap">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body whitespace-nowrap">
               {item.label}
             </span>
           </Link>
@@ -256,7 +256,7 @@ function TodayTodos() {
             <span className="text-[13px] font-body text-[var(--color-text-tertiary)]">
               {t.title}
             </span>
-            <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+            <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               {t.sub}
             </span>
           </div>

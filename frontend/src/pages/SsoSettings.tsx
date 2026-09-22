@@ -449,7 +449,7 @@ function Field({
       </label>
       {children}
       {hint && (
-        <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           {hint}
         </span>
       )}

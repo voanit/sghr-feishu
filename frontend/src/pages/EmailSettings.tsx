@@ -204,22 +204,22 @@ function AccountRow({
             {account.email}
           </span>
           {!account.is_enabled && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[11px] font-body">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[12px] font-body">
               已停用
             </span>
           )}
           {account.last_status === "ok" && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[11px] font-medium font-body">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[12px] font-medium font-body">
               同步正常
             </span>
           )}
           {account.last_status === "error" && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-danger-soft)] text-[var(--color-danger)] text-[11px] font-medium font-body">
+            <span className="px-2 py-0.5 rounded-md bg-[var(--color-danger-soft)] text-[var(--color-danger)] text-[12px] font-medium font-body">
               同步失败
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-[var(--color-text-tertiary)] font-mono">
+        <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-mono">
           <span>{account.imap_host}:{account.imap_port}</span>
           <span>·</span>
           <span>{account.folder}</span>
@@ -228,13 +228,13 @@ function AccountRow({
           <span>{account.password_masked}</span>
         </div>
         {account.last_error && (
-          <div className="text-[11px] text-[var(--color-danger)] font-body mt-0.5">
+          <div className="text-[12px] text-[var(--color-danger)] font-body mt-0.5">
             上次错误: {account.last_error}
           </div>
         )}
         {feedback && (
           <div
-            className={`text-[11px] font-body mt-1 ${
+            className={`text-[12px] font-body mt-1 ${
               feedback.ok
                 ? "text-[var(--color-success)]"
                 : "text-[var(--color-danger)]"
@@ -510,7 +510,7 @@ function AccountModal({
             onChange={(e) => setSyncStartDate(e.target.value)}
             className="h-10 rounded-lg border border-[var(--color-border-subtle)] px-3 text-sm font-body text-[var(--color-text-primary)]"
           />
-          <span className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+          <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
             默认拉取最近三个月的邮件；清空后将不限制邮件日期。
           </span>
         </div>
@@ -522,7 +522,7 @@ function AccountModal({
           placeholder={isEdit ? account?.password_masked ?? "" : "••••••••"}
           autoComplete="off"
         />
-        <p className="text-[11px] text-[var(--color-text-tertiary)] font-body">
+        <p className="text-[12px] text-[var(--color-text-tertiary)] font-body">
           ⚠️ 大多数邮箱(Gmail / QQ / 163)需要使用「授权码」而非登录密码。
         </p>
         <label className="flex items-center gap-2 cursor-pointer">

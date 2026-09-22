@@ -189,6 +189,8 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
                     file_mime=a.mime,
                     storage_key=storage_key,
                     source="email",
+                    received_at=b.received_at,
+                    source_email=account.email,
                     parsed_text=parsed.raw_text,
                     parsed_data={
                         "email": parsed.email,
