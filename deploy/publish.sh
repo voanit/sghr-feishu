@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 本地一键发布：提交当前分支、推送 origin，并通过 SSH 更新服务器后重建服务。
+# 本地一键发布：有改动时提交当前分支，无改动时确认后续部署当前 HEAD；
+# 随后推送 origin，并通过 SSH 更新服务器后重建服务。
 #
 # 用法:
 #   ./deploy/publish.sh "feat: 发布招聘工作台"
@@ -82,37 +83,48 @@ REMOTE_URL="$(git remote get-url origin 2>/dev/null)" || \
 git diff --check || fail "本地 diff 存在空白错误，请先修复"
 
 STATUS="$(git status --short)"
-[ -n "${STATUS}" ] || fail "工作区没有可提交的改动"
 
 echo "当前仓库：${REPO_ROOT}"
 echo "当前分支：${BRANCH}"
 echo "推送远端：${REMOTE_URL}"
 echo "部署目标：${SSH_TARGET}:${REMOTE_DIR}"
 echo
-echo "待提交文件："
-printf '%s\n' "${STATUS}"
-echo
+if [ -n "${STATUS}" ]; then
+  echo "待提交文件："
+  printf '%s\n' "${STATUS}"
+  echo
 
-if [ -z "${COMMIT_MESSAGE}" ]; then
-  read -r -p "请输入提交说明：" COMMIT_MESSAGE
+  if [ -z "${COMMIT_MESSAGE}" ]; then
+    read -r -p "请输入提交说明：" COMMIT_MESSAGE
+  fi
+  [ -n "${COMMIT_MESSAGE}" ] || fail "提交说明不能为空"
+
+  read -r -p "确认执行 git add -A、commit、push 并部署？[y/N] " CONFIRM
+  case "${CONFIRM}" in
+    y|Y|yes|YES) ;;
+    *) echo "已取消"; exit 0 ;;
+  esac
+
+  # 先统一暂存当前仓库改动，提交前再次展示暂存结果，避免误提交不可见文件。
+  git add -A
+  git diff --cached --quiet && fail "git add -A 后没有可提交的内容"
+  git diff --cached --check || fail "暂存内容存在空白错误，请先修复"
+  echo
+  echo "本次提交内容："
+  git diff --cached --stat
+
+  git commit -m "${COMMIT_MESSAGE}"
+else
+  LOCAL_HEAD="$(git rev-parse HEAD)"
+  echo "工作区没有可提交的改动。"
+  echo "将继续推送并部署当前版本：${BRANCH}@${LOCAL_HEAD}"
+  read -r -p "确认继续自动部署？[y/N] " CONFIRM
+  case "${CONFIRM}" in
+    y|Y|yes|YES) ;;
+    *) echo "已取消"; exit 0 ;;
+  esac
 fi
-[ -n "${COMMIT_MESSAGE}" ] || fail "提交说明不能为空"
 
-read -r -p "确认执行 git add -A、commit、push 并部署？[y/N] " CONFIRM
-case "${CONFIRM}" in
-  y|Y|yes|YES) ;;
-  *) echo "已取消"; exit 0 ;;
-esac
-
-# 先统一暂存当前仓库改动，提交前再次展示暂存结果，避免误提交不可见文件。
-git add -A
-git diff --cached --quiet && fail "git add -A 后没有可提交的内容"
-git diff --cached --check || fail "暂存内容存在空白错误，请先修复"
-echo
-echo "本次提交内容："
-git diff --cached --stat
-
-git commit -m "${COMMIT_MESSAGE}"
 LOCAL_HEAD="$(git rev-parse HEAD)"
 git push origin "${BRANCH}"
 
