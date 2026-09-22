@@ -59,3 +59,19 @@ export function stageBadgeClass(stage: string): string {
       return "bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]";
   }
 }
+
+/** 状态下拉中的圆点使用实色，避免浅色背景在白色控件中辨识度不足。 */
+export function stageDotClass(stage: string): string {
+  switch (STAGE_TONE[stage]) {
+    case "success":
+      return "bg-[var(--color-success)]";
+    case "danger":
+      return "bg-[var(--color-danger)]";
+    case "warning":
+      return "bg-[var(--color-warning)]";
+    case "info":
+      return "bg-[var(--color-info)]";
+    default:
+      return "bg-[var(--color-text-secondary)]";
+  }
+}

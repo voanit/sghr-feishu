@@ -36,7 +36,7 @@ import {
 import { useAuth } from "@/lib/auth";
 import { cleanPersonName, formatRelative } from "@/lib/format";
 import { PERM } from "@/lib/roles";
-import { STAGE_OPTIONS, stageBadgeClass } from "@/lib/stage";
+import { STAGE_OPTIONS, stageBadgeClass, stageDotClass } from "@/lib/stage";
 
 type TalentDetail = {
   id: string;
@@ -479,7 +479,7 @@ export function TalentDetail() {
                   className="w-[132px] [&>button]:h-8 [&>button]:rounded-md [&>button]:px-2.5 [&>button]:text-[12px]"
                   trailing={
                     <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${stageBadgeClass(c.stage)}`}
+                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${stageDotClass(c.stage)}`}
                       aria-hidden="true"
                     />
                   }

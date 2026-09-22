@@ -1,7 +1,7 @@
 """简历应聘岗位解析后的岗位创建与复用。
 
 简历文件名中的 ``job_title`` 是候选人的真实应聘岗位，不是人才分组。本服务按
-租户和组织范围复用同名岗位；没有可复用岗位时创建一个待完善的草稿岗位。
+租户和组织范围复用同名岗位；没有可复用岗位时创建一个招聘中的待完善岗位。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def resolve_application_job(
     org_unit_id: str | None,
     actor_user_id: str | None = None,
 ) -> Job | None:
-    """按简历岗位名返回真实岗位；不存在时创建草稿岗位。
+    """按简历岗位名返回真实岗位；不存在时创建招聘中的待完善岗位。
 
     有组织归属时优先复用同组织岗位，其次复用租户共享岗位；不会把候选人关联到
     其他组织的同名岗位。没有岗位名时返回 ``None``。
@@ -43,14 +43,13 @@ def resolve_application_job(
     if job is not None:
         return job
 
-    # 文件名只能提供岗位名称，职责、技能与等级需 HR 在岗位页补充后再提交审批。
+    # 简历自动创建的岗位立即进入招聘中；职责、技能与等级由 HR 后续补充。
     job = Job(
         tenant_id=tenant_id,
         org_unit_id=org_unit_id,
         title=title,
         level="intermediate",
-        # 信息只有岗位名，先暂停，避免在 JD 未完善前进入全量 AI 匹配。
-        status="paused",
+        status="open",
         description="",
         skills=[],
         created_by=actor_user_id,

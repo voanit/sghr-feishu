@@ -11,7 +11,7 @@
 - ``job_title`` / ``city`` / ``salary`` / ``work_years`` 来自简历文件名解析
   (见 ``resume_parser.parse_filename_meta``);候选人行存「最近一次上传」的画像,
   每份简历自己的画像落在 ``resumes`` 行上,互不覆盖证据。
-- ``job_title`` 同时解析为真实 ``Job``；同名岗位不存在时创建待完善草稿岗位，
+- ``job_title`` 同时解析为真实 ``Job``；同名岗位不存在时创建招聘中的待完善岗位，
   候选人记录最近一份简历对应的 ``applied_job_id``。
 """
 from __future__ import annotations

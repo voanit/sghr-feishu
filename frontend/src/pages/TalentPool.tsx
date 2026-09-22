@@ -15,6 +15,7 @@ import {
   STAGE_LABEL,
   STAGE_OPTIONS,
   stageBadgeClass,
+  stageDotClass,
 } from "@/lib/stage";
 import { usePagedQuery, PAGE_SIZE, type Page } from "@/lib/usePagedQuery";
 
@@ -119,12 +120,13 @@ export function TalentPool() {
   });
 
   const handleDelete = async (t: TalentItem) => {
-    await confirm({
+    const confirmed = await confirm({
       title: "删除候选人?",
       description: `将删除「${t.name}」及其名下 ${t.resume_count} 份简历、面试与备注,此操作不可恢复。`,
       confirmLabel: "删除",
       tone: "danger",
     });
+    if (!confirmed) return;
     deleteTalent.mutate(t.id);
   };
 
@@ -401,7 +403,7 @@ export function TalentPool() {
                             className="w-[112px]"
                             trailing={
                               <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${stageBadgeClass(t.stage)}`}
+                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${stageDotClass(t.stage)}`}
                                 aria-hidden="true"
                               />
                             }
