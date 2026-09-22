@@ -358,29 +358,54 @@ def create_round(
         group = db.get(WeComInternalGroup, body.group_id)
         if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
             raise HTTPException(400, "内部面试群不存在或已停用")
-    r = InterviewRound(
-        tenant_id=current.tenant_id,
-        candidate_id=candidate_id,
-        job_id=job_id,
-        stage=body.stage,
-        round_no=body.round_no,
-        scheduled_at=scheduled_at,
-        scheduled_end_at=scheduled_end_at,
-        location=body.location.strip() if body.location else None,
-        meeting_url=body.meeting_url.strip() if body.meeting_url else None,
-        meeting_no=body.meeting_no.strip() if body.meeting_no else None,
-        notify_email=(body.notify_email or cand.display_email or "").strip() or None,
-        group_id=body.group_id,
-        # 新排期由 WorkBuddy 使用当前用户企微身份创建，旧自建应用只负责历史日程。
-        calendar_status="not_requested",
-        calendar_source=None,
-        calendar_operation_id=None,
-        calendar_operation_started_at=None,
-        group_notify_status="queued" if body.notify_group else "not_requested",
-        candidate_email_status="queued" if body.notify_candidate_email else "not_requested",
-        created_by=current.id,
+    r = db.scalar(
+        select(InterviewRound).where(
+            InterviewRound.tenant_id == current.tenant_id,
+            InterviewRound.candidate_id == candidate_id,
+            InterviewRound.job_id == job_id,
+            InterviewRound.stage == body.stage,
+        )
     )
-    db.add(r)
+    if r is not None and r.status != "cancelled":
+        raise HTTPException(409, "该候选人此岗位此阶段已有轮次")
+    if r is None:
+        r = InterviewRound(
+            tenant_id=current.tenant_id,
+            candidate_id=candidate_id,
+            job_id=job_id,
+            stage=body.stage,
+            created_by=current.id,
+        )
+        db.add(r)
+    else:
+        # 数据库限制同岗位同阶段只有一条记录，重新排期时复用已取消轮次并清除旧结果。
+        r.interview_id = None
+        r.score = None
+        r.summary = None
+        r.notification_attempts = 0
+        r.notification_last_attempt_at = None
+        r.wecom_schedule_id_encrypted = None
+
+    r.round_no = body.round_no
+    r.status = "pending"
+    r.scheduled_at = scheduled_at
+    r.scheduled_end_at = scheduled_end_at
+    r.location = body.location.strip() if body.location else None
+    r.meeting_url = body.meeting_url.strip() if body.meeting_url else None
+    r.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    r.notify_email = (body.notify_email or cand.display_email or "").strip() or None
+    r.group_id = body.group_id
+    # 新排期由 WorkBuddy 使用当前用户企微身份创建，旧自建应用只负责历史日程。
+    r.calendar_status = "not_requested"
+    r.calendar_source = None
+    r.calendar_operation_id = None
+    r.calendar_operation_started_at = None
+    r.calendar_error = None
+    r.group_notify_status = "queued" if body.notify_group else "not_requested"
+    r.group_notify_error = None
+    r.candidate_email_status = "queued" if body.notify_candidate_email else "not_requested"
+    r.candidate_email_error = None
+    r.updated_at = _utcnow_naive()
     try:
         db.commit()
     except IntegrityError:
@@ -549,6 +574,16 @@ def retry_round_notification(
     candidate = db.get(Candidate, round_row.candidate_id)
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    if round_row.status != "pending":
+        raise HTTPException(409, "当前轮次不能重试排期通知")
+    if not any(
+        notify_status == "failed"
+        for notify_status in (
+            round_row.group_notify_status,
+            round_row.candidate_email_status,
+        )
+    ):
+        raise HTTPException(409, "没有失败的通知可重试")
     for status_field, error_field in (
         ("group_notify_status", "group_notify_error"),
         ("candidate_email_status", "candidate_email_error"),

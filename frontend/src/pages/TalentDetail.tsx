@@ -1604,9 +1604,17 @@ function RoundsCard({
                   </span>
                 )}
               </div>
-              {canWrite && r.status === "pending" && (
-                <button type="button" onClick={() => notifyAction.mutate({ id: r.id, action: "notify" })} className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0">重试通知</button>
-              )}
+              {canWrite &&
+                r.status === "pending" &&
+                [r.candidate_email_status, r.group_notify_status].includes("failed") && (
+                  <button
+                    type="button"
+                    onClick={() => notifyAction.mutate({ id: r.id, action: "notify" })}
+                    className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0"
+                  >
+                    重试通知
+                  </button>
+                )}
               {canWrite && ["pending", "scheduled"].includes(r.status) && (
                 <button type="button" onClick={() => {
                   setEditingRoundId(r.id);

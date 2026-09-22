@@ -289,3 +289,93 @@ def test_cancel_workbuddy_calendar_requires_manual_wecom_action(
     assert cancelled.json()["status"] == "cancelled"
     assert cancelled.json()["calendar_status"] == "success"
     assert cancelled.json()["calendar_error"] == "该日程由 WorkBuddy 创建，请在企业微信中取消"
+
+
+def test_cancelled_round_can_be_scheduled_again(client, context, monkeypatch, db_session):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert created.status_code == 201
+    cancelled = client.post(
+        f"/api/rounds/{created.json()['id']}/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    scheduled_again = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+
+    assert scheduled_again.status_code == 201, scheduled_again.text
+    assert scheduled_again.json()["id"] == created.json()["id"]
+    assert scheduled_again.json()["status"] == "scheduled"
+    db_session.expire_all()
+    assert db_session.get(InterviewRound, created.json()["id"]).status == "scheduled"
+
+
+def test_retry_requires_failed_notification(client, context, monkeypatch):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    payload = _payload(group.id)
+    payload["notify_candidate_email"] = False
+    payload["notify_group"] = False
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "pending"
+
+    retried = client.post(
+        f"/api/rounds/{created.json()['id']}/notify",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert retried.status_code == 409
+    assert retried.json()["detail"] == "没有失败的通知可重试"
+
+
+def test_retry_resends_failed_notification(client, context, monkeypatch, db_session):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    sent: list[str] = []
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: sent.append("email"))
+    payload = _payload(group.id)
+    payload["notify_candidate_email"] = False
+    payload["notify_group"] = False
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+    assert created.status_code == 201
+    round_row = db_session.get(InterviewRound, created.json()["id"])
+    assert round_row is not None
+    round_row.candidate_email_status = "failed"
+    round_row.candidate_email_error = "模拟首次发送失败"
+    db_session.commit()
+
+    retried = client.post(
+        f"/api/rounds/{round_row.id}/notify",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "scheduled"
+    assert retried.json()["candidate_email_status"] == "success"
+    assert sent == ["email"]
