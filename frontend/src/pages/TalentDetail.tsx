@@ -565,28 +565,6 @@ export function TalentDetail() {
             qc={qc}
           />
 
-          <Section
-            icon={FileText}
-            title="简历版本"
-            action={
-              <Link
-                to={c.resumes[0] ? `/resumes?resumeId=${encodeURIComponent(c.resumes[0].id)}` : "/resumes"}
-                className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
-              >
-                查看简历库
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </Link>
-            }
-          >
-            <ResumeVersionsContent
-              resumes={c.resumes}
-              dlId={dlId}
-              dlErr={dlErr}
-              onPreview={handlePreview}
-              onDownload={handleDownload}
-            />
-          </Section>
-
           <Section icon={Video} title="面试历史">
             {c.interviews.length === 0 ? (
               <Empty
@@ -1489,6 +1467,7 @@ function RoundsCard({
   const [notifyCandidate, setNotifyCandidate] = useState(true);
   const [notifyGroup, setNotifyGroup] = useState(true);
   const [editingRoundId, setEditingRoundId] = useState<string | null>(null);
+  const [endingRoundId, setEndingRoundId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const { data: groups = [] } = useQuery<WeComGroup[]>({
     queryKey: ["wecom-groups", "enabled"],
@@ -1555,7 +1534,13 @@ function RoundsCard({
     onError: (e) => setActionError(e instanceof ApiError ? e.message : "通知操作失败"),
   });
   const updateStatus = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) =>
+    mutationFn: ({
+      id,
+      status,
+    }: {
+      id: string;
+      status: "in_progress" | "passed" | "failed";
+    }) =>
       fetchJSON<Round>(`/api/rounds/${id}`, {
         method: "PUT",
         body: JSON.stringify({ status }),
@@ -1563,10 +1548,14 @@ function RoundsCard({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      setEndingRoundId(null);
+      setActionError(null);
     },
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "面试状态更新失败"),
   });
 
   const ordered = ["initial", "second", "final"];
+  const endingRound = rounds.find((round) => round.id === endingRoundId);
 
   return (
     <Section icon={Video} title="面试轮次">
@@ -1581,80 +1570,114 @@ function RoundsCard({
           {rounds.map((r) => (
             <li
               key={r.id}
-              className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]"
+              className="flex flex-col gap-3 p-4 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)] sm:flex-row sm:items-center"
             >
-              <span className="px-2 py-0.5 rounded text-[12px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+              <span className="self-start px-2.5 py-1 rounded text-[13px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
                 {ROUND_STAGE_LABEL[r.stage] ?? r.stage}
               </span>
-              <div className="flex-1 flex flex-col gap-0.5 min-w-0">
-                <span className="text-[13px] text-[var(--color-text-primary)] font-body">
+              <div className="flex-1 flex flex-col gap-1 min-w-0">
+                <span className="text-[15px] font-medium text-[var(--color-text-primary)] font-body">
                   第 {r.round_no} 轮
                 </span>
-                <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
+                <span className="text-sm text-[var(--color-text-secondary)] font-body">
                   {ROUND_STATUS_LABEL[r.status] ?? r.status}
                   {r.scheduled_at && ` · ${new Date(r.scheduled_at).toLocaleString("zh-CN")}`}
                   {r.score !== null && ` · 评分 ${r.score}`}
                 </span>
-                <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
+                <span className="text-[13px] text-[var(--color-text-tertiary)] font-body">
                   邮件 {roundNotifyLabel(r.candidate_email_status)} · 日程 {calendarStatusLabel(r.calendar_status)} · 群通知 {roundNotifyLabel(r.group_notify_status)}
                 </span>
                 {(r.candidate_email_error || r.calendar_error || r.group_notify_error) && (
-                  <span className="text-[12px] text-[var(--color-danger)] font-body">
+                  <span className="text-[13px] text-[var(--color-danger)] font-body">
                     {r.candidate_email_error || r.calendar_error || r.group_notify_error}
                   </span>
                 )}
               </div>
-              {canWrite &&
-                r.status === "pending" &&
-                [r.candidate_email_status, r.group_notify_status].includes("failed") && (
-                  <button
-                    type="button"
-                    onClick={() => notifyAction.mutate({ id: r.id, action: "notify" })}
-                    className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0"
-                  >
-                    重试通知
-                  </button>
-                )}
-              {canWrite && ["pending", "scheduled"].includes(r.status) && (
-                <button type="button" onClick={() => {
-                  setEditingRoundId(r.id);
-                  setJobId(r.job_id);
-                  setScheduledAt(r.scheduled_at?.slice(0, 16) ?? "");
-                  setScheduledEndAt(r.scheduled_end_at?.slice(0, 16) ?? "");
-                  setLocation(r.location ?? "");
-                  setMeetingUrl(r.meeting_url ?? "");
-                  setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
-                  setGroupId(r.group_id ?? "");
-                  setNotifyCandidate(r.candidate_email_status !== "not_requested");
-                  setNotifyGroup(r.group_notify_status !== "not_requested");
-                  setOpen(true);
-                }} className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0">改期</button>
+              {canWrite && ["pending", "scheduled", "in_progress"].includes(r.status) && (
+                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                  {r.status === "pending" &&
+                    [r.candidate_email_status, r.group_notify_status].includes("failed") && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setActionError(null);
+                          notifyAction.mutate({ id: r.id, action: "notify" });
+                        }}
+                        disabled={notifyAction.isPending}
+                        className="px-3 py-2"
+                      >
+                        重试通知
+                      </Button>
+                    )}
+                  {["pending", "scheduled"].includes(r.status) && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setActionError(null);
+                        setEditingRoundId(r.id);
+                        setJobId(r.job_id);
+                        setScheduledAt(r.scheduled_at?.slice(0, 16) ?? "");
+                        setScheduledEndAt(r.scheduled_end_at?.slice(0, 16) ?? "");
+                        setLocation(r.location ?? "");
+                        setMeetingUrl(r.meeting_url ?? "");
+                        setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
+                        setGroupId(r.group_id ?? "");
+                        setNotifyCandidate(r.candidate_email_status !== "not_requested");
+                        setNotifyGroup(r.group_notify_status !== "not_requested");
+                        setOpen(true);
+                      }}
+                      className="px-3 py-2"
+                    >
+                      改期
+                    </Button>
+                  )}
+                  {["pending", "scheduled"].includes(r.status) && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        setActionError(null);
+                        notifyAction.mutate({ id: r.id, action: "cancel" });
+                      }}
+                      disabled={notifyAction.isPending}
+                      className="px-3 py-2 text-[var(--color-danger)]"
+                    >
+                      取消面试
+                    </Button>
+                  )}
+                  {/* 已排期必须由 HR 手动开始，进入面试中后才能登记最终结果。 */}
+                  {r.status === "scheduled" && (
+                    <Button
+                      onClick={() => {
+                        setActionError(null);
+                        updateStatus.mutate({ id: r.id, status: "in_progress" });
+                      }}
+                      disabled={updateStatus.isPending}
+                      className="px-4 py-2"
+                    >
+                      开始面试
+                    </Button>
+                  )}
+                  {r.status === "in_progress" && (
+                    <Button
+                      onClick={() => {
+                        setActionError(null);
+                        setEndingRoundId(r.id);
+                      }}
+                      className="px-4 py-2"
+                    >
+                      结束面试
+                    </Button>
+                  )}
+                </div>
               )}
-              {canWrite && ["pending", "scheduled"].includes(r.status) && (
-                <button type="button" onClick={() => notifyAction.mutate({ id: r.id, action: "cancel" })} className="text-[12px] text-[var(--color-danger)] hover:underline shrink-0">取消</button>
-              )}
-              {canWrite && r.status === "scheduled" && (
-                <button
-                  type="button"
-                  onClick={() => updateStatus.mutate({ id: r.id, status: "in_progress" })}
-                  className="text-[12px] text-[var(--color-text-primary)] hover:underline shrink-0"
-                >
-                  开始
-                </button>
-              )}
-              {canWrite &&
-                (r.status === "in_progress" || r.status === "scheduled") && (
-                  <button
-                    type="button"
-                    onClick={() => updateStatus.mutate({ id: r.id, status: "passed" })}
-                    className="text-[12px] text-[var(--color-success)] hover:underline shrink-0"
-                  >
-                    通过
-                  </button>
-                )}
             </li>
           ))}
         </ul>
+      )}
+      {actionError && !open && !endingRoundId && (
+        <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+          {actionError}
+        </div>
       )}
       {canWrite && (
         <Button variant="secondary" onClick={() => {
@@ -1747,6 +1770,48 @@ function RoundsCard({
               disabled={!jobId || createRound.isPending || reschedule.isPending}
             >
               {createRound.isPending || reschedule.isPending ? "处理中…" : editingRoundId ? "保存并重新通知" : "创建并发送通知"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+      <Modal
+        open={!!endingRoundId}
+        onClose={() => setEndingRoundId(null)}
+        title="结束面试"
+        description={
+          endingRound
+            ? `${ROUND_STAGE_LABEL[endingRound.stage] ?? endingRound.stage} · 第 ${endingRound.round_no} 轮`
+            : undefined
+        }
+        width={440}
+      >
+        <div className="flex flex-col gap-5 pb-4">
+          <p className="text-sm text-[var(--color-text-secondary)] font-body">
+            请选择本轮面试结果，提交后轮次将结束。
+          </p>
+          {actionError && (
+            <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">
+              {actionError}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Button
+              variant="secondary"
+              onClick={() =>
+                endingRoundId && updateStatus.mutate({ id: endingRoundId, status: "failed" })
+              }
+              disabled={updateStatus.isPending}
+              className="text-[var(--color-danger)]"
+            >
+              面试未通过
+            </Button>
+            <Button
+              onClick={() =>
+                endingRoundId && updateStatus.mutate({ id: endingRoundId, status: "passed" })
+              }
+              disabled={updateStatus.isPending}
+            >
+              {updateStatus.isPending ? "提交中…" : "面试通过"}
             </Button>
           </div>
         </div>
