@@ -1,7 +1,7 @@
 ---
 name: shiguang-hr-workbench
 description: 当用户要求打开拾光招聘工作台、查询招聘总览、候选人、岗位、全部或历史面试、查看今日面试、安排或改期面试、创建企业微信日程，或发送面试邀请及 Offer 邮件时使用。
-version: 2.2.0
+version: 2.3.0
 display_name: "拾光招聘工作台"
 visibility: "private"
 agent_created: true
@@ -67,7 +67,7 @@ agent_created: true
 3. `round_status="cancelled"` 或 `calendar_status` 不属于 `not_requested`、`queued`、`failed` 时停止创建并展示当前可读状态。
 4. 调用 `prepare_interview_calendar(round_id)`。
 5. 返回 `already_created=true` 时停止，不调用企业微信创建。
-6. 后续日程主题、描述、起止时间、地点、登录人和需求人信息全部只使用 prepare 返回值。
+6. 后续日程主题、描述、起止时间、地点、登录人和参与人邮箱全部只使用 prepare 返回值。
 
 prepare 的起止时间是带 `Z` 的 UTC 时刻。传给企微 CLI 前必须先解析为 UTC，再转换成 WorkBuddy 所在系统的业务时区，最后格式化成 `YYYY-MM-DD HH:mm:ss` 墙上时间；禁止直接删除 `Z` 或把 UTC 数字原样当成本地时间。工作台展示、忙闲查询和创建必须复用同一组转换结果。系统时区无法确定时停止并回写 `failed`，不得猜时区。
 
@@ -89,20 +89,20 @@ prepare 的起止时间是带 `Z` 的 UTC 时刻。传给企微 CLI 前必须先
 
 CLI 缺失、版本不足或未授权时停止并回写 `failed`；不得自动安装、初始化授权或输出凭据。身份不一致时立即停止并回写 `failed`，错误摘要使用“当前企业微信授权身份与 freeaihr 绑定不一致”。任何面向用户的文字都不得显示 `userid`。
 
-### 3. 解析岗位需求人
+### 3. 解析日程参与人
 
-对 prepare 返回的每位需求人逐一处理：
+以 prepare 返回的 `attendee_emails` 作为本次日程参与人的唯一来源，先按去空格、大小写不敏感去重，并删除与 `current_user_email` 相同的邮箱（当前用户是组织者，不重复加入参与人）。然后逐一处理剩余邮箱：
 
-- 已有 `wecom_userid`：直接内部使用，不再搜索。
-- 没有 `wecom_userid`：必须同时有姓名和邮箱；按姓名调用通讯录搜索，再对返回邮箱做去空格、大小写不敏感的完整相等匹配。
-- 邮箱唯一匹配：内部使用该成员 `userid`，并把 `{owner_id, wecom_userid}` 放入本次 `resolved_owners`。
-- 缺少邮箱、0 个匹配或多个匹配：停止，不让用户凭姓名猜人，并回写 `failed`。
+- 邮箱与 prepare 的某位岗位面试官邮箱一致，且该面试官已有 `wecom_userid`：直接内部使用，不再搜索。
+- 其他邮箱：按完整邮箱调用通讯录搜索，再对返回邮箱做去空格、大小写不敏感的完整相等匹配。
+- 邮箱唯一匹配：内部使用该成员 `userid`；只有该邮箱来自岗位面试官且原来没有绑定时，才把 `{owner_id, wecom_userid}` 放入本次 `resolved_owners`。
+- 0 个匹配或多个匹配：停止，不让用户凭姓名猜人，并回写 `failed`。
 
-不得覆盖已绑定需求人的账号，也不得把不属于当前岗位的人员写回 freeaihr。
+手工增加的邮箱只参与本次日程，不写回岗位面试官；不得覆盖已绑定面试官的账号，也不得把不属于当前岗位的人员写回 freeaihr。候选人邮箱绝不参与解析。
 
 ### 4. 查询忙闲
 
-1. 查询对象必须包含当前授权人和全部需求人；去重后按 `[{"userid": "..."}]` 对象数组传入。
+1. 查询对象必须包含当前授权人和上一步解析出的全部参与人；去重后按 `[{"userid": "..."}]` 对象数组传入。
 2. 查询窗口严格使用 prepare 返回并按上述规则转换后的开始和结束时间，不改变对应时刻。
 3. `min_duration_minutes` 使用本次面试完整时长，至少为 1 分钟。
 4. 只有返回的空闲时段完整覆盖目标区间，且 `available_count == total_count` 时，才视为无冲突。
@@ -119,7 +119,7 @@ CLI 缺失、版本不足或未授权时停止并回写 `failed`；不得自动�
 按 `wecom-unified` 当前日程创建规范调用 `wecom-cli calendar schedules create`：
 
 - `subject`、`description`、`begin_time`、`end_time`、`location` 只来自 prepare。
-- `attendees` 只包含岗位需求人的 `userid` 对象数组。
+- `attendees` 只包含从 `attendee_emails` 解析出的成员 `userid` 对象数组。
 - 当前授权人是组织者，不得重复加入 `attendees`。
 - 候选人绝不加入 `attendees`，只允许出现在主题和描述中。
 - 首版不预订会议室；prepare 的 `location` 仅作为现有排期的文本地点，不推导或编造 `meeting_room_id`。

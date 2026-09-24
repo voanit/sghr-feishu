@@ -13,7 +13,7 @@ from app.domain.models import Candidate, Job, Offer, SMTPAccount, Tenant
 from app.infra.crypto import decrypt, encrypt
 from app.infra.invite_tokens import generate_invite_token, hash_invite_token
 from app.infra.storage import build_object_store
-from app.services.email_templates import render_template
+from app.services.email_templates import recruitment_contact_values, render_template
 
 
 def public_origin() -> str:
@@ -51,6 +51,12 @@ def prepare_offer_document(
     )
     offer.recipient_email = recipient
     sender_name = (smtp.from_name if smtp else "") or f"{tenant.name} 招聘小组"
+    contact_values = recruitment_contact_values(
+        db,
+        tenant_id=offer.tenant_id,
+        created_by=offer.created_by,
+        fallback_name=sender_name,
+    )
     values = {
         "candidate_name": candidate.name,
         "job_title": job.title,
@@ -62,6 +68,7 @@ def prepare_offer_document(
         "expires_at": offer.response_expires_at.strftime("%Y-%m-%d %H:%M"),
         "sender_name": sender_name,
         "note": offer.note or "",
+        **contact_values,
     }
     rendered = render_template(db, offer.tenant_id, "offer", values)
     offer.subject_snapshot = rendered.subject

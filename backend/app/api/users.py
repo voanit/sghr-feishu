@@ -88,6 +88,23 @@ class PatchUserIn(BaseModel):
     org_unit_id: str | None = None
 
 
+class RecruitmentContactIn(BaseModel):
+    contact_name: str | None = Field(default=None, max_length=64)
+    contact_phone: str | None = Field(default=None, max_length=32)
+
+    @field_validator("contact_name", "contact_phone")
+    @classmethod
+    def _strip_contact(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class RecruitmentContactOut(BaseModel):
+    contact_name: str | None
+    contact_phone: str | None
+
+
 class ResetPasswordOut(BaseModel):
     new_password: str = Field(..., description="一次性明文密码")
 
@@ -136,6 +153,50 @@ def _validate_org_unit_id(
 
 
 # ---- endpoints ----
+
+
+@router.get("/me/contact", response_model=RecruitmentContactOut)
+def get_recruitment_contact(
+    current: User = Depends(get_current_user),
+) -> RecruitmentContactOut:
+    """读取当前招聘人员自己的候选人邮件联系人信息。"""
+    return RecruitmentContactOut(
+        contact_name=current.contact_name,
+        contact_phone=current.contact_phone,
+    )
+
+
+@router.put("/me/contact", response_model=RecruitmentContactOut)
+def update_recruitment_contact(
+    body: RecruitmentContactIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> RecruitmentContactOut:
+    """仅修改当前用户的招聘联系人信息，供其创建的候选人邮件使用。"""
+    before = {
+        "contact_name": current.contact_name,
+        "contact_phone": current.contact_phone,
+    }
+    current.contact_name = body.contact_name
+    current.contact_phone = body.contact_phone
+    after = {
+        "contact_name": current.contact_name,
+        "contact_phone": current.contact_phone,
+    }
+    if before != after:
+        write_audit(
+            db,
+            actor=current,
+            entity_type="user",
+            entity_id=current.id,
+            action="update_recruitment_contact",
+            detail={"before": before, "after": after},
+            request=request,
+        )
+        db.commit()
+        db.refresh(current)
+    return RecruitmentContactOut(**after)
 
 
 @router.get("/", response_model=list[UserOut])

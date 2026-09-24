@@ -35,7 +35,7 @@ from app.infra.crypto import decrypt
 from app.infra.db import SessionLocal
 from app.infra.invite_tokens import hash_invite_token
 from app.integrations.email.smtp_sender import SMTPSendError, send_email
-from app.services.email_templates import render_template
+from app.services.email_templates import recruitment_contact_values, render_template
 from app.services.offer_delivery import prepare_offer_document
 from app.workers.celery_app import celery_app
 
@@ -213,6 +213,13 @@ def send_invite_email(
         if not job or not cand:
             return fail("missing_relations", "面试关联的候选人或岗位不存在")
 
+        sender_name = smtp.from_name or "拾光伴学招聘团队"
+        contact_values = recruitment_contact_values(
+            db,
+            tenant_id=interview.tenant_id,
+            created_by=interview.created_by,
+            fallback_name=sender_name,
+        )
         rendered = render_template(
             db,
             interview.tenant_id,
@@ -229,7 +236,8 @@ def send_invite_email(
                 if interview.modality == "voice"
                 else "文字 AI 面试",
                 "interview_details": "候选人通过专属链接在线完成答题。",
-                "sender_name": smtp.from_name or "拾光HR 招聘小组",
+                "sender_name": sender_name,
+                **contact_values,
             },
         )
         try:

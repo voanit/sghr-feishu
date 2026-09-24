@@ -25,6 +25,7 @@ type JobStatus = "open" | "paused" | "closed";
 type Owner = {
   id: string;
   name: string;
+  title: string | null;
   wecom_userid: string | null;
   email: string | null;
   phone: string | null;
@@ -83,13 +84,14 @@ export function JobDetail() {
   >(null);
   const [statusMenu, setStatusMenu] = useState(false);
 
-  // EPIC-08 需求人管理
+  // 复用原需求人数据维护岗位面试官，接口路径保持兼容。
   const [ownerModal, setOwnerModal] = useState<{
     mode: "create" | "edit";
-    owner?: { id: string; name: string; wecom_userid?: string | null; email?: string | null; phone?: string | null };
+    owner?: Owner;
   } | null>(null);
   const [ownerForm, setOwnerForm] = useState({
     name: "",
+    title: "",
     wecom_userid: "",
     email: "",
     phone: "",
@@ -124,7 +126,7 @@ export function JobDetail() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["job", id, "owners"] });
       setOwnerModal(null);
-      setOwnerForm({ name: "", wecom_userid: "", email: "", phone: "" });
+      setOwnerForm({ name: "", title: "", wecom_userid: "", email: "", phone: "" });
     },
   });
 
@@ -368,32 +370,32 @@ export function JobDetail() {
         )}
       </div>
 
-      {/* 需求人 */}
+      {/* 面试官信息 */}
       <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[var(--color-text-tertiary)]" />
             <h3 className="font-heading font-semibold text-base text-[var(--color-text-primary)]">
-              需求人
+              面试官信息
             </h3>
           </div>
           <Button
             variant="secondary"
             onClick={() => {
               setOwnerModal({ mode: "create" });
-              setOwnerForm({ name: "", wecom_userid: "", email: "", phone: "" });
+              setOwnerForm({ name: "", title: "", wecom_userid: "", email: "", phone: "" });
             }}
           >
-            + 新增需求人
+            + 新增面试官
           </Button>
         </div>
         <p className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-          仅维护当前岗位的需求人；新建后自动归属本岗位，移除不会影响其他岗位。
+          岗位面试官会默认加入日程；填写的岗位/职务会汇总到候选人面试邮件。
         </p>
         <div className="flex flex-wrap gap-2">
           {jobOwnersLoading ? (
             <span className="text-[13px] text-[var(--color-text-tertiary)] font-body">
-              加载需求人…
+              加载面试官…
             </span>
           ) : (
             (jobOwners ?? []).map((owner) => (
@@ -403,6 +405,9 @@ export function JobDetail() {
               >
                 <Check className="w-3.5 h-3.5 text-[var(--color-success)]" />
                 {owner.name}
+                {owner.title && (
+                  <span className="text-[var(--color-text-tertiary)]">· {owner.title}</span>
+                )}
                 <span className="w-px h-3 bg-[var(--color-border-subtle)]" />
                 <button
                   type="button"
@@ -410,13 +415,14 @@ export function JobDetail() {
                     setOwnerModal({ mode: "edit", owner });
                     setOwnerForm({
                       name: owner.name,
+                      title: owner.title ?? "",
                       wecom_userid: owner.wecom_userid ?? "",
                       email: owner.email ?? "",
                       phone: owner.phone ?? "",
                     });
                   }}
                   className="text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
-                  title="编辑当前岗位需求人"
+                  title="编辑当前岗位面试官"
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
@@ -444,23 +450,24 @@ export function JobDetail() {
           )}
           {!jobOwnersLoading && (jobOwners ?? []).length === 0 && (
             <span className="text-[13px] text-[var(--color-text-tertiary)] font-body">
-              当前岗位还没有需求人。点击「新增需求人」创建并自动关联。
+              当前岗位还没有面试官。点击「新增面试官」创建并自动关联。
             </span>
           )}
         </div>
       </div>
 
-      {/* 需求人新建/编辑弹窗 */}
+      {/* 面试官新建/编辑弹窗 */}
       {ownerModal && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
           <div className="bg-white rounded-2xl w-full max-w-[440px] p-6 flex flex-col gap-4 shadow-xl">
             <h3 className="font-heading font-semibold text-lg text-[var(--color-text-primary)]">
-              {ownerModal.mode === "edit" ? "编辑需求人" : "新增需求人"}
+              {ownerModal.mode === "edit" ? "编辑面试官" : "新增面试官"}
             </h3>
             <div className="flex flex-col gap-3">
-              <DetailField label="姓名" value={ownerForm.name} onChange={(v) => setOwnerForm((f) => ({ ...f, name: v }))} placeholder="如: 张需求" />
+              <DetailField label="姓名" value={ownerForm.name} onChange={(v) => setOwnerForm((f) => ({ ...f, name: v }))} placeholder="如：张老师" />
+              <DetailField label="面试官岗位/职务（可选）" value={ownerForm.title} onChange={(v) => setOwnerForm((f) => ({ ...f, title: v }))} placeholder="如：教研总监" />
               <DetailField label="企业微信账号（可选）" value={ownerForm.wecom_userid} onChange={(v) => setOwnerForm((f) => ({ ...f, wecom_userid: v }))} placeholder="不知道可留空，仅用于企业微信 @ 提醒" />
-              <DetailField label="邮箱（可选）" value={ownerForm.email} onChange={(v) => setOwnerForm((f) => ({ ...f, email: v }))} placeholder="仅用于接收 Offer 邮件" />
+              <DetailField label="邮箱（可选）" value={ownerForm.email} onChange={(v) => setOwnerForm((f) => ({ ...f, email: v }))} placeholder="用于加入企业微信面试日程" />
               <DetailField label="手机号" value={ownerForm.phone} onChange={(v) => setOwnerForm((f) => ({ ...f, phone: v }))} placeholder="可选" />
             </div>
             <div className="flex justify-end gap-2">

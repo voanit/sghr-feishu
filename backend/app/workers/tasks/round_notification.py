@@ -25,7 +25,6 @@ from app.integrations.wecom import (
     delete_schedule,
     send_webhook_markdown,
 )
-from app.services.email_templates import render_template
 from app.workers.celery_app import celery_app
 
 
@@ -40,6 +39,8 @@ def notify_interview_round(round_id: str, action: str = "schedule") -> dict[str,
         job = db.get(Job, round_row.job_id)
         if not candidate or not job:
             return {"ok": False, "reason": "missing_relations"}
+        if action != "cancel" and round_row.status == "cancelled":
+            return {"ok": False, "reason": "round_cancelled"}
         round_row.notification_attempts = (round_row.notification_attempts or 0) + 1
         round_row.notification_last_attempt_at = _now()
         db.commit()
@@ -61,17 +62,15 @@ def notify_interview_round(round_id: str, action: str = "schedule") -> dict[str,
             return _fail_all(db, round_row, "面试开始和结束时间不能为空")
 
         _notify_group(db, round_row, candidate, job, owners, stage_label)
-        _notify_candidate(db, round_row, candidate, job, stage_label)
-
-        requested = [
-            status
-            for status in (
-                round_row.group_notify_status,
-                round_row.candidate_email_status,
-            )
-            if status != "not_requested"
-        ]
-        if requested and all(status == "success" for status in requested):
+        requested = (
+            round_row.group_notify_status != "not_requested"
+            or round_row.candidate_email_status != "not_requested"
+        )
+        notifications_ready = (
+            round_row.group_notify_status in {"not_requested", "success"}
+            and round_row.candidate_email_status in {"not_requested", "draft"}
+        )
+        if requested and notifications_ready:
             round_row.status = "scheduled"
             candidate.stage = "scheduled"
             candidate.last_active_at = _now()
@@ -80,7 +79,7 @@ def notify_interview_round(round_id: str, action: str = "schedule") -> dict[str,
         round_row.updated_at = _now()
         db.commit()
         return {
-            "ok": bool(requested) and all(status == "success" for status in requested),
+            "ok": requested and notifications_ready,
             "calendar_status": round_row.calendar_status,
             "group_notify_status": round_row.group_notify_status,
             "candidate_email_status": round_row.candidate_email_status,
@@ -118,52 +117,56 @@ def _notify_group(db, round_row, candidate, job, owners, stage_label: str) -> No
     db.commit()
 
 
-def _notify_candidate(db, round_row, candidate, job, stage_label: str) -> None:
-    if round_row.candidate_email_status == "not_requested":
-        return
-    recipient = (round_row.notify_email or candidate.display_email or "").strip()
-    smtp = get_active_account(db, round_row.tenant_id)
-    config = _account_to_config(smtp) if smtp else None
-    if not recipient:
-        round_row.candidate_email_status = "failed"
-        round_row.candidate_email_error = "候选人没有可用的收件邮箱"
-        db.commit()
-        return
-    if not config:
-        round_row.candidate_email_status = "failed"
-        round_row.candidate_email_error = "当前租户未配置或未启用 SMTP"
-        db.commit()
-        return
-    rendered = render_template(
-        db,
-        round_row.tenant_id,
-        "interview_schedule",
-        {
-            "candidate_name": candidate.name,
-            "job_title": job.title,
-            "interview_stage": stage_label,
-            "start_time": round_row.scheduled_at.strftime("%Y-%m-%d %H:%M"),
-            "end_time": round_row.scheduled_end_at.strftime("%Y-%m-%d %H:%M"),
-            "location": round_row.location or "线上面试",
-            "meeting_url": round_row.meeting_url or "无",
-            "sender_name": smtp.from_name or "拾光HR 招聘小组",
-        },
-    )
+@celery_app.task(name="app.workers.tasks.round_notification.send_candidate_email")
+def send_candidate_email(round_id: str) -> dict[str, Any]:
+    """只发送 HR 已确认并落库的邮件快照，失败时原内容保持不变。"""
+    db = SessionLocal()
     try:
-        send_email(
-            config,
-            to=recipient,
-            subject=rendered.subject,
-            text=rendered.text,
-            html=rendered.html,
-        )
-        round_row.notify_email = recipient
-        round_row.candidate_email_status = "success"
+        round_row = db.get(InterviewRound, round_id)
+        if round_row is None:
+            return {"ok": False, "reason": "not_found"}
+        if round_row.status == "cancelled":
+            return {"ok": False, "reason": "round_cancelled"}
+        if round_row.candidate_email_status != "queued":
+            return {"ok": False, "reason": "invalid_status"}
+        round_row.notification_attempts = (round_row.notification_attempts or 0) + 1
+        round_row.notification_last_attempt_at = _now()
+        round_row.candidate_email_status = "sending"
         round_row.candidate_email_error = None
-    except SMTPSendError as exc:
-        round_row.candidate_email_status = "failed"
-        round_row.candidate_email_error = str(exc)[:2000]
-    db.commit()
+        db.commit()
+
+        recipient = (round_row.notify_email or "").strip()
+        subject = (round_row.candidate_email_subject or "").strip()
+        text = (round_row.candidate_email_text or "").strip()
+        smtp = get_active_account(db, round_row.tenant_id)
+        config = _account_to_config(smtp) if smtp else None
+        if not recipient or not subject or not text:
+            round_row.candidate_email_status = "failed"
+            round_row.candidate_email_error = "候选人邮件快照不完整"
+        elif not config:
+            round_row.candidate_email_status = "failed"
+            round_row.candidate_email_error = "当前租户未配置或未启用 SMTP"
+        else:
+            try:
+                send_email(
+                    config,
+                    to=recipient,
+                    subject=subject,
+                    text=text,
+                    html=round_row.candidate_email_html,
+                )
+                round_row.candidate_email_status = "success"
+                round_row.candidate_email_error = None
+            except SMTPSendError as exc:
+                round_row.candidate_email_status = "failed"
+                round_row.candidate_email_error = str(exc)[:2000]
+        db.commit()
+        return {
+            "ok": round_row.candidate_email_status == "success",
+            "candidate_email_status": round_row.candidate_email_status,
+        }
+    finally:
+        db.close()
 
 
 def _cancel_notifications(db, round_row, candidate, job, owners, stage_label: str) -> None:

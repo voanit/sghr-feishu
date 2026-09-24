@@ -155,6 +155,12 @@ def test_offer_prepare_generates_pdf(client, context, db_session):
 
 def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_session):
     _tenant, _admin, candidate, job, token = context
+    contact = client.put(
+        "/api/users/me/contact",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"contact_name": "陈老师", "contact_phone": "13800138003"},
+    )
+    assert contact.status_code == 200, contact.text
     offer = _create_offer(client, token, candidate, job)
     sent: list[dict] = []
     from app.workers.tasks import email as email_task
@@ -173,6 +179,9 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
     assert len(sent) == 1
     assert sent[0]["to"] == "candidate@example.com"
     assert sent[0]["attachments"][0][1].startswith(b"%PDF")
+    assert "联系人：陈老师" in sent[0]["text"]
+    assert "联系电话：13800138003" in sent[0]["text"]
+    assert "拾光文化是云鹏之道集团重点布局的子公司" in sent[0]["text"]
 
     db_session.expire_all()
     row = db_session.get(Offer, offer["id"])

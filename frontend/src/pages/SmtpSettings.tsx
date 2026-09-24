@@ -36,7 +36,13 @@ type SmtpAccount = {
 };
 
 type EmailTemplate = {
-  kind: "interview_invite" | "interview_schedule" | "offer";
+  kind:
+    | "interview_invite"
+    | "interview_schedule"
+    | "interview_schedule_initial"
+    | "interview_schedule_second"
+    | "interview_schedule_final"
+    | "offer";
   subject_template: string;
   text_template: string;
   html_template: string | null;
@@ -53,11 +59,17 @@ const PREVIEW_VALUES: Record<string, string> = {
   interview_mode: "远程 AI 面试",
   interview_details: "预计用时 30 分钟",
   sender_name: "拾光 HR",
+  contact_name: "王老师",
+  contact_phone: "13800138000",
   interview_stage: "复试",
   start_time: "2026-09-20 14:00",
   end_time: "2026-09-20 15:00",
+  interview_method: "线上",
   location: "线上会议室",
   meeting_url: "https://meeting.example.com/demo",
+  meeting_no: "123 456 789",
+  duration: "60分钟",
+  interviewer_title: "教研总监、学科负责人",
   salary: "20K/月",
   start_date: "2026-10-01",
   work_location: "北京市朝阳区 / 远程",
@@ -461,7 +473,9 @@ export function SmtpSettings() {
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <EmailTemplateEditor kind="interview_invite" title="远程 AI 面试邀请模板" />
-        <EmailTemplateEditor kind="interview_schedule" title="真人面试邀约模板" />
+        <EmailTemplateEditor kind="interview_schedule_initial" title="初试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule_second" title="复试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule_final" title="终试邀请模板" />
         <EmailTemplateEditor kind="offer" title="Offer 邮件模板" />
       </div>
     </main>

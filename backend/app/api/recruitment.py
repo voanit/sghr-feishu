@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -44,9 +44,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import get_current_user
 from app.domain.models import (
     Candidate,
-    Interview,
     InterviewRound,
-    InterviewSchedule,
     InterviewStage,
     Job,
     JobOwner,
@@ -68,13 +66,22 @@ from app.services.permissions import (
     get_org_scope,
     require_permission,
 )
+from app.services.round_email import prepare_candidate_email_draft
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["recruitment"])
 
 _ROUND_STAGES = ("initial", "second", "final")
-_ROUND_STATUSES = ("pending", "scheduled", "in_progress", "passed", "failed", "cancelled")
+_ROUND_STATUSES = (
+    "pending",
+    "scheduled",
+    "in_progress",
+    "passed",
+    "failed",
+    "no_show",
+    "cancelled",
+)
 _OFFER_STATUSES = ("draft", "sent", "accepted", "rejected", "expired")
 
 
@@ -89,11 +96,47 @@ def _parse_dt(v: datetime | None) -> datetime | None:
     return v.replace(tzinfo=None) if v else None
 
 
+def _normalize_attendee_emails(values: list[str] | None) -> list[str] | None:
+    if values is None:
+        return None
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        email = raw.strip().lower()
+        if not email or "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+            raise ValueError("日程参与人邮箱格式不合法")
+        if email not in seen:
+            seen.add(email)
+            normalized.append(email)
+    return normalized
+
+
+def _default_attendee_emails(
+    db: Session,
+    *,
+    current: User,
+    job_id: str,
+) -> list[str]:
+    """默认日程人员来自当前 HR 和岗位面试官邮箱，并按邮箱去重。"""
+    owner_emails = db.scalars(
+        select(JobOwner.email)
+        .join(JobOwnerLink, JobOwnerLink.owner_id == JobOwner.id)
+        .where(
+            JobOwnerLink.job_id == job_id,
+            JobOwner.tenant_id == current.tenant_id,
+            JobOwner.email.is_not(None),
+        )
+        .order_by(JobOwner.created_at.asc())
+    ).all()
+    return _normalize_attendee_emails([current.email, *owner_emails]) or []
+
+
 # ---------------------------- 需求人 ----------------------------
 
 
 class OwnerIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
+    title: str | None = Field(None, max_length=128)
     wecom_userid: str | None = Field(None, max_length=128)
     email: str | None = Field(None, max_length=256)
     phone: str | None = Field(None, max_length=64)
@@ -102,6 +145,7 @@ class OwnerIn(BaseModel):
 class OwnerOut(BaseModel):
     id: str
     name: str
+    title: str | None
     wecom_userid: str | None
     email: str | None
     phone: str | None
@@ -112,6 +156,7 @@ def _owner_out(o: JobOwner) -> OwnerOut:
     return OwnerOut(
         id=o.id,
         name=o.name,
+        title=o.title,
         wecom_userid=o.wecom_userid,
         email=o.email,
         phone=o.phone,
@@ -141,6 +186,7 @@ def create_owner(
     o = JobOwner(
         tenant_id=current.tenant_id,
         name=body.name.strip(),
+        title=body.title.strip() if body.title else None,
         wecom_userid=body.wecom_userid.strip() if body.wecom_userid else None,
         email=body.email.strip() if body.email else None,
         phone=body.phone.strip() if body.phone else None,
@@ -163,6 +209,7 @@ def update_owner(
     if not o or o.tenant_id != current.tenant_id:
         raise HTTPException(404, "需求人不存在")
     o.name = body.name.strip()
+    o.title = body.title.strip() if body.title else None
     o.wecom_userid = body.wecom_userid.strip() if body.wecom_userid else None
     o.email = body.email.strip() if body.email else None
     o.phone = body.phone.strip() if body.phone else None
@@ -265,10 +312,16 @@ class RoundIn(BaseModel):
     location: str | None = Field(None, max_length=256)
     meeting_url: str | None = Field(None, max_length=512)
     meeting_no: str | None = Field(None, max_length=64)
+    calendar_attendee_emails: list[str] | None = Field(None, max_length=100)
     notify_email: str | None = Field(None, max_length=256)
     group_id: str | None = Field(None, max_length=36)
     notify_candidate_email: bool = True
     notify_group: bool = True
+
+    @field_validator("calendar_attendee_emails")
+    @classmethod
+    def _validate_attendee_emails(cls, values: list[str] | None) -> list[str] | None:
+        return _normalize_attendee_emails(values)
 
 
 class RoundOut(BaseModel):
@@ -284,6 +337,7 @@ class RoundOut(BaseModel):
     location: str | None
     meeting_url: str | None
     meeting_no: str | None
+    calendar_attendee_emails: list[str]
     notify_email: str | None
     group_id: str | None
     calendar_status: str
@@ -296,9 +350,10 @@ class RoundOut(BaseModel):
     score: int | None
     summary: dict[str, Any] | None
     created_at: datetime
+    warning: str | None = None
 
 
-def _round_out(r: InterviewRound) -> RoundOut:
+def _round_out(r: InterviewRound, *, warning: str | None = None) -> RoundOut:
     return RoundOut(
         id=r.id,
         candidate_id=r.candidate_id,
@@ -312,6 +367,7 @@ def _round_out(r: InterviewRound) -> RoundOut:
         location=r.location,
         meeting_url=r.meeting_url,
         meeting_no=r.meeting_no,
+        calendar_attendee_emails=r.calendar_attendee_emails or [],
         notify_email=r.notify_email,
         group_id=r.group_id,
         calendar_status=r.calendar_status,
@@ -324,6 +380,7 @@ def _round_out(r: InterviewRound) -> RoundOut:
         score=r.score,
         summary=r.summary,
         created_at=r.created_at,
+        warning=warning,
     )
 
 
@@ -358,41 +415,64 @@ def create_round(
         group = db.get(WeComInternalGroup, body.group_id)
         if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
             raise HTTPException(400, "内部面试群不存在或已停用")
-    r = db.scalar(
+    existing_rounds = db.scalars(
         select(InterviewRound).where(
             InterviewRound.tenant_id == current.tenant_id,
             InterviewRound.candidate_id == candidate_id,
             InterviewRound.job_id == job_id,
             InterviewRound.stage == body.stage,
         )
-    )
-    if r is not None and r.status != "cancelled":
-        raise HTTPException(409, "该候选人此岗位此阶段已有轮次")
-    if r is None:
-        r = InterviewRound(
-            tenant_id=current.tenant_id,
-            candidate_id=candidate_id,
-            job_id=job_id,
-            stage=body.stage,
-            created_by=current.id,
+        .order_by(InterviewRound.created_at.asc())
+    ).all()
+    creator_names: dict[str, str] = {}
+    creator_ids = {round_row.created_by for round_row in existing_rounds if round_row.created_by}
+    if creator_ids:
+        creator_names = {
+            user.id: user.contact_name or user.email
+            for user in db.scalars(
+                select(User).where(
+                    User.tenant_id == current.tenant_id,
+                    User.id.in_(creator_ids),
+                )
+            ).all()
+        }
+    warning = None
+    if existing_rounds:
+        creators = list(
+            dict.fromkeys(
+                creator_names.get(round_row.created_by, "历史用户")
+                for round_row in existing_rounds
+            )
         )
-        db.add(r)
-    else:
-        # 数据库限制同岗位同阶段只有一条记录，重新排期时复用已取消轮次并清除旧结果。
-        r.interview_id = None
-        r.score = None
-        r.summary = None
-        r.notification_attempts = 0
-        r.notification_last_attempt_at = None
-        r.wecom_schedule_id_encrypted = None
+        warning = (
+            f"该候选人此岗位此阶段已有 {len(existing_rounds)} 个轮次，本次已继续创建；"
+            f"已有轮次创建人：{'、'.join(creators)}"
+        )
+    r = InterviewRound(
+        tenant_id=current.tenant_id,
+        candidate_id=candidate_id,
+        job_id=job_id,
+        stage=body.stage,
+        created_by=current.id,
+    )
+    db.add(r)
 
-    r.round_no = body.round_no
+    # 同岗位历史轮次共用连续编号，重复创建同一阶段也必须生成新编号。
+    r.round_no = max(
+        body.round_no,
+        max((round_row.round_no for round_row in existing_rounds), default=0) + 1,
+    )
     r.status = "pending"
     r.scheduled_at = scheduled_at
     r.scheduled_end_at = scheduled_end_at
     r.location = body.location.strip() if body.location else None
     r.meeting_url = body.meeting_url.strip() if body.meeting_url else None
     r.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    r.calendar_attendee_emails = (
+        body.calendar_attendee_emails
+        if body.calendar_attendee_emails is not None
+        else _default_attendee_emails(db, current=current, job_id=job.id)
+    )
     r.notify_email = (body.notify_email or cand.display_email or "").strip() or None
     r.group_id = body.group_id
     # 新排期由 WorkBuddy 使用当前用户企微身份创建，旧自建应用只负责历史日程。
@@ -403,14 +483,20 @@ def create_round(
     r.calendar_error = None
     r.group_notify_status = "queued" if body.notify_group else "not_requested"
     r.group_notify_error = None
-    r.candidate_email_status = "queued" if body.notify_candidate_email else "not_requested"
-    r.candidate_email_error = None
+    if body.notify_candidate_email:
+        prepare_candidate_email_draft(db, r, candidate=cand, job=job)
+    else:
+        r.candidate_email_status = "not_requested"
+        r.candidate_email_error = None
+        r.candidate_email_subject = None
+        r.candidate_email_text = None
+        r.candidate_email_html = None
     r.updated_at = _utcnow_naive()
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "该候选人此岗位此阶段已有轮次") from None
+        raise HTTPException(409, "面试轮次创建失败，请刷新后重试") from None
     db.refresh(r)
     try:
         from app.workers.tasks.round_notification import notify_interview_round
@@ -427,11 +513,11 @@ def create_round(
         db.commit()
         logger.warning("面试排期通知任务提交失败 round=%s err=%s", r.id, exc)
     db.refresh(r)
-    return _round_out(r)
+    return _round_out(r, warning=warning)
 
 
 class RoundUpdate(BaseModel):
-    status: Literal["in_progress", "passed", "failed"] | None = None
+    status: Literal["in_progress", "passed", "failed", "no_show"] | None = None
     score: int | None = Field(None, ge=0, le=100)
     summary: dict[str, Any] | None = None
     interview_id: str | None = None
@@ -443,10 +529,16 @@ class RoundScheduleIn(BaseModel):
     location: str | None = Field(None, max_length=256)
     meeting_url: str | None = Field(None, max_length=512)
     meeting_no: str | None = Field(None, max_length=64)
+    calendar_attendee_emails: list[str] | None = Field(None, max_length=100)
     notify_email: str | None = Field(None, max_length=256)
     group_id: str | None = Field(None, max_length=36)
     notify_candidate_email: bool = True
     notify_group: bool = True
+
+    @field_validator("calendar_attendee_emails")
+    @classmethod
+    def _validate_attendee_emails(cls, values: list[str] | None) -> list[str] | None:
+        return _normalize_attendee_emails(values)
 
 
 @router.put("/rounds/{round_id}", response_model=RoundOut)
@@ -463,15 +555,29 @@ def update_round(
     candidate = db.get(Candidate, r.candidate_id)
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    stage_change: tuple[str, str] | None = None
+    now = _utcnow_naive()
     if body.status is not None:
         r.status = body.status
+        if candidate:
+            # 轮次操作代表 HR 已确认的招聘结果，候选人顶部状态必须同步保持一致。
+            target_stage = {
+                "in_progress": "interviewing",
+                "passed": "passed",
+                "failed": "rejected",
+                "no_show": "rejected",
+            }[body.status]
+            if candidate.stage != target_stage:
+                stage_change = (candidate.stage, target_stage)
+                candidate.stage = target_stage
+                candidate.last_active_at = now
     if body.score is not None:
         r.score = body.score
     if body.summary is not None:
         r.summary = body.summary
     if body.interview_id is not None:
         r.interview_id = body.interview_id
-    r.updated_at = _utcnow_naive()
+    r.updated_at = now
     write_audit(
         db,
         actor=current,
@@ -481,6 +587,21 @@ def update_round(
         detail={"status": r.status, "stage": r.stage},
         request=request,
     )
+    if candidate and stage_change:
+        write_audit(
+            db,
+            actor=current,
+            entity_type="candidate",
+            entity_id=candidate.id,
+            action="update_stage",
+            detail={
+                "before": stage_change[0],
+                "after": stage_change[1],
+                "source": "interview_round",
+                "round_id": r.id,
+            },
+            request=request,
+        )
     db.commit()
     db.refresh(r)
     return _round_out(r)
@@ -533,6 +654,11 @@ def reschedule_round(
     round_row.location = body.location.strip() if body.location else None
     round_row.meeting_url = body.meeting_url.strip() if body.meeting_url else None
     round_row.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    round_row.calendar_attendee_emails = (
+        body.calendar_attendee_emails
+        if body.calendar_attendee_emails is not None
+        else _default_attendee_emails(db, current=current, job_id=round_row.job_id)
+    )
     round_row.notify_email = (body.notify_email or candidate.display_email or "").strip() or None
     round_row.group_id = body.group_id
     # 改期不再使用旧应用更新日程，WorkBuddy 工作台重新发起一次受控创建。
@@ -543,8 +669,17 @@ def reschedule_round(
     round_row.calendar_operation_started_at = None
     round_row.group_notify_status = "queued" if body.notify_group else "not_requested"
     round_row.group_notify_error = None
-    round_row.candidate_email_status = "queued" if body.notify_candidate_email else "not_requested"
-    round_row.candidate_email_error = None
+    job = db.get(Job, round_row.job_id)
+    if job is None:
+        raise HTTPException(410, "岗位不存在")
+    if body.notify_candidate_email:
+        prepare_candidate_email_draft(db, round_row, candidate=candidate, job=job)
+    else:
+        round_row.candidate_email_status = "not_requested"
+        round_row.candidate_email_error = None
+        round_row.candidate_email_subject = None
+        round_row.candidate_email_text = None
+        round_row.candidate_email_html = None
     round_row.status = "pending"
     round_row.updated_at = _utcnow_naive()
     write_audit(
@@ -576,23 +711,119 @@ def retry_round_notification(
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
     if round_row.status != "pending":
         raise HTTPException(409, "当前轮次不能重试排期通知")
-    if not any(
-        notify_status == "failed"
-        for notify_status in (
-            round_row.group_notify_status,
-            round_row.candidate_email_status,
-        )
-    ):
+    if round_row.group_notify_status != "failed":
         raise HTTPException(409, "没有失败的通知可重试")
-    for status_field, error_field in (
-        ("group_notify_status", "group_notify_error"),
-        ("candidate_email_status", "candidate_email_error"),
-    ):
-        if getattr(round_row, status_field) == "failed":
-            setattr(round_row, status_field, "queued")
-            setattr(round_row, error_field, None)
+    round_row.group_notify_status = "queued"
+    round_row.group_notify_error = None
     db.commit()
     _queue_round_notification(db, round_row, "schedule")
+    db.refresh(round_row)
+    return _round_out(round_row)
+
+
+class CandidateEmailOut(BaseModel):
+    recipient_email: str
+    subject: str
+    text: str
+    html: str | None
+    status: str
+    error: str | None
+
+
+class CandidateEmailSendIn(BaseModel):
+    recipient_email: str = Field(..., min_length=3, max_length=256)
+    subject: str = Field(..., min_length=1, max_length=256)
+    text: str = Field(..., min_length=1, max_length=20000)
+    html: str | None = Field(None, max_length=50000)
+
+    @field_validator("recipient_email")
+    @classmethod
+    def _validate_recipient_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if "@" not in value or "." not in value.rsplit("@", 1)[-1]:
+            raise ValueError("候选人邮箱格式不合法")
+        return value
+
+    @field_validator("subject", "text")
+    @classmethod
+    def _validate_required_content(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("邮件主题和纯文本正文不能为空")
+        return value
+
+
+def _candidate_email_out(round_row: InterviewRound) -> CandidateEmailOut:
+    if not round_row.notify_email or not round_row.candidate_email_subject or not round_row.candidate_email_text:
+        raise HTTPException(409, "当前轮次没有待确认的候选人邮件")
+    return CandidateEmailOut(
+        recipient_email=round_row.notify_email,
+        subject=round_row.candidate_email_subject,
+        text=round_row.candidate_email_text,
+        html=round_row.candidate_email_html,
+        status=round_row.candidate_email_status,
+        error=round_row.candidate_email_error,
+    )
+
+
+@router.get("/rounds/{round_id}/candidate-email", response_model=CandidateEmailOut)
+def get_round_candidate_email(
+    round_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> CandidateEmailOut:
+    round_row = db.get(InterviewRound, round_id)
+    if not round_row or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    return _candidate_email_out(round_row)
+
+
+@router.post("/rounds/{round_id}/candidate-email/send", response_model=RoundOut)
+def send_round_candidate_email(
+    round_id: str,
+    body: CandidateEmailSendIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> RoundOut:
+    round_row = db.get(InterviewRound, round_id)
+    if not round_row or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(404, "轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    if candidate:
+        ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    if round_row.status == "cancelled":
+        raise HTTPException(409, "面试已取消，不能发送候选人面试邮件")
+
+    # 每次确认都覆盖完整快照；发送失败后再次确认仍沿用 HR 上次编辑的内容。
+    round_row.notify_email = body.recipient_email
+    round_row.candidate_email_subject = body.subject.strip()
+    round_row.candidate_email_text = body.text.strip()
+    round_row.candidate_email_html = body.html.strip() if body.html else None
+    round_row.candidate_email_status = "queued"
+    round_row.candidate_email_error = None
+    write_audit(
+        db,
+        actor=current,
+        entity_type="interview_round",
+        entity_id=round_row.id,
+        action="confirm_candidate_email",
+        detail={"recipient_email": round_row.notify_email},
+        request=request,
+    )
+    db.commit()
+    try:
+        from app.workers.tasks.round_notification import send_candidate_email
+
+        send_candidate_email.delay(round_row.id)
+    except Exception as exc:  # noqa: BLE001
+        round_row.candidate_email_status = "failed"
+        round_row.candidate_email_error = "邮件任务提交失败，请稍后重新确认"
+        db.commit()
+        raise HTTPException(503, "候选人邮件任务提交失败，请稍后重试") from exc
     db.refresh(round_row)
     return _round_out(round_row)
 
@@ -609,7 +840,19 @@ def cancel_round(
     candidate = db.get(Candidate, round_row.candidate_id)
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
-    _queue_round_notification(db, round_row, "cancel")
+    # 取消是面试轮次本身的状态变更，先同步落库，避免依赖 Celery worker 才能在页面生效。
+    round_row.status = "cancelled"
+    round_row.updated_at = _utcnow_naive()
+    if round_row.calendar_source == "workbuddy" and round_row.wecom_schedule_id_encrypted:
+        # WorkBuddy 创建的日程不能由 freeaihr 的旧企业微信应用删除，需明确提示人工处理。
+        round_row.calendar_error = "该日程由 WorkBuddy 创建，请在企业微信中取消"
+    db.commit()
+    try:
+        _queue_round_notification(db, round_row, "cancel")
+    except HTTPException:
+        # 外部通知失败不应撤销已完成的面试取消；错误会保留在轮次通知字段中供人工核对。
+        round_row.calendar_error = "面试已取消，但取消通知任务未提交，请手动核对日程和通知"
+        db.commit()
     db.refresh(round_row)
     return _round_out(round_row)
 

@@ -78,7 +78,13 @@ def context(db_session, client):
         description="",
         skills=[],
     )
-    owner = JobOwner(tenant_id=tenant.id, name="业务负责人", wecom_userid="owner-a")
+    owner = JobOwner(
+        tenant_id=tenant.id,
+        name="业务负责人",
+        title="教研总监",
+        email="owner@example.com",
+        wecom_userid="owner-a",
+    )
     group = WeComInternalGroup(
         tenant_id=tenant.id,
         name="面试群",
@@ -139,6 +145,7 @@ def _payload(group_id: str) -> dict:
         "scheduled_end_at": (start + timedelta(hours=1)).isoformat(),
         "location": "第一会议室",
         "meeting_url": "https://meeting.example.com/room",
+        "meeting_no": "ROOM-2026",
         "notify_email": "round-candidate@example.com",
         "group_id": group_id,
         "notify_candidate_email": True,
@@ -146,13 +153,20 @@ def _payload(group_id: str) -> dict:
     }
 
 
-def test_round_schedule_sends_group_and_email_without_legacy_calendar(
+def test_round_schedule_prepares_candidate_email_for_confirmation(
     client, context, monkeypatch, db_session
 ):
     candidate, job, group, token = context
     from app.workers.tasks import round_notification as task
 
     calls: list[str] = []
+    sent: list[dict] = []
+    contact = client.put(
+        "/api/users/me/contact",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"contact_name": "赵老师", "contact_phone": "13800138002"},
+    )
+    assert contact.status_code == 200, contact.text
     monkeypatch.setattr(
         task,
         "create_schedule",
@@ -166,7 +180,11 @@ def test_round_schedule_sends_group_and_email_without_legacy_calendar(
         raising=False,
     )
     monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: calls.append("group") or (True, "ok"))
-    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: calls.append("email"))
+    monkeypatch.setattr(
+        task,
+        "send_email",
+        lambda *_a, **kwargs: (calls.append("email"), sent.append(kwargs)),
+    )
 
     response = client.post(
         f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
@@ -178,13 +196,132 @@ def test_round_schedule_sends_group_and_email_without_legacy_calendar(
     assert body["status"] == "scheduled"
     assert body["calendar_status"] == "not_requested"
     assert body["group_notify_status"] == "success"
-    assert body["candidate_email_status"] == "success"
+    assert body["candidate_email_status"] == "draft"
+    assert calls == ["group"]
+    assert sent == []
+    assert body["calendar_attendee_emails"] == [
+        client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        ).json()["email"],
+        "owner@example.com",
+    ]
+
+    preview = client.get(
+        f"/api/rounds/{body['id']}/candidate-email",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["recipient_email"] == "round-candidate@example.com"
+    assert "面试官岗位：教研总监" in preview.json()["text"]
+    assert "会议号：ROOM-2026" in preview.json()["text"]
+    assert "预计时长：60分钟" in preview.json()["text"]
+    assert "联系人：赵老师" in preview.json()["text"]
+
+    confirmed = client.post(
+        f"/api/rounds/{body['id']}/candidate-email/send",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "recipient_email": "round-candidate@example.com",
+            "subject": "修改后的初试邀请",
+            "text": "HR确认后的正文",
+            "html": "<p>HR确认后的正文</p>",
+        },
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["candidate_email_status"] == "success"
     assert calls == ["group", "email"]
+    assert sent[0]["subject"] == "修改后的初试邀请"
+    assert sent[0]["text"] == "HR确认后的正文"
     db_session.expire_all()
     row = db_session.get(InterviewRound, body["id"])
     assert row is not None
     assert row.wecom_schedule_id_encrypted is None
     assert db_session.get(Candidate, candidate.id).stage == "scheduled"
+
+
+def test_round_attendees_allow_manual_email_and_ignore_blank_interviewer_title(
+    client, context, monkeypatch, db_session
+):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    payload = _payload(group.id)
+    payload["calendar_attendee_emails"] = [
+        "owner@example.com",
+        "EXTRA@example.com",
+        "extra@example.com",
+    ]
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["calendar_attendee_emails"] == [
+        "owner@example.com",
+        "extra@example.com",
+    ]
+
+    owner = db_session.query(JobOwner).filter(JobOwner.tenant_id == job.tenant_id).first()
+    assert owner is not None
+    owner.title = None
+    db_session.commit()
+    payload["stage"] = "second"
+    created_without_title = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+    assert created_without_title.status_code == 201, created_without_title.text
+    preview = client.get(
+        f"/api/rounds/{created_without_title.json()['id']}/candidate-email",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert preview.status_code == 200, preview.text
+    assert "面试官岗位" not in preview.json()["text"]
+
+
+@pytest.mark.parametrize(
+    ("round_status", "candidate_stage"),
+    [
+        ("in_progress", "interviewing"),
+        ("passed", "passed"),
+        ("failed", "rejected"),
+        ("no_show", "rejected"),
+    ],
+)
+def test_round_result_updates_candidate_stage(
+    client,
+    context,
+    monkeypatch,
+    db_session,
+    round_status,
+    candidate_stage,
+):
+    candidate, job, group, token = context
+    from app.workers.tasks import round_notification as task
+
+    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
+    created = client.post(
+        f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
+        headers={"Authorization": f"Bearer {token}"},
+        json=_payload(group.id),
+    )
+    assert created.status_code == 201
+
+    updated = client.put(
+        f"/api/rounds/{created.json()['id']}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"status": round_status},
+    )
+
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["status"] == round_status
+    db_session.expire_all()
+    assert db_session.get(Candidate, candidate.id).stage == candidate_stage
 
 
 def test_round_reschedule_does_not_update_legacy_calendar(client, context, monkeypatch):
@@ -349,14 +486,22 @@ def test_retry_requires_failed_notification(client, context, monkeypatch):
     assert retried.json()["detail"] == "没有失败的通知可重试"
 
 
-def test_retry_resends_failed_notification(client, context, monkeypatch, db_session):
+def test_failed_candidate_email_keeps_edited_snapshot_for_reconfirmation(
+    client, context, monkeypatch, db_session
+):
     candidate, job, group, token = context
     from app.workers.tasks import round_notification as task
 
-    sent: list[str] = []
-    monkeypatch.setattr(task, "send_email", lambda *_a, **_k: sent.append("email"))
+    attempts = 0
+
+    def fail_once(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise task.SMTPSendError("模拟发送失败")
+
+    monkeypatch.setattr(task, "send_email", fail_once)
     payload = _payload(group.id)
-    payload["notify_candidate_email"] = False
     payload["notify_group"] = False
     created = client.post(
         f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
@@ -364,18 +509,40 @@ def test_retry_resends_failed_notification(client, context, monkeypatch, db_sess
         json=payload,
     )
     assert created.status_code == 201
-    round_row = db_session.get(InterviewRound, created.json()["id"])
-    assert round_row is not None
-    round_row.candidate_email_status = "failed"
-    round_row.candidate_email_error = "模拟首次发送失败"
-    db_session.commit()
+    round_id = created.json()["id"]
+    edited = {
+        "recipient_email": "round-candidate@example.com",
+        "subject": "保留的编辑主题",
+        "text": "保留的编辑正文",
+        "html": "<p>保留的编辑正文</p>",
+    }
+    failed = client.post(
+        f"/api/rounds/{round_id}/candidate-email/send",
+        headers={"Authorization": f"Bearer {token}"},
+        json=edited,
+    )
+    assert failed.status_code == 200, failed.text
+    assert failed.json()["candidate_email_status"] == "failed"
+
+    preview = client.get(
+        f"/api/rounds/{round_id}/candidate-email",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["subject"] == edited["subject"]
+    assert preview.json()["text"] == edited["text"]
 
     retried = client.post(
-        f"/api/rounds/{round_row.id}/notify",
+        f"/api/rounds/{round_id}/candidate-email/send",
         headers={"Authorization": f"Bearer {token}"},
+        json=edited,
     )
 
     assert retried.status_code == 200, retried.text
-    assert retried.json()["status"] == "scheduled"
     assert retried.json()["candidate_email_status"] == "success"
-    assert sent == ["email"]
+    assert attempts == 2
+    db_session.expire_all()
+    round_row = db_session.get(InterviewRound, round_id)
+    assert round_row is not None
+    assert round_row.candidate_email_subject == edited["subject"]
+    assert round_row.candidate_email_text == edited["text"]

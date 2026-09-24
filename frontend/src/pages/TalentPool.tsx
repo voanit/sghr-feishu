@@ -7,15 +7,12 @@ import { Pagination } from "@/components/ui/pagination";
 import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm";
-import { ApiError, fetchJSON } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { fetchJSON } from "@/lib/api";
 import { cleanPersonName, formatRelative } from "@/lib/format";
-import { PERM } from "@/lib/roles";
 import {
   STAGE_LABEL,
   STAGE_OPTIONS,
   stageBadgeClass,
-  stageDotClass,
 } from "@/lib/stage";
 import { usePagedQuery, PAGE_SIZE, type Page } from "@/lib/usePagedQuery";
 
@@ -63,53 +60,8 @@ export function TalentPool() {
       return next;
     }, { replace: true });
   };
-  const [stageError, setStageError] = useState<Record<string, string>>({});
-  const { hasPermission } = useAuth();
-  const canSetStage = hasPermission(PERM.WRITE_RESUMES);
   const qc = useQueryClient();
   const confirm = useConfirm();
-
-  const setTalentStage = useMutation({
-    mutationFn: ({ id, stage }: { id: string; stage: string }) =>
-      fetchJSON<{ stage: string }>(`/api/talents/${id}/stage`, {
-        method: "PUT",
-        body: JSON.stringify({ stage }),
-      }),
-    onMutate: async ({ id, stage }) => {
-      setStageError((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      await qc.cancelQueries({ queryKey: ["talents"] });
-      const snapshots = qc.getQueriesData<Page<TalentItem>>({
-        queryKey: ["talents"],
-      });
-      // 列表内立即反馈选择结果；失败时按缓存快照恢复。
-      qc.setQueriesData<Page<TalentItem>>({ queryKey: ["talents"] }, (old) =>
-        old
-          ? {
-              ...old,
-              items: old.items.map((item) =>
-                item.id === id ? { ...item, stage } : item,
-              ),
-            }
-          : old,
-      );
-      return { snapshots };
-    },
-    onError: (error: unknown, { id }, context) => {
-      context?.snapshots.forEach(([key, value]) => qc.setQueryData(key, value));
-      setStageError((prev) => ({
-        ...prev,
-        [id]: error instanceof ApiError ? error.message : "状态更新失败",
-      }));
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ["talents"] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
-    },
-  });
 
   const deleteTalent = useMutation({
     mutationFn: (id: string) =>
@@ -388,39 +340,12 @@ export function TalentPool() {
                       {t.resume_count} 份简历 / {t.interview_count} 次面试
                     </td>
                     <td className="px-4 py-3">
-                      {canSetStage ? (
-                        <div className="flex flex-col gap-1">
-                          <Select
-                            value={t.stage}
-                            onChange={(stage) =>
-                              setTalentStage.mutate({ id: t.id, stage })
-                            }
-                            options={STAGE_OPTIONS}
-                            disabled={
-                              setTalentStage.isPending &&
-                              setTalentStage.variables?.id === t.id
-                            }
-                            className="w-[112px]"
-                            trailing={
-                              <span
-                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${stageDotClass(t.stage)}`}
-                                aria-hidden="true"
-                              />
-                            }
-                          />
-                          {stageError[t.id] && (
-                            <span className="text-[12px] text-[var(--color-danger)] max-w-[112px]">
-                              {stageError[t.id]}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span
-                          className={`inline-flex px-2 py-1 rounded text-[12px] font-medium ${stageBadgeClass(t.stage)}`}
-                        >
-                          {STAGE_LABEL[t.stage] ?? t.stage}
-                        </span>
-                      )}
+                      {/* 列表只展示招聘阶段，避免提供当前不可用的状态修改入口。 */}
+                      <span
+                        className={`inline-flex px-2 py-1 rounded text-[12px] font-medium ${stageBadgeClass(t.stage)}`}
+                      >
+                        {STAGE_LABEL[t.stage] ?? t.stage}
+                      </span>
                     </td>
                     <td className="px-6 py-3 text-right">
                       <button

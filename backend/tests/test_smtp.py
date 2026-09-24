@@ -191,6 +191,27 @@ def test_email_template_crud_and_validation(client, admin_and_token):
     assert default.status_code == 200
     assert default.json()["is_custom"] is False
     assert "candidate_name" in default.json()["allowed_variables"]
+    assert "contact_name" in default.json()["allowed_variables"]
+    assert "contact_phone" in default.json()["allowed_variables"]
+    assert default.json()["subject_template"] == "线上版-AI面试邀请 -拾光伴学-{{candidate_name}}"
+    assert "拾光文化是云鹏之道集团重点布局的子公司" in default.json()["text_template"]
+
+    for kind, stage_label in (
+        ("interview_schedule_initial", "初试"),
+        ("interview_schedule_second", "复试"),
+        ("interview_schedule_final", "终试"),
+    ):
+        schedule = client.get(f"/api/smtp/templates/{kind}", headers=headers)
+        assert schedule.status_code == 200
+        assert "meeting_no" in schedule.json()["allowed_variables"]
+        assert "duration" in schedule.json()["allowed_variables"]
+        assert "interviewer_title" in schedule.json()["allowed_variables"]
+        assert stage_label in schedule.json()["subject_template"]
+
+    offer = client.get("/api/smtp/templates/offer", headers=headers)
+    assert offer.status_code == 200
+    assert "contact_name" in offer.json()["allowed_variables"]
+    assert "拾光文化是云鹏之道集团重点布局的子公司" in offer.json()["text_template"]
 
     saved = client.put(
         "/api/smtp/templates/interview_invite",
@@ -218,6 +239,23 @@ def test_email_template_crud_and_validation(client, admin_and_token):
 
     reset = client.delete("/api/smtp/templates/interview_invite", headers=headers)
     assert reset.status_code == 204
+
+
+def test_personal_recruitment_contact(client, admin_and_token):
+    _admin, token = admin_and_token
+    headers = {"Authorization": f"Bearer {token}"}
+
+    saved = client.put(
+        "/api/users/me/contact",
+        headers=headers,
+        json={"contact_name": "李老师", "contact_phone": "13800138000"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"contact_name": "李老师", "contact_phone": "13800138000"}
+
+    loaded = client.get("/api/users/me/contact", headers=headers)
+    assert loaded.status_code == 200
+    assert loaded.json() == saved.json()
 
 
 def test_invite_email_skip_when_no_smtp(
@@ -286,11 +324,18 @@ def test_invite_email_sent_when_smtp_configured(
     )
     assert r.status_code == 200
 
+    contact = client.put(
+        "/api/users/me/contact",
+        headers=h,
+        json={"contact_name": "王老师", "contact_phone": "13800138001"},
+    )
+    assert contact.status_code == 200, contact.text
+
     # 2. monkeypatch send_email 捕获调用
     sent = []
 
     def fake_send_email(cfg, **kwargs):
-        sent.append({"to": kwargs["to"], "subject": kwargs["subject"]})
+        sent.append(kwargs)
 
     from app.workers.tasks import email as email_task
 
@@ -314,7 +359,10 @@ def test_invite_email_sent_when_smtp_configured(
     # 4. eager 模式 task 已同步跑完 — send_email 应被调用一次
     assert len(sent) == 1
     assert sent[0]["to"] == "cand-smtp@example.com"
-    assert "面试邀请" in sent[0]["subject"]
+    assert sent[0]["subject"] == "线上版-AI面试邀请 -拾光伴学-测试候选人"
+    assert "联系人：王老师" in sent[0]["text"]
+    assert "联系电话：13800138001" in sent[0]["text"]
+    assert "拾光文化是云鹏之道集团重点布局的子公司" in sent[0]["text"]
     db_session.expire_all()
     interview = db_session.get(Interview, r.json()["interview_id"])
     assert interview is not None
@@ -368,9 +416,6 @@ def test_invite_email_records_error_on_send_failure(
     assert r.status_code == 201
 
     # SMTPAccount.last_status = 'error' + last_error 含失败片段
-    smtp = db_session.scalars(
-        SMTPAccount.__table__.select().where(SMTPAccount.tenant_id == cand.tenant_id)
-    ).first()
     db_session.expire_all()
     smtp_obj = db_session.scalars(
         # 重读获得最新状态

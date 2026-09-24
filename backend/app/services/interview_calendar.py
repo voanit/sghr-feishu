@@ -46,6 +46,7 @@ STAGE_LABELS = {"initial": "初试", "second": "复试", "final": "终试"}
 class CalendarOwner(BaseModel):
     owner_id: str
     name: str
+    title: str | None
     email: str | None
     wecom_userid: str | None
 
@@ -64,6 +65,7 @@ class CalendarTask(BaseModel):
     calendar_error: str | None
     calendar_source: str | None
     owners: list[CalendarOwner]
+    attendee_emails: list[str]
 
 
 class CalendarPreparation(CalendarTask):
@@ -81,7 +83,7 @@ class WorkbenchPage(BaseModel):
     limit: int
     offset: int
     summary: dict[str, int]
-    overview: "WorkbenchOverview"
+    overview: WorkbenchOverview
 
 
 class WorkbenchCandidate(BaseModel):
@@ -179,6 +181,7 @@ def _calendar_owners(owners: Sequence[JobOwner]) -> list[CalendarOwner]:
         CalendarOwner(
             owner_id=owner.id,
             name=owner.name,
+            title=owner.title,
             email=owner.email,
             wecom_userid=owner.wecom_userid,
         )
@@ -191,12 +194,23 @@ def _calendar_task(
     candidate: Candidate,
     job: Job,
     owners: Sequence[JobOwner],
+    current_email: str,
 ) -> CalendarTask:
     if round_row.scheduled_at is None or round_row.scheduled_end_at is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试时间不完整")
     # 排期入库统一保存 naive UTC；MCP 必须补回时区，避免调用方把 UTC 当成本地墙上时间。
     scheduled_at = round_row.scheduled_at.replace(tzinfo=UTC)
     scheduled_end_at = round_row.scheduled_end_at.replace(tzinfo=UTC)
+    attendee_emails = round_row.calendar_attendee_emails
+    if attendee_emails is None:
+        # 历史轮次没有快照时按旧规则即时取当前操作人和岗位面试官邮箱。
+        attendee_emails = list(
+            dict.fromkeys(
+                email.strip().lower()
+                for email in (current_email, *(owner.email for owner in owners))
+                if email and email.strip()
+            )
+        )
     return CalendarTask(
         round_id=round_row.id,
         round_status=round_row.status,
@@ -211,6 +225,7 @@ def _calendar_task(
         calendar_error=round_row.calendar_error,
         calendar_source=round_row.calendar_source,
         owners=_calendar_owners(owners),
+        attendee_emails=attendee_emails,
     )
 
 
@@ -306,7 +321,7 @@ def _calendar_preparation(
     *,
     already_created: bool,
 ) -> CalendarPreparation:
-    task = _calendar_task(round_row, candidate, job, owners)
+    task = _calendar_task(round_row, candidate, job, owners, current.email)
     stage_label = task.stage_label
     location = task.location or "待确认"
     return CalendarPreparation(
@@ -417,6 +432,7 @@ def list_calendar_tasks(
             candidate,
             job,
             _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id),
+            current.email,
         )
         for round_row, candidate, job in rows
     ]
@@ -428,6 +444,7 @@ def get_calendar_task(db: Session, current: User, round_id: str) -> CalendarTask
     return _calendar_task(
         round_row, candidate, job,
         _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id),
+        current.email,
     )
 
 
@@ -478,7 +495,7 @@ def list_workbench_tasks(
         for job in {row[2].id: row[2] for row in rows}.values()
     }
     return WorkbenchPage(
-        items=[_calendar_task(row, candidate, job, owners_by_job[job.id])
+        items=[_calendar_task(row, candidate, job, owners_by_job[job.id], current.email)
                for row, candidate, job in rows],
         total=total, limit=limit, offset=offset, summary=summary,
         overview=_workbench_overview(db, current, limit=limit),
@@ -500,14 +517,9 @@ def _validate_preparation(
         or round_row.scheduled_end_at <= round_row.scheduled_at
     ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试起止时间不完整")
-    if not owners:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "岗位未配置需求人")
-    missing_email = [owner.name for owner in owners if not owner.wecom_userid and not owner.email]
-    if missing_email:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"未绑定企微的需求人缺少邮箱：{'、'.join(missing_email)}",
-        )
+    attendee_emails = round_row.calendar_attendee_emails or []
+    if not attendee_emails:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "日程参与人邮箱不能为空")
 
 
 def prepare_calendar(
@@ -625,7 +637,7 @@ def record_calendar_result(
         if stored_schedule_id != normalized_schedule_id:
             raise HTTPException(status.HTTP_409_CONFLICT, "日程标识与已回写结果不一致")
         owners = _owners_for_job(db, job_id=job.id, tenant_id=current.tenant_id)
-        return _calendar_task(round_row, candidate, job, owners)
+        return _calendar_task(round_row, candidate, job, owners, current.email)
 
     if (
         round_row.calendar_status != "sending"
@@ -658,4 +670,4 @@ def record_calendar_result(
     db.refresh(round_row)
     for owner, _wecom_userid in owner_updates:
         db.refresh(owner)
-    return _calendar_task(round_row, candidate, job, owners)
+    return _calendar_task(round_row, candidate, job, owners, current.email)

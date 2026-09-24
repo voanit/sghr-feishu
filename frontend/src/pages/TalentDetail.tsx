@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -161,6 +161,7 @@ type Round = {
   location: string | null;
   meeting_url: string | null;
   meeting_no: string | null;
+  calendar_attendee_emails: string[];
   notify_email: string | null;
   group_id: string | null;
   calendar_status: string;
@@ -173,6 +174,23 @@ type Round = {
   score: number | null;
   summary: Record<string, unknown> | null;
   created_at: string;
+  warning?: string | null;
+};
+
+type JobInterviewer = {
+  id: string;
+  name: string;
+  title: string | null;
+  email: string | null;
+};
+
+type CandidateEmailDraft = {
+  recipient_email: string;
+  subject: string;
+  text: string;
+  html: string | null;
+  status: string;
+  error: string | null;
 };
 
 type Offer = {
@@ -205,6 +223,7 @@ const ROUND_STAGE_LABEL: Record<string, string> = {
 };
 
 function roundNotifyLabel(status: string): string {
+  if (status === "draft") return "待确认";
   if (status === "success") return "成功";
   if (status === "failed") return "失败";
   if (status === "queued" || status === "sending") return "处理中";
@@ -222,12 +241,21 @@ function calendarStatusLabel(status: string): string {
   return status;
 }
 
+function addHourToDateTimeLocal(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  date.setHours(date.getHours() + 1);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 const ROUND_STATUS_LABEL: Record<string, string> = {
   pending: "待安排",
   scheduled: "已排期",
   in_progress: "进行中",
   passed: "通过",
   failed: "未通过",
+  no_show: "未到场",
   cancelled: "已取消",
 };
 
@@ -291,6 +319,14 @@ export function TalentDetail() {
     queryFn: () =>
       fetchJSON<Round[]>(`/api/candidates/${id}/rounds`).catch(() => []),
     enabled: !!id,
+    refetchInterval: (query) =>
+      (query.state.data as Round[] | undefined)?.some(
+        (round) =>
+          ["queued", "sending"].includes(round.candidate_email_status) ||
+          ["queued", "sending"].includes(round.group_notify_status),
+      )
+        ? 1500
+        : false,
   });
   const { data: offers } = useQuery<Offer[]>({
     queryKey: ["talent-offers", id],
@@ -552,6 +588,7 @@ export function TalentDetail() {
             rounds={rounds ?? []}
             jobs={candidateJobs}
             candidateEmail={c.display_email}
+            currentUserEmail={user?.email ?? ""}
             canWrite={canWrite}
             qc={qc}
           />
@@ -1187,7 +1224,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
             发到企业微信群
           </span>
           <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-            发送候选人摘要和原简历，可选 @ 岗位需求人
+            发送候选人摘要和原简历，可选 @ 岗位面试官
           </span>
         </div>
         <Button
@@ -1202,7 +1239,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
       </div>
       {sendableResumes.length === 0 && (
         <span className="text-[12px] text-[var(--color-warning-text)] font-body">
-          候选人的简历尚未关联真实岗位，暂不能选择岗位需求人
+          候选人的简历尚未关联真实岗位，暂不能选择岗位面试官
         </span>
       )}
       <Modal
@@ -1259,22 +1296,22 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
           </label>
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
-              @ 岗位需求人（可选）
+              @ 岗位面试官（可选）
             </span>
             <div className="rounded-lg border border-[var(--color-border-subtle)] divide-y divide-[var(--color-border-row)]">
               {readinessLoading ? (
                 <div className="px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">
-                  加载岗位需求人…
+                  加载岗位面试官…
                 </div>
               ) : readinessError ? (
                 <div className="px-3 py-3 text-[12px] text-[var(--color-danger)]">
                   {readinessError instanceof ApiError
                     ? readinessError.message
-                    : "岗位需求人加载失败"}
+                    : "岗位面试官加载失败"}
                 </div>
               ) : availableOwners.length === 0 ? (
                 <div className="px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">
-                  该岗位暂未设置需求人，可直接发送到群聊。
+                  该岗位暂未设置面试官，可直接发送到群聊。
                 </div>
               ) : (
                 <>
@@ -1306,7 +1343,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
                     </label>
                   ))}
                   <div className="px-3 py-2 text-[12px] text-[var(--color-text-tertiary)]">
-                    不勾选也可以发送；有企业微信账号的需求人可被提醒，没有账号时仅显示姓名。
+                    不勾选也可以发送；有企业微信账号的面试官可被提醒，没有账号时仅显示姓名。
                   </div>
                 </>
               )}
@@ -1445,6 +1482,7 @@ function RoundsCard({
   rounds,
   jobs,
   candidateEmail,
+  currentUserEmail,
   canWrite,
   qc,
 }: {
@@ -1452,6 +1490,7 @@ function RoundsCard({
   rounds: Round[];
   jobs: { id: string; title: string | null }[];
   candidateEmail: string | null;
+  currentUserEmail: string;
   canWrite: boolean;
   qc: any;
 }) {
@@ -1466,20 +1505,43 @@ function RoundsCard({
   const [groupId, setGroupId] = useState("");
   const [notifyCandidate, setNotifyCandidate] = useState(true);
   const [notifyGroup, setNotifyGroup] = useState(true);
+  const [attendeeEmails, setAttendeeEmails] = useState<string[]>([]);
+  const [attendeeInput, setAttendeeInput] = useState("");
+  const [emailRoundId, setEmailRoundId] = useState<string | null>(null);
+  const [emailDraft, setEmailDraft] = useState<CandidateEmailDraft | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [editingRoundId, setEditingRoundId] = useState<string | null>(null);
   const [endingRoundId, setEndingRoundId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const { data: groups = [] } = useQuery<WeComGroup[]>({
     queryKey: ["wecom-groups", "enabled"],
     queryFn: () => fetchJSON<WeComGroup[]>("/api/wecom/groups?enabled_only=true"),
     enabled: open,
   });
+  const { data: jobInterviewers } = useQuery<JobInterviewer[]>({
+    queryKey: ["job", jobId, "owners"],
+    queryFn: () => fetchJSON<JobInterviewer[]>(`/api/jobs/${jobId}/owners`),
+    enabled: open && !!jobId,
+  });
+
+  useEffect(() => {
+    if (!open || editingRoundId) return;
+    const defaults = [
+      currentUserEmail,
+      ...(jobInterviewers ?? []).map((owner) => owner.email ?? ""),
+    ]
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean);
+    setAttendeeEmails([...new Set(defaults)]);
+  }, [currentUserEmail, editingRoundId, jobId, jobInterviewers, open]);
 
   const schedulePayload = () => ({
     scheduled_at: new Date(scheduledAt).toISOString(),
     scheduled_end_at: new Date(scheduledEndAt).toISOString(),
     location: location || null,
     meeting_url: meetingUrl || null,
+    calendar_attendee_emails: attendeeEmails,
     notify_email: notifyEmail || null,
     group_id: notifyGroup ? groupId : null,
     notify_candidate_email: notifyCandidate,
@@ -1487,25 +1549,31 @@ function RoundsCard({
   });
 
   const createRound = useMutation({
-    mutationFn: () =>
-      fetchJSON<Round>(
+    mutationFn: () => {
+      const jobRounds = rounds.filter((round) => round.job_id === jobId);
+      // 同一岗位的初试、复试、终试共用连续轮次，重复创建同一阶段也继续递增。
+      const roundNo = Math.max(0, ...jobRounds.map((round) => round.round_no)) + 1;
+      return fetchJSON<Round>(
         `/api/candidates/${candidateId}/jobs/${jobId}/round`,
         {
           method: "POST",
           body: JSON.stringify({
             stage,
-            round_no: rounds.filter((round) => round.stage === stage).length + 1,
+            round_no: roundNo,
             ...schedulePayload(),
           }),
         },
-      ),
-    onSuccess: () => {
+      );
+    },
+    onSuccess: (round) => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       setOpen(false);
       setEditingRoundId(null);
       setScheduledAt("");
       setScheduledEndAt("");
       setActionError(null);
+      setActionNotice(round.warning ?? null);
+      if (round.candidate_email_status === "draft") void openCandidateEmail(round.id);
     },
     onError: (e) => setActionError(e instanceof ApiError ? e.message : "面试排期失败"),
   });
@@ -1516,11 +1584,13 @@ function RoundsCard({
         method: "POST",
         body: JSON.stringify(schedulePayload()),
       }),
-    onSuccess: () => {
+    onSuccess: (round) => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       setOpen(false);
       setEditingRoundId(null);
       setActionError(null);
+      setActionNotice(null);
+      if (round.candidate_email_status === "draft") void openCandidateEmail(round.id);
     },
     onError: (e) => setActionError(e instanceof ApiError ? e.message : "改期失败"),
   });
@@ -1539,19 +1609,66 @@ function RoundsCard({
       status,
     }: {
       id: string;
-      status: "in_progress" | "passed" | "failed";
+      status: "in_progress" | "passed" | "failed" | "no_show";
     }) =>
       fetchJSON<Round>(`/api/rounds/${id}`, {
         method: "PUT",
         body: JSON.stringify({ status }),
       }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["talent", candidateId] });
+      qc.invalidateQueries({ queryKey: ["talents"] });
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
       setEndingRoundId(null);
       setActionError(null);
     },
     onError: (e) => setActionError(e instanceof ApiError ? e.message : "面试状态更新失败"),
+  });
+
+  async function openCandidateEmail(roundId: string) {
+    setEmailError(null);
+    try {
+      const draft = await fetchJSON<CandidateEmailDraft>(
+        `/api/rounds/${roundId}/candidate-email`,
+      );
+      setEmailRoundId(roundId);
+      setEmailDraft(draft);
+    } catch (error) {
+      setActionError(error instanceof ApiError ? error.message : "邮件草稿加载失败");
+    }
+  }
+
+  const sendCandidateEmail = useMutation({
+    mutationFn: async () => {
+      if (!emailRoundId || !emailDraft) throw new Error("邮件草稿不存在");
+      return fetchJSON<Round>(`/api/rounds/${emailRoundId}/candidate-email/send`, {
+        method: "POST",
+        body: JSON.stringify({
+          recipient_email: emailDraft.recipient_email,
+          subject: emailDraft.subject,
+          text: emailDraft.text,
+          html: emailDraft.html,
+        }),
+      });
+    },
+    onSuccess: (round) => {
+      qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
+      if (round.candidate_email_status === "failed") {
+        setEmailDraft((draft) =>
+          draft
+            ? { ...draft, status: "failed", error: round.candidate_email_error }
+            : draft,
+        );
+        setEmailError(round.candidate_email_error ?? "邮件发送失败");
+        return;
+      }
+      setEmailDraft(null);
+      setEmailRoundId(null);
+      setEmailError(null);
+    },
+    onError: (error) =>
+      setEmailError(error instanceof ApiError ? error.message : "邮件发送失败"),
   });
 
   const ordered = ["initial", "second", "final"];
@@ -1595,8 +1712,23 @@ function RoundsCard({
               </div>
               {canWrite && ["pending", "scheduled", "in_progress"].includes(r.status) && (
                 <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                  {r.status === "pending" &&
-                    [r.candidate_email_status, r.group_notify_status].includes("failed") && (
+                  {!["not_requested", "cancelled"].includes(r.candidate_email_status) && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void openCandidateEmail(r.id)}
+                      disabled={["queued", "sending"].includes(r.candidate_email_status)}
+                      className="px-3 py-2"
+                    >
+                      {r.candidate_email_status === "success"
+                        ? "再次发送邮件"
+                        : r.candidate_email_status === "failed"
+                          ? "重新确认邮件"
+                          : r.candidate_email_status === "draft"
+                            ? "确认邮件"
+                            : "邮件发送中"}
+                    </Button>
+                  )}
+                  {r.status === "pending" && r.group_notify_status === "failed" && (
                       <Button
                         variant="secondary"
                         onClick={() => {
@@ -1621,6 +1753,7 @@ function RoundsCard({
                         setLocation(r.location ?? "");
                         setMeetingUrl(r.meeting_url ?? "");
                         setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
+                        setAttendeeEmails(r.calendar_attendee_emails);
                         setGroupId(r.group_id ?? "");
                         setNotifyCandidate(r.candidate_email_status !== "not_requested");
                         setNotifyGroup(r.group_notify_status !== "not_requested");
@@ -1679,6 +1812,11 @@ function RoundsCard({
           {actionError}
         </div>
       )}
+      {actionNotice && !open && !endingRoundId && (
+        <div className="rounded-lg bg-[var(--color-warning-soft)] px-3 py-2 text-sm text-[var(--color-warning-text)]">
+          {actionNotice}
+        </div>
+      )}
       {canWrite && (
         <Button variant="secondary" onClick={() => {
           setEditingRoundId(null);
@@ -1693,7 +1831,7 @@ function RoundsCard({
         open={open}
         onClose={() => setOpen(false)}
         title={editingRoundId ? "修改面试排期" : "新增面试排期"}
-        description="保存后按所选渠道通知候选人和内部面试人员"
+        description="先保存排期；候选人邮件会在下一步确认后发送"
       >
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1">
@@ -1729,15 +1867,74 @@ function RoundsCard({
             </select>
           </label>
           <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">开始时间</span><input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">开始时间</span><input type="datetime-local" value={scheduledAt} onChange={(e) => {
+              const value = e.target.value;
+              setScheduledAt(value);
+              if (!editingRoundId) setScheduledEndAt(value ? addHourToDateTimeLocal(value) : "");
+            }} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">结束时间</span><input type="datetime-local" value={scheduledEndAt} onChange={(e) => setScheduledEndAt(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">地点</span><input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="会议室或线上" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">会议链接（可选）</span><input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="腾讯会议等链接" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           </div>
+          <div className="flex flex-col gap-2">
+            <span className="text-[12px] text-[var(--color-text-secondary)]">日程参与人邮箱</span>
+            <div className="flex flex-wrap gap-2">
+              {attendeeEmails.map((email) => (
+                <span key={email} className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-bg-subtle)] px-2 py-1 text-[12px]">
+                  {email}
+                  <button
+                    type="button"
+                    onClick={() => setAttendeeEmails((current) => current.filter((item) => item !== email))}
+                    aria-label={`移除 ${email}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="email"
+                value={attendeeInput}
+                onChange={(event) => setAttendeeInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  const email = attendeeInput.trim().toLowerCase();
+                  if (!email || !email.includes("@")) return;
+                  setAttendeeEmails((current) => [...new Set([...current, email])]);
+                  setAttendeeInput("");
+                }}
+                placeholder="增加参与人邮箱"
+                className="min-w-0 flex-1 px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  const email = attendeeInput.trim().toLowerCase();
+                  if (!email || !email.includes("@")) {
+                    setActionError("请输入有效的参与人邮箱");
+                    return;
+                  }
+                  setAttendeeEmails((current) => [...new Set([...current, email])]);
+                  setAttendeeInput("");
+                  setActionError(null);
+                }}
+              >
+                添加
+              </Button>
+            </div>
+            {(jobInterviewers ?? []).filter((owner) => !owner.email).length > 0 && (
+              <span className="text-[12px] text-[var(--color-warning-text)]">
+                {(jobInterviewers ?? []).filter((owner) => !owner.email).map((owner) => owner.name).join("、")} 未填写邮箱，不会加入日程。
+              </span>
+            )}
+          </div>
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={notifyEmail} onChange={(e) => setNotifyEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">内部面试群</span><select value={groupId} onChange={(e) => setGroupId(e.target.value)} disabled={!notifyGroup} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm"><option value="">— 请选择 —</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
           <div className="flex flex-col gap-2 rounded-lg bg-[var(--color-bg-muted)] p-3 text-[12px] text-[var(--color-text-secondary)]">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={notifyCandidate} onChange={(e) => setNotifyCandidate(e.target.checked)} />给候选人发送面试邀约邮件</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={notifyCandidate} onChange={(e) => setNotifyCandidate(e.target.checked)} />准备候选人面试邀请</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={notifyGroup} onChange={(e) => setNotifyGroup(e.target.checked)} />向内部面试群发送排期摘要</label>
             {groups.length === 0 && <span className="text-[var(--color-warning-text)]">尚未配置内部面试群，群通知不可用。</span>}
             {groups.length === 0 && notifyGroup && <span className="text-[var(--color-warning-text)]">请取消勾选群通知，或先到企业微信设置添加内部面试群。</span>}
@@ -1756,6 +1953,10 @@ function RoundsCard({
                   setActionError("结束时间必须晚于开始时间");
                   return;
                 }
+                if (attendeeEmails.length === 0) {
+                  setActionError("请至少保留一个日程参与人邮箱");
+                  return;
+                }
                 if (notifyCandidate && !notifyEmail.trim()) {
                   setActionError("发送候选人邮件需要填写邮箱");
                   return;
@@ -1769,10 +1970,74 @@ function RoundsCard({
               }}
               disabled={!jobId || createRound.isPending || reschedule.isPending}
             >
-              {createRound.isPending || reschedule.isPending ? "处理中…" : editingRoundId ? "保存并重新通知" : "创建并发送通知"}
+              {createRound.isPending || reschedule.isPending ? "处理中…" : editingRoundId ? "保存改期" : "保存排期"}
             </Button>
           </div>
         </div>
+      </Modal>
+      <Modal
+        open={!!emailDraft}
+        onClose={() => {
+          setEmailDraft(null);
+          setEmailRoundId(null);
+          setEmailError(null);
+        }}
+        title="确认候选人面试邮件"
+        description={
+          emailDraft?.status === "success"
+            ? "该邮件已经发送过，再次确认会再次发送给候选人"
+            : "确认或修改后再发送给候选人"
+        }
+        width={760}
+      >
+        {emailDraft && (
+          <div className="flex flex-col gap-3 pb-4">
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">收件邮箱</span>
+              <input type="email" value={emailDraft.recipient_email} onChange={(event) => setEmailDraft({ ...emailDraft, recipient_email: event.target.value })} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">邮件主题</span>
+              <input value={emailDraft.subject} onChange={(event) => setEmailDraft({ ...emailDraft, subject: event.target.value })} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">纯文本正文</span>
+              <textarea rows={12} value={emailDraft.text} onChange={(event) => setEmailDraft({ ...emailDraft, text: event.target.value })} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-mono" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">HTML 正文（可选）</span>
+              <textarea rows={8} value={emailDraft.html ?? ""} onChange={(event) => setEmailDraft({ ...emailDraft, html: event.target.value || null })} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-mono" />
+            </label>
+            {emailError && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{emailError}</div>}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => {
+                setEmailDraft(null);
+                setEmailRoundId(null);
+                setEmailError(null);
+              }}>稍后确认</Button>
+              <Button
+                onClick={() => {
+                  setEmailError(null);
+                  if (!emailDraft.recipient_email.trim() || !emailDraft.subject.trim() || !emailDraft.text.trim()) {
+                    setEmailError("请填写收件邮箱、邮件主题和纯文本正文");
+                    return;
+                  }
+                  if (
+                    emailDraft.status === "success" &&
+                    !window.confirm("该候选人邮件已经发送过，确定要再次发送吗？")
+                  ) {
+                    return;
+                  }
+                  sendCandidateEmail.mutate();
+                }}
+                disabled={sendCandidateEmail.isPending}
+              >
+                <Send className="w-4 h-4" />
+                {sendCandidateEmail.isPending ? "发送中…" : "确认并发送"}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
       <Modal
         open={!!endingRoundId}
@@ -1794,7 +2059,17 @@ function RoundsCard({
               {actionError}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Button
+              variant="secondary"
+              onClick={() =>
+                endingRoundId && updateStatus.mutate({ id: endingRoundId, status: "no_show" })
+              }
+              disabled={updateStatus.isPending}
+              className="px-3 text-[var(--color-warning-text)]"
+            >
+              未到场
+            </Button>
             <Button
               variant="secondary"
               onClick={() =>

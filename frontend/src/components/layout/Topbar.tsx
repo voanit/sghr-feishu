@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, KeyRound, LogOut } from "lucide-react";
+import { Bell, Contact, KeyRound, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -27,6 +27,12 @@ export function Topbar({ title }: { title: string }) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [contactName, setContactName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [contactError, setContactError] = useState<string | null>(null);
+  const [contactLoading, setContactLoading] = useState(false);
+  const [contactSubmitting, setContactSubmitting] = useState(false);
 
   const initials = user?.email.slice(0, 2).toUpperCase() ?? "—";
 
@@ -37,6 +43,49 @@ export function Topbar({ title }: { title: string }) {
     setNewPassword("");
     setConfirmPassword("");
     setChangePasswordOpen(true);
+  }
+
+  async function openRecruitmentContact() {
+    setOpenMenu("none");
+    setContactOpen(true);
+    setContactError(null);
+    setContactLoading(true);
+    try {
+      const contact = await fetchJSON<{
+        contact_name: string | null;
+        contact_phone: string | null;
+      }>("/api/users/me/contact");
+      setContactName(contact.contact_name ?? "");
+      setContactPhone(contact.contact_phone ?? "");
+    } catch (error) {
+      setContactError(error instanceof ApiError ? error.message : "联系人信息加载失败");
+    } finally {
+      setContactLoading(false);
+    }
+  }
+
+  async function submitRecruitmentContact() {
+    setContactError(null);
+    setContactSubmitting(true);
+    try {
+      const contact = await fetchJSON<{
+        contact_name: string | null;
+        contact_phone: string | null;
+      }>("/api/users/me/contact", {
+        method: "PUT",
+        body: JSON.stringify({
+          contact_name: contactName,
+          contact_phone: contactPhone,
+        }),
+      });
+      setContactName(contact.contact_name ?? "");
+      setContactPhone(contact.contact_phone ?? "");
+      setContactOpen(false);
+    } catch (error) {
+      setContactError(error instanceof ApiError ? error.message : "联系人信息保存失败");
+    } finally {
+      setContactSubmitting(false);
+    }
   }
 
   async function submitChangePassword() {
@@ -125,6 +174,14 @@ export function Topbar({ title }: { title: string }) {
               </div>
               <button
                 type="button"
+                onClick={() => void openRecruitmentContact()}
+                className="flex items-center gap-2 w-full px-4 py-2.5 text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-muted)] font-body transition-colors"
+              >
+                <Contact className="w-4 h-4" />
+                招聘联系人
+              </button>
+              <button
+                type="button"
                 onClick={openChangePassword}
                 className="flex items-center gap-2 w-full px-4 py-2.5 text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--color-bg-muted)] font-body transition-colors"
               >
@@ -156,6 +213,56 @@ export function Topbar({ title }: { title: string }) {
           aria-hidden
         />
       )}
+      <Modal
+        open={contactOpen}
+        onClose={() => setContactOpen(false)}
+        title="招聘联系人"
+        description="用于您创建的候选人面试邀请和录用通知"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setContactOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={contactLoading || contactSubmitting}
+              onClick={() => void submitRecruitmentContact()}
+            >
+              {contactSubmitting ? "保存中…" : "保存"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4 pb-4">
+          <Input
+            label="联系人姓名"
+            value={contactName}
+            onChange={(event) => setContactName(event.target.value)}
+            placeholder="例如：王老师"
+            disabled={contactLoading}
+          />
+          <Input
+            label="联系电话"
+            type="tel"
+            value={contactPhone}
+            onChange={(event) => setContactPhone(event.target.value)}
+            placeholder="请输入候选人可联系的电话"
+            disabled={contactLoading}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void submitRecruitmentContact();
+            }}
+          />
+          {contactError && (
+            <p className="text-[13px] text-[var(--color-danger)] bg-[var(--color-danger-soft)] px-3 py-2 rounded-lg font-body">
+              {contactError}
+            </p>
+          )}
+        </div>
+      </Modal>
       <Modal
         open={changePasswordOpen}
         onClose={() => setChangePasswordOpen(false)}

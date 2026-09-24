@@ -16,6 +16,8 @@ from app.domain.models import (
     Interview,
     InterviewRound,
     Job,
+    JobOwner,
+    JobOwnerLink,
     Offer,
     Resume,
     User,
@@ -24,7 +26,7 @@ from app.domain.models import (
 from app.infra.crypto import decrypt
 from app.infra.invite_tokens import hash_invite_token
 from app.services.audit import write_audit
-from app.services.email_templates import render_template
+from app.services.email_templates import recruitment_contact_values, render_template
 from app.services.offer_delivery import (
     current_response_token,
     prepare_offer_document,
@@ -37,6 +39,7 @@ from app.services.permissions import (
     get_org_scope,
     has_permission,
 )
+from app.services.round_email import prepare_candidate_email_draft
 
 _PAGE_MAX = 100
 _JOB_STATUSES = {"open", "paused", "closed"}
@@ -200,7 +203,10 @@ def schedule_interview_round(
         InterviewRound.job_id == job_id,
         InterviewRound.stage == stage,
     )
-    round_row = db.scalar(round_lookup)
+    # 页面允许同阶段保留多条历史轮次，MCP 重试时只复用最新一条可复用记录。
+    round_row = db.scalars(
+        round_lookup.order_by(InterviewRound.created_at.desc())
+    ).first()
     if round_row is not None and round_row.status != "cancelled":
         if round_row.status not in {"pending", "scheduled"}:
             raise HTTPException(status.HTTP_409_CONFLICT, "该面试轮次已开始或已结束，不能自动改期")
@@ -236,6 +242,24 @@ def schedule_interview_round(
         round_row.location = location.strip() if location else None
         round_row.meeting_url = meeting_url.strip() if meeting_url else None
         round_row.meeting_no = meeting_no.strip() if meeting_no else None
+        owner_emails = db.scalars(
+            select(JobOwner.email)
+            .join(JobOwnerLink, JobOwnerLink.owner_id == JobOwner.id)
+            .where(
+                JobOwnerLink.job_id == job.id,
+                JobOwner.tenant_id == current.tenant_id,
+                JobOwner.email.is_not(None),
+            )
+            .order_by(JobOwner.created_at.asc())
+        ).all()
+        # MCP 无交互编辑参与人入口，按与 HR 页面一致的默认规则保存本轮快照。
+        round_row.calendar_attendee_emails = list(
+            dict.fromkeys(
+                email.strip().lower()
+                for email in (current.email, *owner_emails)
+                if email and email.strip()
+            )
+        )
         round_row.notify_email = (notify_email or candidate.display_email or "").strip() or None
         round_row.group_id = group_id
         # 新排期交给 WorkBuddy 日历工具,不复用历史自建应用的日程凭据。
@@ -246,8 +270,14 @@ def schedule_interview_round(
         round_row.calendar_operation_started_at = None
         round_row.group_notify_status = "queued" if notify_group else "not_requested"
         round_row.group_notify_error = None
-        round_row.candidate_email_status = "queued" if notify_candidate_email else "not_requested"
-        round_row.candidate_email_error = None
+        if notify_candidate_email:
+            prepare_candidate_email_draft(db, round_row, candidate=candidate, job=job)
+        else:
+            round_row.candidate_email_status = "not_requested"
+            round_row.candidate_email_error = None
+            round_row.candidate_email_subject = None
+            round_row.candidate_email_text = None
+            round_row.candidate_email_html = None
         round_row.status = "pending"
         round_row.updated_at = datetime.now(UTC).replace(tzinfo=None)
     else:
@@ -677,7 +707,13 @@ def preview_interview_invite(db: Session, current: User, interview_id: str) -> d
     if not token or hash_invite_token(token) != interview.invite_token_hash:
         raise HTTPException(status.HTTP_409_CONFLICT, "面试邀请链接凭据不可用，请重新生成邀请")
     smtp = get_active_account(db, interview.tenant_id)
-    sender_name = smtp.from_name if smtp and smtp.from_name else "拾光HR 招聘小组"
+    sender_name = smtp.from_name if smtp and smtp.from_name else "拾光伴学招聘团队"
+    contact_values = recruitment_contact_values(
+        db,
+        tenant_id=interview.tenant_id,
+        created_by=interview.created_by,
+        fallback_name=sender_name,
+    )
     rendered = render_template(
         db,
         interview.tenant_id,
@@ -692,6 +728,7 @@ def preview_interview_invite(db: Session, current: User, interview_id: str) -> d
             "interview_mode": "语音 AI 面试" if interview.modality == "voice" else "文字 AI 面试",
             "interview_details": "候选人通过专属链接在线完成答题。",
             "sender_name": sender_name,
+            **contact_values,
         },
     )
     return {

@@ -151,6 +151,7 @@ def _calendar_context(db: Session) -> SimpleNamespace:
         scheduled_end_at=start + timedelta(hours=1),
         location="第一会议室",
         calendar_status="queued",
+        calendar_attendee_emails=[hr_user.email, "manual@example.com"],
     )
     hidden_round = InterviewRound(
         tenant_id=tenant.id,
@@ -208,6 +209,10 @@ def test_list_tasks_applies_tenant_and_org_scope() -> None:
         assert [task.round_id for task in tasks] == [context.visible_round.id]
         assert tasks[0].candidate_name == "候选人甲"
         assert tasks[0].owners[0].wecom_userid == "owner-wecom"
+        assert tasks[0].attendee_emails == [
+            context.hr_user.email,
+            "manual@example.com",
+        ]
 
 
 def test_workbench_pages_complete_history_with_scoped_statistics() -> None:
@@ -445,7 +450,7 @@ def test_result_requires_matching_operation_and_success_is_idempotent() -> None:
         assert repeated.operation_id == prepared.operation_id
 
 
-def test_prepare_requires_permission_current_user_binding_and_job_owners() -> None:
+def test_prepare_requires_permission_and_current_user_binding() -> None:
     from app.services.interview_calendar import prepare_calendar
 
     with _session() as db:
@@ -460,12 +465,11 @@ def test_prepare_requires_permission_current_user_binding_and_job_owners() -> No
 
         db.query(JobOwnerLink).filter(JobOwnerLink.job_id == context.visible_job.id).delete()
         db.commit()
-        with pytest.raises(HTTPException) as exc:
-            prepare_calendar(db, context.hr_user, round_id=context.visible_round.id)
-        assert exc.value.status_code == 422
+        prepared = prepare_calendar(db, context.hr_user, round_id=context.visible_round.id)
+        assert prepared.attendee_emails == [context.hr_user.email, "manual@example.com"]
 
 
-def test_prepare_requires_email_for_an_unbound_owner() -> None:
+def test_prepare_uses_snapshot_when_owner_has_no_email() -> None:
     from app.services.interview_calendar import prepare_calendar
 
     with _session() as db:
@@ -473,9 +477,8 @@ def test_prepare_requires_email_for_an_unbound_owner() -> None:
         context.owner.wecom_userid = None
         context.owner.email = None
         db.commit()
-        with pytest.raises(HTTPException) as exc:
-            prepare_calendar(db, context.hr_user, round_id=context.visible_round.id)
-        assert exc.value.status_code == 422
+        prepared = prepare_calendar(db, context.hr_user, round_id=context.visible_round.id)
+        assert prepared.attendee_emails == [context.hr_user.email, "manual@example.com"]
 
 
 def test_prepare_hides_cross_tenant_and_cross_org_rounds() -> None:

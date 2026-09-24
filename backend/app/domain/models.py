@@ -115,6 +115,9 @@ class User(Base):
     )
     # 企业微信成员账号，仅用于内部面试官协作，不与候选人建立企微联系人关系。
     wecom_userid: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    # 招聘联系人信息按个人保存，候选人邮件根据业务记录的 created_by 取值。
+    contact_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
@@ -1326,6 +1329,8 @@ class JobOwner(Base):
         String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 产品侧复用需求人作为岗位面试官；职务用于候选人邮件汇总，可不填写。
+    title: Mapped[str | None] = mapped_column(String(128), nullable=True)
     wecom_userid: Mapped[str | None] = mapped_column(String(128), nullable=True)
     email: Mapped[str | None] = mapped_column(String(256), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1388,12 +1393,14 @@ class InterviewRound(Base):
     )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", index=True
-    )  # pending / scheduled / in_progress / passed / failed / cancelled
+    )  # pending / scheduled / in_progress / passed / failed / no_show / cancelled
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     scheduled_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     location: Mapped[str | None] = mapped_column(String(256), nullable=True)
     meeting_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     meeting_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 日程参与人按轮次保存快照，避免岗位面试官后续变化改写历史排期。
+    calendar_attendee_emails: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     notify_email: Mapped[str | None] = mapped_column(String(256), nullable=True)
     group_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("wecom_internal_groups.id", ondelete="SET NULL"), nullable=True
@@ -1420,6 +1427,9 @@ class InterviewRound(Base):
         String(16), nullable=False, server_default="not_requested", default="not_requested"
     )
     candidate_email_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidate_email_subject: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    candidate_email_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidate_email_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     notification_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default="0", default=0
     )
@@ -1433,11 +1443,6 @@ class InterviewRound(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
-
-    __table_args__ = (
-        UniqueConstraint("candidate_id", "job_id", "stage", name="uq_round_cand_job_stage"),
-    )
-
 
 class InterviewStage(Base):
     """候选人招聘环节流水(供各环节数据统计 / 漏斗)。EPIC-08 P0。
