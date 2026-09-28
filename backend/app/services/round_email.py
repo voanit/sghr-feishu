@@ -1,6 +1,8 @@
 """真人面试候选人邮件草稿。"""
 from __future__ import annotations
 
+import html
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -89,5 +91,65 @@ def prepare_candidate_email_draft(
     round_row.candidate_email_subject = rendered.subject
     round_row.candidate_email_text = rendered.text
     round_row.candidate_email_html = rendered.html
+    round_row.candidate_email_kind = "schedule"
     round_row.candidate_email_status = "draft"
+    round_row.candidate_email_error = None
+
+
+def prepare_candidate_cancellation_email_draft(
+    db: Session,
+    round_row: InterviewRound,
+    *,
+    candidate: Candidate | None = None,
+    job: Job | None = None,
+) -> None:
+    """取消面试时只生成候选人邮件草稿，必须由 HR 预览确认后才发送。"""
+    candidate = candidate or db.get(Candidate, round_row.candidate_id)
+    job = job or db.get(Job, round_row.job_id)
+    if candidate is None or job is None:
+        raise ValueError("候选人或岗位不存在")
+    stage_label = _STAGE_LABELS.get(round_row.stage, round_row.stage)
+    smtp = db.scalars(
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == round_row.tenant_id,
+            SMTPAccount.is_enabled.is_(True),
+        )
+    ).first()
+    sender_name = (smtp.from_name if smtp else None) or "拾光伴学招聘团队"
+    contact_values = recruitment_contact_values(
+        db,
+        tenant_id=round_row.tenant_id,
+        created_by=round_row.created_by,
+        fallback_name=sender_name,
+    )
+    subject = f"[面试取消] {job.title}"
+    text = (
+        f"{candidate.name} 您好：\n\n"
+        f"原定的「{job.title}」{stage_label}已取消。\n"
+        "如需重新安排，HR 会再次与你联系。\n\n"
+        f"联系人：{contact_values['contact_name']}\n"
+        f"联系电话：{contact_values['contact_phone']}\n\n"
+        f"{sender_name}\n"
+    )
+    escaped_candidate = html.escape(candidate.name, quote=True)
+    escaped_job = html.escape(job.title, quote=True)
+    escaped_stage = html.escape(stage_label, quote=True)
+    escaped_contact = html.escape(contact_values["contact_name"], quote=True)
+    escaped_phone = html.escape(contact_values["contact_phone"], quote=True)
+    escaped_sender = html.escape(sender_name, quote=True)
+    html_text = (
+        "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
+        "color:#0F1115;line-height:1.75;max-width:680px;font-size:15px'>"
+        f"<p>{escaped_candidate} 您好：</p>"
+        f"<p>原定的「{escaped_job}」{escaped_stage}已取消。</p>"
+        "<p>如需重新安排，HR 会再次与你联系。</p>"
+        f"<p>联系人：{escaped_contact}<br>联系电话：{escaped_phone}</p>"
+        f"<p style='color:#6B7280'>{escaped_sender}</p></div>"
+    )
+    round_row.notify_email = (round_row.notify_email or candidate.display_email or "").strip() or None
+    round_row.candidate_email_subject = subject
+    round_row.candidate_email_text = text
+    round_row.candidate_email_html = html_text
+    round_row.candidate_email_kind = "cancellation"
+    round_row.candidate_email_status = "draft" if round_row.notify_email else "not_requested"
     round_row.candidate_email_error = None

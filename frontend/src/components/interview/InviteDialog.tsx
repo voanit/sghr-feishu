@@ -4,7 +4,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Check, RefreshCw, XCircle } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
-import { fetchJSON } from "@/lib/api";
+import { ApiError, fetchJSON } from "@/lib/api";
+
+type InviteEmailPreview = {
+  interview_id: string;
+  recipient_email: string;
+  subject: string;
+  text: string;
+  html: string | null;
+  status: string;
+  error: string | null;
+  confirmation_required: boolean;
+};
 
 /**
  * 发起远程面试成功后的链接 / 邀请展示对话框。
@@ -39,6 +50,7 @@ export function InviteDialog({
   onCancel?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [emailActionError, setEmailActionError] = useState<string | null>(null);
   const qc = useQueryClient();
   const wantsEmail =
     !!invite && (invite.delivery === "email" || invite.delivery === "both");
@@ -55,15 +67,45 @@ export function InviteDialog({
       return status === "queued" || status === "sending" ? 1500 : false;
     },
   });
+  const emailStatus = delivery?.invite_email_status ?? invite?.invite_email_status ?? "not_requested";
+  const { data: emailPreview, isLoading: emailPreviewLoading } = useQuery<InviteEmailPreview>({
+    queryKey: ["interview-invite-email-preview", interviewId],
+    queryFn: () =>
+      fetchJSON<InviteEmailPreview>(`/api/interviews/${interviewId}/invite-email`),
+    enabled:
+      open &&
+      wantsEmail &&
+      !!interviewId &&
+      !["queued", "sending"].includes(emailStatus),
+  });
   const retryEmail = useMutation({
     mutationFn: () =>
-      fetchJSON(`/api/interviews/${interviewId}/invite-email/retry`, {
+      fetchJSON<InviteEmailPreview>(`/api/interviews/${interviewId}/invite-email/retry`, {
         method: "POST",
       }),
-    onSuccess: () => {
+    onSuccess: (preview) => {
+      setEmailActionError(null);
+      qc.setQueryData(["interview-invite-email-preview", interviewId], preview);
       qc.invalidateQueries({ queryKey: ["interview-invite-delivery", interviewId] });
       qc.invalidateQueries({ queryKey: ["interviews"] });
     },
+    onError: (error) =>
+      setEmailActionError(error instanceof ApiError ? error.message : "邮件预览生成失败"),
+  });
+  const sendEmail = useMutation({
+    mutationFn: () =>
+      fetchJSON(`/api/interviews/${interviewId}/invite-email/send`, {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "确认发送" }),
+      }),
+    onSuccess: () => {
+      setEmailActionError(null);
+      qc.invalidateQueries({ queryKey: ["interview-invite-delivery", interviewId] });
+      qc.invalidateQueries({ queryKey: ["interview-invite-email-preview", interviewId] });
+      qc.invalidateQueries({ queryKey: ["interviews"] });
+    },
+    onError: (error) =>
+      setEmailActionError(error instanceof ApiError ? error.message : "邮件发送失败"),
   });
 
   if (!invite) return null;
@@ -178,16 +220,15 @@ export function InviteDialog({
 
         {/* 面试级真实邮件投递状态，不再用 SMTP 配置状态代替发送结果。 */}
         {wantsEmail && (() => {
-          const status = delivery?.invite_email_status ?? invite.invite_email_status;
           const error = delivery?.invite_email_error ?? invite.invite_email_error;
-          if (status === "sent") {
+          if (emailStatus === "sent") {
             return (
               <div className="text-[12px] bg-[var(--color-success-soft)] text-[var(--color-success)] p-3 rounded-lg font-body">
-                邀请邮件已发送至 {invite.notify_email}。如候选人未收到，请提醒检查垃圾邮件。
+                邀请邮件已发送至 {invite.notify_email}。如需再次发送，请先查看下面的预览并明确确认。
               </div>
             );
           }
-          if (status === "failed") {
+          if (emailStatus === "failed") {
             return (
               <div className="flex items-center justify-between gap-3 text-[12px] bg-[var(--color-danger-soft)] text-[var(--color-danger)] p-3 rounded-lg font-body">
                 <span>邀请邮件发送失败：{error || "未知错误"}</span>
@@ -202,12 +243,60 @@ export function InviteDialog({
               </div>
             );
           }
+          if (emailStatus === "draft") {
+            return (
+              <div className="text-[12px] bg-[var(--color-info-soft)] text-[var(--color-info)] p-3 rounded-lg font-body">
+                邮件尚未发送，请先核对下面的邮件预览。
+              </div>
+            );
+          }
           return (
             <div className="text-[12px] bg-[var(--color-info-soft)] text-[var(--color-info)] p-3 rounded-lg font-body">
               邀请邮件正在发送至 {invite.notify_email}，系统会自动更新结果。
             </div>
           );
         })()}
+        {wantsEmail && ["draft", "failed", "sent"].includes(emailStatus) && (
+          <div className="flex flex-col gap-3 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-3">
+            <div className="text-[12px] font-medium text-[var(--color-text-primary)] font-body">邮件预览</div>
+            {emailPreviewLoading && (
+              <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">正在加载邮件内容…</div>
+            )}
+                {emailPreview && (
+                  <>
+                <div className="grid grid-cols-[64px_1fr] gap-x-3 gap-y-2 text-[12px] font-body">
+                  <span className="text-[var(--color-text-tertiary)]">收件人</span>
+                  <span className="text-[var(--color-text-primary)]">{emailPreview.recipient_email}</span>
+                  <span className="text-[var(--color-text-tertiary)]">主题</span>
+                  <span className="text-[var(--color-text-primary)]">{emailPreview.subject}</span>
+                </div>
+                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-6 font-body">{emailPreview.text}</pre>
+                {emailPreview.html && (
+                  <details>
+                    <summary className="cursor-pointer text-[12px] text-[var(--color-text-secondary)] font-body">查看 HTML 内容</summary>
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[11px] leading-5">{emailPreview.html}</pre>
+                  </details>
+                    )}
+                    {emailActionError && (
+                      <div className="rounded-md bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)] font-body">
+                        {emailActionError}
+                      </div>
+                    )}
+                    <Button
+                  onClick={() => sendEmail.mutate()}
+                  disabled={sendEmail.isPending}
+                  className="self-end"
+                >
+                  {sendEmail.isPending
+                    ? "提交中…"
+                    : emailStatus === "sent"
+                      ? "确认再次发送邮件"
+                      : "确认发送邮件"}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         {!wantsEmail && (
           <div className="text-[12px] bg-[var(--color-warning-soft,#FFF7E6)] text-[var(--color-warning,#B45309)] p-3 rounded-lg font-body border border-[#FCD34D33]">
             当前选择仅生成链接，请复制链接手动发送给候选人。如需自动邮件，可前往{" "}

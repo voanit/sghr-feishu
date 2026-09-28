@@ -33,6 +33,9 @@ from app.services.recruitment_mcp import (
     confirm_interview_invite as confirm_interview_invite_data,
 )
 from app.services.recruitment_mcp import (
+    confirm_interview_round_email_data,
+)
+from app.services.recruitment_mcp import (
     confirm_offer as confirm_offer_data,
 )
 from app.services.recruitment_mcp import (
@@ -49,6 +52,9 @@ from app.services.recruitment_mcp import (
 )
 from app.services.recruitment_mcp import (
     preview_interview_invite as preview_interview_invite_data,
+)
+from app.services.recruitment_mcp import (
+    preview_interview_round_email_data,
 )
 from app.services.recruitment_mcp import (
     preview_offer as preview_offer_data,
@@ -258,12 +264,38 @@ def confirm_interview_invite(
     interview_id: str,
     confirmation: Literal["确认发送"],
 ) -> dict[str, Any]:
-    """用户明确确认后提交面试邀请邮件；已发送或发送中的邮件不能重复提交。"""
+    """用户明确确认后提交面试邀请邮件；发送中的邮件不能重复提交。"""
     try:
         with _principal_session() as (db, current):
             if not has_permission(current, PERM_WRITE_RESUMES):
                 raise ToolError("权限不足")
             return confirm_interview_invite_data(db, current, interview_id, confirmation)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def preview_interview_round_email(round_id: str) -> dict[str, Any]:
+    """预览真人面试排期或取消邮件，不提交真实邮件任务。"""
+    try:
+        with _principal_session() as (db, current):
+            _require_read_permission(current)
+            return preview_interview_round_email_data(db, current, round_id)
+    except HTTPException as exc:
+        _raise_tool_error(exc)
+
+
+@mcp.tool()
+def confirm_interview_round_email(
+    round_id: str,
+    confirmation: Literal["确认发送"],
+) -> dict[str, Any]:
+    """用户明确确认后提交真人面试邮件；发送中不能重复提交。"""
+    try:
+        with _principal_session() as (db, current):
+            if not has_permission(current, PERM_WRITE_RESUMES):
+                raise ToolError("权限不足")
+            return confirm_interview_round_email_data(db, current, round_id, confirmation)
     except HTTPException as exc:
         _raise_tool_error(exc)
 
@@ -312,6 +344,9 @@ def schedule_interview_round(
 ) -> dict[str, Any]:
     """按候选人和岗位创建或复用面试轮次,默认不发送外部通知。
 
+    ``notify_candidate_email=True`` 只生成邮件草稿；必须先调用
+    ``preview_interview_round_email``，再由用户明确确认后调用
+    ``confirm_interview_round_email(confirmation="确认发送")``。
     未完成的同阶段轮次会复用或改期；已有成功日程、进行中或结果不确定的轮次会拒绝覆盖。
     成功返回后使用 ``round_id`` 调用日历准备和结果回写工具。
     """

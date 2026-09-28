@@ -169,9 +169,15 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
         sent.append(kwargs)
 
     monkeypatch.setattr(email_task, "send_email", fake_send)
+    prepared = client.post(
+        f"/api/offers/{offer['id']}/prepare",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert prepared.status_code == 200, prepared.text
     response = client.post(
         f"/api/offers/{offer['id']}/send",
         headers={"Authorization": f"Bearer {token}"},
+        json={"confirmation": "确认发送"},
     )
     assert response.status_code == 202, response.text
     assert response.json()["status"] == "sent"
@@ -221,9 +227,15 @@ def test_offer_send_failure_does_not_mark_sent(client, context, monkeypatch, db_
         "send_email",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(SMTPSendError("模拟拒收")),
     )
+    prepared = client.post(
+        f"/api/offers/{offer['id']}/prepare",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert prepared.status_code == 200, prepared.text
     response = client.post(
         f"/api/offers/{offer['id']}/send",
         headers={"Authorization": f"Bearer {token}"},
+        json={"confirmation": "确认发送"},
     )
     assert response.status_code == 202
     assert response.json()["status"] == "draft"

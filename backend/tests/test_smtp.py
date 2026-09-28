@@ -291,6 +291,16 @@ def test_invite_email_skip_when_no_smtp(
     db_session.expire_all()
     interview = db_session.get(Interview, r.json()["interview_id"])
     assert interview is not None
+    assert interview.invite_email_status == "draft"
+    confirmed = client.post(
+        f"/api/interviews/{interview.id}/invite-email/send",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"confirmation": "确认发送"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    db_session.expire_all()
+    interview = db_session.get(Interview, interview.id)
+    assert interview is not None
     assert interview.invite_email_status == "failed"
     assert "SMTP" in (interview.invite_email_error or "")
     invite = client.get(
@@ -356,7 +366,17 @@ def test_invite_email_sent_when_smtp_configured(
     )
     assert r.status_code == 201
 
-    # 4. eager 模式 task 已同步跑完 — send_email 应被调用一次
+    # 4. 发起只生成草稿，明确确认后 eager task 才同步发送
+    assert len(sent) == 0
+    interview = db_session.get(Interview, r.json()["interview_id"])
+    assert interview is not None
+    assert interview.invite_email_status == "draft"
+    confirmed = client.post(
+        f"/api/interviews/{interview.id}/invite-email/send",
+        headers=h,
+        json={"confirmation": "确认发送"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
     assert len(sent) == 1
     assert sent[0]["to"] == "cand-smtp@example.com"
     assert sent[0]["subject"] == "线上版-AI面试邀请 -拾光伴学-测试候选人"
@@ -415,6 +435,15 @@ def test_invite_email_records_error_on_send_failure(
     )
     assert r.status_code == 201
 
+    interview = db_session.get(Interview, r.json()["interview_id"])
+    assert interview is not None
+    confirmed = client.post(
+        f"/api/interviews/{interview.id}/invite-email/send",
+        headers=h,
+        json={"confirmation": "确认发送"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+
     # SMTPAccount.last_status = 'error' + last_error 含失败片段
     db_session.expire_all()
     smtp_obj = db_session.scalars(
@@ -437,9 +466,15 @@ def test_invite_email_records_error_on_send_failure(
         "send_email",
         lambda _cfg, **kwargs: sent.append(kwargs["to"]),
     )
-    retry = client.post(
+    retry_preview = client.post(
         f"/api/interviews/{interview.id}/invite-email/retry",
         headers=h,
+    )
+    assert retry_preview.status_code == 200, retry_preview.text
+    retry = client.post(
+        f"/api/interviews/{interview.id}/invite-email/send",
+        headers=h,
+        json={"confirmation": "确认发送"},
     )
     assert retry.status_code == 200, retry.text
     db_session.expire_all()

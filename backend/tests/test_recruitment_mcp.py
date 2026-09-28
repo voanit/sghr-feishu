@@ -365,9 +365,9 @@ def test_email_preview_requires_explicit_confirmation_and_is_idempotent(monkeypa
         assert sent
         context.interview.invite_email_status = "sent"
         db.commit()
-        with pytest.raises(HTTPException) as exc:
-            confirm_interview_invite(db, context.hr, context.interview.id, "确认发送")
-        assert exc.value.status_code == 409
+        resent = confirm_interview_invite(db, context.hr, context.interview.id, "确认发送")
+        assert resent["delivery_status"] == "queued"
+        assert len(sent) == 2
 
         sent_offer = []
         monkeypatch.setattr(

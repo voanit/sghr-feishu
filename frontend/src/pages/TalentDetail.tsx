@@ -169,6 +169,7 @@ type Round = {
   group_notify_status: string;
   group_notify_error: string | null;
   candidate_email_status: string;
+  candidate_email_kind: string | null;
   candidate_email_error: string | null;
   notification_attempts: number;
   score: number | null;
@@ -189,6 +190,7 @@ type CandidateEmailDraft = {
   subject: string;
   text: string;
   html: string | null;
+  kind: string | null;
   status: string;
   error: string | null;
 };
@@ -205,6 +207,9 @@ type Offer = {
   probation: string | null;
   recipient_email: string | null;
   note: string | null;
+  subject_snapshot: string | null;
+  text_snapshot: string | null;
+  html_snapshot: string | null;
   has_pdf: boolean;
   delivery_status: string;
   delivery_error: string | null;
@@ -1597,9 +1602,12 @@ function RoundsCard({
   const notifyAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: "notify" | "cancel" }) =>
       fetchJSON<Round>(`/api/rounds/${id}/${action}`, { method: "POST" }),
-    onSuccess: () => {
+    onSuccess: (round, variables) => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
       qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      if (variables.action === "cancel" && round.candidate_email_status === "draft") {
+        void openCandidateEmail(round.id);
+      }
     },
     onError: (e) => setActionError(e instanceof ApiError ? e.message : "通知操作失败"),
   });
@@ -1649,6 +1657,7 @@ function RoundsCard({
           subject: emailDraft.subject,
           text: emailDraft.text,
           html: emailDraft.html,
+          confirmation: "确认发送",
         }),
       });
     },
@@ -1982,11 +1991,13 @@ function RoundsCard({
           setEmailRoundId(null);
           setEmailError(null);
         }}
-        title="确认候选人面试邮件"
+        title={emailDraft?.kind === "cancellation" ? "确认候选人面试取消邮件" : "确认候选人面试邮件"}
         description={
           emailDraft?.status === "success"
             ? "该邮件已经发送过，再次确认会再次发送给候选人"
-            : "确认或修改后再发送给候选人"
+            : emailDraft?.kind === "cancellation"
+              ? "面试已取消；请预览取消通知，确认后才会发送给候选人"
+              : "请预览或修改邮件内容，确认后才会发送给候选人"
         }
         width={760}
       >
@@ -2033,7 +2044,7 @@ function RoundsCard({
                 disabled={sendCandidateEmail.isPending}
               >
                 <Send className="w-4 h-4" />
-                {sendCandidateEmail.isPending ? "发送中…" : "确认并发送"}
+                {sendCandidateEmail.isPending ? "发送中…" : "确认发送"}
               </Button>
             </div>
           </div>
@@ -2119,6 +2130,7 @@ function OffersCard({
   const [recipientEmail, setRecipientEmail] = useState(candidateEmail ?? "");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [emailPreview, setEmailPreview] = useState<Offer | null>(null);
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
@@ -2151,11 +2163,28 @@ function OffersCard({
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : "创建 Offer 失败"),
   });
-  const action = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: "prepare" | "send" | "retry" }) =>
-      fetchJSON<Offer>(`/api/offers/${id}/${action}`, { method: "POST" }),
-    onSuccess: refresh,
-    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 操作失败"),
+  const prepareOffer = useMutation({
+    mutationFn: (id: string) =>
+      fetchJSON<Offer>(`/api/offers/${id}/prepare`, { method: "POST" }),
+    onSuccess: (offer) => {
+      setEmailPreview(offer);
+      setError(null);
+      refresh();
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件预览生成失败"),
+  });
+  const sendOffer = useMutation({
+    mutationFn: (id: string) =>
+      fetchJSON<Offer>(`/api/offers/${id}/send`, {
+        method: "POST",
+        body: JSON.stringify({ confirmation: "确认发送" }),
+      }),
+    onSuccess: () => {
+      setEmailPreview(null);
+      setError(null);
+      refresh();
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件发送失败"),
   });
 
   return (
@@ -2172,7 +2201,7 @@ function OffersCard({
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
                 <span className="text-[13px] text-[var(--color-text-primary)] font-body">{offer.salary ?? "—"} · {offer.recipient_email ?? "未填写邮箱"}</span>
                 <span className={`text-[12px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
-                  {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.has_pdf ? "PDF 已生成，待发送" : "草稿，尚未生成 PDF"}
+                  {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.delivery_status === "ready" ? "邮件已预览，待确认发送" : offer.has_pdf ? "PDF 已生成，待预览" : "草稿，尚未生成 PDF"}
                 </span>
               </div>
               {offer.has_pdf && (
@@ -2189,10 +2218,14 @@ function OffersCard({
                 </button>
               )}
               {canWrite && offer.status === "draft" && !["queued", "sending"].includes(offer.delivery_status) && (
-                <>
-                  <button type="button" onClick={() => action.mutate({ id: offer.id, action: "prepare" })} className="text-[12px] text-[var(--color-text-primary)] hover:underline">生成预览</button>
-                  <button type="button" onClick={() => action.mutate({ id: offer.id, action: offer.delivery_status === "failed" ? "retry" : "send" })} className="text-[12px] text-[var(--color-success)] hover:underline">{offer.delivery_status === "failed" ? "重试发送" : "发送 Offer"}</button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => prepareOffer.mutate(offer.id)}
+                  disabled={prepareOffer.isPending}
+                  className="text-[12px] text-[var(--color-success)] hover:underline disabled:opacity-50"
+                >
+                  {offer.delivery_status === "failed" ? "预览并重试" : offer.delivery_status === "ready" ? "重新预览" : "预览邮件"}
+                </button>
               )}
             </li>
           ))}
@@ -2215,6 +2248,46 @@ function OffersCard({
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">补充说明</span><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={() => setOpen(false)}>取消</Button><Button onClick={() => createOffer.mutate()} disabled={!jobId || !salary.trim() || !recipientEmail.trim() || createOffer.isPending}>{createOffer.isPending ? "创建中…" : "创建草稿"}</Button></div>
         </div>
+      </Modal>
+      <Modal
+        open={!!emailPreview}
+        onClose={() => setEmailPreview(null)}
+        title="确认发送 Offer 邮件"
+        description={emailPreview ? `请确认发送至 ${emailPreview.recipient_email ?? "未填写邮箱"}；只有点击“确认发送”才会提交邮件任务。` : undefined}
+        width={760}
+      >
+        {emailPreview && (
+          <div className="flex flex-col gap-3 pb-4">
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">收件邮箱</span>
+              <div className="rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.recipient_email ?? "未填写邮箱"}</div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">邮件主题</span>
+              <div className="rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.subject_snapshot ?? "—"}</div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">邮件正文</span>
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-6 font-body">{emailPreview.text_snapshot ?? "—"}</pre>
+            </div>
+            {emailPreview.html_snapshot && (
+              <details className="rounded-md border border-[var(--color-border-subtle)] px-3 py-2">
+                <summary className="cursor-pointer text-[12px] text-[var(--color-text-secondary)]">查看 HTML 内容</summary>
+                <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] leading-5">{emailPreview.html_snapshot}</pre>
+              </details>
+            )}
+            {error && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{error}</div>}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setEmailPreview(null)}>稍后发送</Button>
+              <Button
+                onClick={() => sendOffer.mutate(emailPreview.id)}
+                disabled={sendOffer.isPending}
+              >
+                {sendOffer.isPending ? "提交中…" : "确认发送"}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </Section>
   );

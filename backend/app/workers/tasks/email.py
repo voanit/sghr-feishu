@@ -183,6 +183,8 @@ def send_invite_email(
         if interview is None or interview.mode != "remote":
             logger.warning("send_invite_email: interview %s not remote", interview_id)
             return {"ok": False, "reason": "not_remote"}
+        if interview.invite_email_status != "queued":
+            return {"ok": False, "reason": "invalid_status"}
         now = datetime.now(UTC).replace(tzinfo=None)
         interview.invite_email_status = "sending"
         interview.invite_email_attempts = (interview.invite_email_attempts or 0) + 1
@@ -285,6 +287,8 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
             return {"ok": False, "reason": "closed"}
         if offer.delivery_status == "sent":
             return {"ok": True, "duplicate": True}
+        if offer.delivery_status != "queued":
+            return {"ok": False, "reason": "invalid_status"}
         offer.delivery_status = "sending"
         offer.delivery_attempts = (offer.delivery_attempts or 0) + 1
         offer.delivery_last_attempt_at = datetime.now(UTC).replace(tzinfo=None)

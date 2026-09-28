@@ -66,7 +66,10 @@ from app.services.permissions import (
     get_org_scope,
     require_permission,
 )
-from app.services.round_email import prepare_candidate_email_draft
+from app.services.round_email import (
+    prepare_candidate_cancellation_email_draft,
+    prepare_candidate_email_draft,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +348,7 @@ class RoundOut(BaseModel):
     group_notify_status: str
     group_notify_error: str | None
     candidate_email_status: str
+    candidate_email_kind: str | None
     candidate_email_error: str | None
     notification_attempts: int
     score: int | None
@@ -375,6 +379,7 @@ def _round_out(r: InterviewRound, *, warning: str | None = None) -> RoundOut:
         group_notify_status=r.group_notify_status,
         group_notify_error=r.group_notify_error,
         candidate_email_status=r.candidate_email_status,
+        candidate_email_kind=r.candidate_email_kind,
         candidate_email_error=r.candidate_email_error,
         notification_attempts=r.notification_attempts,
         score=r.score,
@@ -487,6 +492,7 @@ def create_round(
         prepare_candidate_email_draft(db, r, candidate=cand, job=job)
     else:
         r.candidate_email_status = "not_requested"
+        r.candidate_email_kind = None
         r.candidate_email_error = None
         r.candidate_email_subject = None
         r.candidate_email_text = None
@@ -676,6 +682,7 @@ def reschedule_round(
         prepare_candidate_email_draft(db, round_row, candidate=candidate, job=job)
     else:
         round_row.candidate_email_status = "not_requested"
+        round_row.candidate_email_kind = None
         round_row.candidate_email_error = None
         round_row.candidate_email_subject = None
         round_row.candidate_email_text = None
@@ -726,11 +733,13 @@ class CandidateEmailOut(BaseModel):
     subject: str
     text: str
     html: str | None
+    kind: str | None
     status: str
     error: str | None
 
 
 class CandidateEmailSendIn(BaseModel):
+    confirmation: Literal["确认发送"]
     recipient_email: str = Field(..., min_length=3, max_length=256)
     subject: str = Field(..., min_length=1, max_length=256)
     text: str = Field(..., min_length=1, max_length=20000)
@@ -761,6 +770,7 @@ def _candidate_email_out(round_row: InterviewRound) -> CandidateEmailOut:
         subject=round_row.candidate_email_subject,
         text=round_row.candidate_email_text,
         html=round_row.candidate_email_html,
+        kind=round_row.candidate_email_kind,
         status=round_row.candidate_email_status,
         error=round_row.candidate_email_error,
     )
@@ -795,8 +805,12 @@ def send_round_candidate_email(
     candidate = db.get(Candidate, round_row.candidate_id)
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
-    if round_row.status == "cancelled":
-        raise HTTPException(409, "面试已取消，不能发送候选人面试邮件")
+    if round_row.candidate_email_status in ("queued", "sending"):
+        raise HTTPException(409, "候选人邮件正在发送，请勿重复提交")
+    if round_row.status == "cancelled" and round_row.candidate_email_kind != "cancellation":
+        raise HTTPException(409, "当前没有待确认的面试取消邮件")
+    if round_row.status != "cancelled" and round_row.candidate_email_kind == "cancellation":
+        raise HTTPException(409, "当前轮次没有待确认的面试排期邮件")
 
     # 每次确认都覆盖完整快照；发送失败后再次确认仍沿用 HR 上次编辑的内容。
     round_row.notify_email = body.recipient_email
@@ -840,12 +854,21 @@ def cancel_round(
     candidate = db.get(Candidate, round_row.candidate_id)
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
-    # 取消是面试轮次本身的状态变更，先同步落库，避免依赖 Celery worker 才能在页面生效。
+    # 取消是面试轮次本身的状态变更，候选人取消邮件只生成草稿，不在状态变更时自动发送。
     round_row.status = "cancelled"
     round_row.updated_at = _utcnow_naive()
     if round_row.calendar_source == "workbuddy" and round_row.wecom_schedule_id_encrypted:
         # WorkBuddy 创建的日程不能由 freeaihr 的旧企业微信应用删除，需明确提示人工处理。
         round_row.calendar_error = "该日程由 WorkBuddy 创建，请在企业微信中取消"
+    job = db.get(Job, round_row.job_id)
+    if job is None:
+        raise HTTPException(410, "岗位不存在")
+    prepare_candidate_cancellation_email_draft(
+        db,
+        round_row,
+        candidate=candidate,
+        job=job,
+    )
     db.commit()
     try:
         _queue_round_notification(db, round_row, "cancel")
@@ -934,6 +957,10 @@ class OfferUpdate(BaseModel):
     note: str | None = Field(None, max_length=5000)
 
 
+class OfferSendIn(BaseModel):
+    confirmation: Literal["确认发送"]
+
+
 class OfferOut(BaseModel):
     id: str
     candidate_id: str
@@ -946,6 +973,9 @@ class OfferOut(BaseModel):
     probation: str | None
     recipient_email: str | None
     note: str | None
+    subject_snapshot: str | None
+    text_snapshot: str | None
+    html_snapshot: str | None
     response_note: str | None
     has_pdf: bool
     delivery_status: str
@@ -979,6 +1009,9 @@ def _offer_out(o: Offer) -> OfferOut:
         probation=o.probation,
         recipient_email=o.recipient_email,
         note=o.note,
+        subject_snapshot=o.subject_snapshot,
+        text_snapshot=o.text_snapshot,
+        html_snapshot=o.html_snapshot,
         response_note=o.response_note,
         has_pdf=bool(o.offer_letter_storage_key),
         delivery_status=o.delivery_status,
@@ -1127,10 +1160,11 @@ def prepare_offer(
 @router.post("/offers/{offer_id}/send", response_model=OfferOut, status_code=status.HTTP_202_ACCEPTED)
 def send_offer(
     offer_id: str,
+    body: OfferSendIn,
     db: Session = Depends(get_db),
     current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
-    """提交 Offer 邮件任务；邮件成功后才由 worker 将业务状态更新为 sent。"""
+    """仅在 HR 预览并明确确认后提交 Offer 邮件任务。"""
     offer = db.get(Offer, offer_id)
     if not offer or offer.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
@@ -1141,6 +1175,8 @@ def send_offer(
         raise HTTPException(409, "Offer 邮件正在发送")
     if offer.delivery_status == "sent":
         raise HTTPException(409, "Offer 邮件已经发送成功")
+    if not offer.subject_snapshot or not offer.text_snapshot or not offer.offer_letter_storage_key:
+        raise HTTPException(409, "请先生成并预览 Offer 后再确认发送")
     offer.delivery_status = "queued"
     offer.delivery_error = None
     db.commit()
@@ -1160,6 +1196,7 @@ def send_offer(
 @router.post("/offers/{offer_id}/retry", response_model=OfferOut, status_code=status.HTTP_202_ACCEPTED)
 def retry_offer(
     offer_id: str,
+    body: OfferSendIn,
     db: Session = Depends(get_db),
     current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
@@ -1169,7 +1206,7 @@ def retry_offer(
     _ensure_offer_visible(db, current, offer)
     if offer.delivery_status != "failed":
         raise HTTPException(409, "只有发送失败的 Offer 可以重试")
-    return send_offer(offer_id, db, current)
+    return send_offer(offer_id, body, db, current)
 
 
 @router.get("/offers/{offer_id}/pdf")

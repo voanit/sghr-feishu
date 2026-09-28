@@ -1426,6 +1426,8 @@ class InterviewRound(Base):
     candidate_email_status: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="not_requested", default="not_requested"
     )
+    # 候选人邮件的业务用途，区分排期通知和取消通知，避免取消状态误发普通排期邮件。
+    candidate_email_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     candidate_email_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     candidate_email_subject: Mapped[str | None] = mapped_column(String(256), nullable=True)
     candidate_email_text: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from app.api._pagination import PageOut, apply_q_ilike, count_total, paginate_params
 from app.api.auth import get_current_user
 from app.api.license import require_feature
+from app.api.smtp import get_active_account
 from app.domain.models import Candidate, Interview, InterviewTurn, Job, User
 from app.infra.crypto import decrypt, encrypt
 from app.infra.db import get_db
@@ -38,6 +39,8 @@ from app.infra.invite_tokens import generate_invite_token, hash_invite_token
 from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.services import interviewer as svc
 from app.services.audit import write_audit
+from app.services.email_templates import recruitment_contact_values, render_template
+from app.services.offer_delivery import public_origin
 from app.services.permissions import (
     PERM_EXPORT_DATA,
     PERM_VIEW_REPORTS,
@@ -172,6 +175,21 @@ class InviteOut(BaseModel):
     invite_email_error: str | None = None
 
 
+class InviteEmailPreviewOut(BaseModel):
+    interview_id: str
+    recipient_email: str
+    subject: str
+    text: str
+    html: str | None
+    status: str
+    error: str | None
+    confirmation_required: bool = True
+
+
+class InviteEmailSendIn(BaseModel):
+    confirmation: Literal["确认发送"]
+
+
 class AnswerRequest(BaseModel):
     answer: str = Field(..., max_length=8000)
     latency_ms: int | None = Field(None, ge=0)
@@ -288,6 +306,69 @@ def _make_invite_url(token: str) -> str:
     return f"/i/{token}"
 
 
+def _invite_email_preview(db: Session, interview: Interview) -> InviteEmailPreviewOut:
+    candidate = db.get(Candidate, interview.candidate_id)
+    job = db.get(Job, interview.job_id)
+    if candidate is None or job is None:
+        raise HTTPException(410, "面试关联的候选人或岗位不存在")
+    recipient = (interview.notify_email or candidate.display_email or "").strip()
+    if not recipient or "@" not in recipient:
+        raise HTTPException(400, "候选人没有可用的收件邮箱")
+    token = decrypt(interview.invite_token_encrypted or "")
+    if not token or hash_invite_token(token) != interview.invite_token_hash:
+        raise HTTPException(409, "邀请链接凭据不可用，请重新生成邀请")
+    smtp = get_active_account(db, interview.tenant_id)
+    sender_name = smtp.from_name if smtp and smtp.from_name else "拾光伴学招聘团队"
+    contact_values = recruitment_contact_values(
+        db,
+        tenant_id=interview.tenant_id,
+        created_by=interview.created_by,
+        fallback_name=sender_name,
+    )
+    rendered = render_template(
+        db,
+        interview.tenant_id,
+        "interview_invite",
+        {
+            "candidate_name": candidate.name,
+            "job_title": job.title,
+            "invite_url": f"{public_origin()}/i/{token}",
+            "expires_at": interview.expires_at.strftime("%Y-%m-%d %H:%M")
+            if interview.expires_at
+            else "无截止时间",
+            "question_count": interview.question_count,
+            "interview_mode": "语音 AI 面试" if interview.modality == "voice" else "文字 AI 面试",
+            "interview_details": "候选人通过专属链接在线完成答题。",
+            "sender_name": sender_name,
+            **contact_values,
+        },
+    )
+    return InviteEmailPreviewOut(
+        interview_id=interview.id,
+        recipient_email=recipient,
+        subject=rendered.subject,
+        text=rendered.text,
+        html=rendered.html,
+        status=interview.invite_email_status,
+        error=interview.invite_email_error,
+    )
+
+
+def _queue_invite_email(db: Session, interview: Interview, token: str) -> None:
+    interview.invite_email_status = "queued"
+    interview.invite_email_error = None
+    db.commit()
+    try:
+        from app.workers.tasks.email import send_invite_email
+
+        send_invite_email.delay(interview.id, token)
+    except Exception as exc:  # noqa: BLE001
+        interview.invite_email_status = "failed"
+        interview.invite_email_error = "邮件任务提交失败，请稍后重试"
+        db.commit()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, interview.invite_email_error) from exc
+
+
 # ---------------------------- Routes -----------------------------
 
 
@@ -349,7 +430,7 @@ def start(
         verify_phone_last4=_resolve_phone_last4(db, cand),
         notify_email=notify_email,
         delivery=body.delivery,
-        invite_email_status="queued"
+        invite_email_status="draft"
         if body.delivery in ("email", "both")
         else "not_requested",
         created_by=current.id,
@@ -371,22 +452,6 @@ def start(
         cand.id,
         expires_at.isoformat(),
     )
-
-    # 若 delivery 包含 email,入队邮件任务。失败 silent — HR 仍可复制链接兜底。
-    if interview.delivery in ("email", "both") and interview.notify_email:
-        try:
-            from app.workers.tasks.email import send_invite_email
-
-            send_invite_email.delay(interview.id, plaintext)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "[interviews] enqueue invite email failed (broker down?) interview=%s err=%s",
-                interview.id,
-                e,
-            )
-            interview.invite_email_status = "failed"
-            interview.invite_email_error = "邮件任务提交失败，请稍后重试"
-            db.commit()
 
     return StartResponse(
         interview_id=interview.id,
@@ -668,7 +733,7 @@ def resend_invite(
     interview.invite_token_hash = hash_invite_token(plaintext)
     interview.invite_token_encrypted = encrypt(plaintext)
     interview.invite_email_status = (
-        "queued" if interview.delivery in ("email", "both") else "not_requested"
+        "draft" if interview.delivery in ("email", "both") else "not_requested"
     )
     interview.invite_email_error = None
     if body.expires_in_hours is not None:
@@ -686,22 +751,6 @@ def resend_invite(
         interview.id,
     )
 
-    # delivery 包含 email 时同样重新入队邮件
-    if interview.delivery in ("email", "both") and interview.notify_email:
-        try:
-            from app.workers.tasks.email import send_invite_email
-
-            send_invite_email.delay(interview.id, plaintext)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "[interviews] enqueue resend invite email failed interview=%s err=%s",
-                interview.id,
-                e,
-            )
-            interview.invite_email_status = "failed"
-            interview.invite_email_error = "邮件任务提交失败，请稍后重试"
-            db.commit()
-
     return InviteOut(
         token=plaintext,
         invite_url=_make_invite_url(plaintext),
@@ -715,15 +764,15 @@ def resend_invite(
 
 @router.post(
     "/{interview_id}/invite-email/retry",
-    response_model=InviteInfo,
+    response_model=InviteEmailPreviewOut,
     dependencies=[Depends(require_permission("write_interview"))],
 )
 def retry_invite_email(
     interview_id: str,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
-) -> InviteInfo:
-    """使用当前邀请链接重试邮件，不重生 token、不使候选人旧链接失效。"""
+) -> InviteEmailPreviewOut:
+    """失败后重新生成预览，不重生 token，也不直接发送。"""
     interview = db.get(Interview, interview_id)
     if not interview or interview.tenant_id != current.tenant_id:
         raise HTTPException(404, "面试不存在")
@@ -734,23 +783,57 @@ def retry_invite_email(
         raise HTTPException(400, "候选人没有可用的收件邮箱")
     if interview.invite_email_status in ("queued", "sending"):
         raise HTTPException(409, "邀请邮件正在发送，请勿重复提交")
-    if interview.invite_email_status == "sent":
-        raise HTTPException(409, "邀请邮件已经发送成功")
     token = decrypt(interview.invite_token_encrypted or "")
     if not token or hash_invite_token(token) != interview.invite_token_hash:
         raise HTTPException(400, "邀请链接凭据不可用，请重新生成邀请")
-    interview.invite_email_status = "queued"
+    interview.invite_email_status = "draft"
     interview.invite_email_error = None
     db.commit()
-    try:
-        from app.workers.tasks.email import send_invite_email
+    return _invite_email_preview(db, interview)
 
-        send_invite_email.delay(interview.id)
-    except Exception as exc:  # noqa: BLE001
-        interview.invite_email_status = "failed"
-        interview.invite_email_error = "邮件任务提交失败，请稍后重试"
-        db.commit()
-        raise HTTPException(503, interview.invite_email_error) from exc
+
+@router.get(
+    "/{interview_id}/invite-email",
+    response_model=InviteEmailPreviewOut,
+    dependencies=[Depends(require_permission("write_interview"))],
+)
+def preview_invite_email(
+    interview_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> InviteEmailPreviewOut:
+    interview = db.get(Interview, interview_id)
+    if not interview or interview.tenant_id != current.tenant_id:
+        raise HTTPException(404, "面试不存在")
+    _check_interview_visibility(db, current, interview)
+    if interview.mode != "remote" or not interview.invite_token_hash:
+        raise HTTPException(400, "当前面试没有可发送的邀请")
+    return _invite_email_preview(db, interview)
+
+
+@router.post(
+    "/{interview_id}/invite-email/send",
+    response_model=InviteInfo,
+    dependencies=[Depends(require_permission("write_interview"))],
+)
+def send_invite_email_after_confirmation(
+    interview_id: str,
+    body: InviteEmailSendIn,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> InviteInfo:
+    interview = db.get(Interview, interview_id)
+    if not interview or interview.tenant_id != current.tenant_id:
+        raise HTTPException(404, "面试不存在")
+    _check_interview_visibility(db, current, interview)
+    if interview.mode != "remote" or not interview.invite_token_hash:
+        raise HTTPException(400, "当前面试没有可发送的邀请")
+    if interview.invite_email_status in ("queued", "sending"):
+        raise HTTPException(409, "邀请邮件正在发送，请勿重复提交")
+    token = decrypt(interview.invite_token_encrypted or "")
+    if not token or hash_invite_token(token) != interview.invite_token_hash:
+        raise HTTPException(400, "邀请链接凭据不可用，请重新生成邀请")
+    _queue_invite_email(db, interview, token)
     return get_invite_info(interview.id, db, current)
 
 
@@ -924,4 +1007,3 @@ def score_override(
     db.commit()
     db.refresh(turn)
     return _turn_out(turn)
-

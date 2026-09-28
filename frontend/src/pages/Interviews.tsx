@@ -435,6 +435,7 @@ function inviteEmailStatusLabel(status: string): string {
   if (status === "sent") return "已发送";
   if (status === "failed") return "发送失败";
   if (status === "queued" || status === "sending") return "发送中";
+  if (status === "draft") return "待确认";
   if (status === "cancelled") return "已取消";
   return "未发送";
 }

@@ -91,6 +91,7 @@ def _round_result(round_row: InterviewRound, action: str) -> dict[str, Any]:
         "meeting_url": round_row.meeting_url,
         "calendar_status": round_row.calendar_status,
         "candidate_email_status": round_row.candidate_email_status,
+        "candidate_email_kind": round_row.candidate_email_kind,
         "group_notify_status": round_row.group_notify_status,
     }
 
@@ -696,6 +697,96 @@ def _visible_offer(db: Session, current: User, offer_id: str) -> tuple[Offer, Ca
     return offer, candidate, job
 
 
+def _visible_round(db: Session, current: User, round_id: str) -> tuple[InterviewRound, Candidate, Job]:
+    round_row = db.get(InterviewRound, round_id)
+    if round_row is None or round_row.tenant_id != current.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "面试轮次不存在")
+    candidate = db.get(Candidate, round_row.candidate_id)
+    job = db.get(Job, round_row.job_id)
+    if candidate is None or job is None:
+        raise HTTPException(status.HTTP_410_GONE, "面试轮次关联的候选人或岗位不存在")
+    ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
+    ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    return round_row, candidate, job
+
+
+def preview_interview_round_email_data(
+    db: Session,
+    current: User,
+    round_id: str,
+) -> dict[str, Any]:
+    round_row, _candidate, _job = _visible_round(db, current, round_id)
+    if round_row.candidate_email_status in ("queued", "sending"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "候选人邮件正在发送，暂不能重新预览")
+    if round_row.status == "cancelled" and round_row.candidate_email_kind != "cancellation":
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前没有待确认的面试取消邮件")
+    if round_row.status != "cancelled" and round_row.candidate_email_kind == "cancellation":
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前轮次没有待确认的面试排期邮件")
+    if not round_row.notify_email or not round_row.candidate_email_subject or not round_row.candidate_email_text:
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前轮次没有待确认的候选人邮件")
+    return {
+        "round_id": round_row.id,
+        "candidate_name": _candidate.name,
+        "job_title": _job.title,
+        "recipient_email": round_row.notify_email,
+        "subject": round_row.candidate_email_subject,
+        "text": round_row.candidate_email_text,
+        "html": round_row.candidate_email_html,
+        "kind": round_row.candidate_email_kind,
+        "status": round_row.candidate_email_status,
+        "error": round_row.candidate_email_error,
+        "confirmation_required": True,
+    }
+
+
+def confirm_interview_round_email_data(
+    db: Session,
+    current: User,
+    round_id: str,
+    confirmation: str,
+) -> dict[str, Any]:
+    round_row, _candidate, _job = _visible_round(db, current, round_id)
+    if confirmation != "确认发送":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先预览并明确回复“确认发送”")
+    if round_row.candidate_email_status in ("queued", "sending"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "候选人邮件正在发送，请勿重复提交")
+    if round_row.status == "cancelled" and round_row.candidate_email_kind != "cancellation":
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前没有待确认的面试取消邮件")
+    if round_row.status != "cancelled" and round_row.candidate_email_kind == "cancellation":
+        raise HTTPException(status.HTTP_409_CONFLICT, "当前轮次没有待确认的面试排期邮件")
+    if not round_row.notify_email or not round_row.candidate_email_subject or not round_row.candidate_email_text:
+        raise HTTPException(status.HTTP_409_CONFLICT, "请先预览候选人邮件，再确认发送")
+    round_row.candidate_email_status = "queued"
+    round_row.candidate_email_error = None
+    write_audit(
+        db,
+        actor=current,
+        entity_type="interview_round",
+        entity_id=round_row.id,
+        action="confirm_candidate_email",
+        detail={"source": "mcp", "kind": round_row.candidate_email_kind},
+        ip="mcp",
+        user_agent="freeaihr-mcp",
+    )
+    db.commit()
+    try:
+        from app.workers.tasks.round_notification import send_candidate_email
+
+        send_candidate_email.delay(round_row.id)
+    except Exception as exc:  # noqa: BLE001
+        round_row.candidate_email_status = "failed"
+        round_row.candidate_email_error = "邮件任务提交失败，请稍后重新确认"
+        db.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            round_row.candidate_email_error,
+        ) from exc
+    return {
+        "round_id": round_row.id,
+        "candidate_email_status": round_row.candidate_email_status,
+    }
+
+
 def preview_interview_invite(db: Session, current: User, interview_id: str) -> dict[str, Any]:
     interview, candidate, job = _visible_interview(db, current, interview_id)
     if interview.mode != "remote":
@@ -753,9 +844,7 @@ def confirm_interview_invite(
     interview, candidate, _job = _visible_interview(db, current, interview_id)
     if confirmation != "确认发送":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先预览并明确回复“确认发送”")
-    # queued/sending/sent 都是不可重复外发的状态；failed 可由用户再次确认重试。
-    if interview.invite_email_status == "sent":
-        raise HTTPException(status.HTTP_409_CONFLICT, "面试邀请邮件已经发送成功")
+    # 发送中的任务不能重复入队；已发送邮件仍需再次预览并明确确认才可重发。
     if interview.invite_email_status in ("queued", "sending"):
         raise HTTPException(status.HTTP_409_CONFLICT, "面试邀请邮件正在发送")
     if interview.mode != "remote":

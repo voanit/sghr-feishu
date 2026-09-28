@@ -222,6 +222,7 @@ def test_round_schedule_prepares_candidate_email_for_confirmation(
         f"/api/rounds/{body['id']}/candidate-email/send",
         headers={"Authorization": f"Bearer {token}"},
         json={
+            "confirmation": "确认发送",
             "recipient_email": "round-candidate@example.com",
             "subject": "修改后的初试邀请",
             "text": "HR确认后的正文",
@@ -511,6 +512,7 @@ def test_failed_candidate_email_keeps_edited_snapshot_for_reconfirmation(
     assert created.status_code == 201
     round_id = created.json()["id"]
     edited = {
+        "confirmation": "确认发送",
         "recipient_email": "round-candidate@example.com",
         "subject": "保留的编辑主题",
         "text": "保留的编辑正文",

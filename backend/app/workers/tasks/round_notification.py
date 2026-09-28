@@ -125,7 +125,7 @@ def send_candidate_email(round_id: str) -> dict[str, Any]:
         round_row = db.get(InterviewRound, round_id)
         if round_row is None:
             return {"ok": False, "reason": "not_found"}
-        if round_row.status == "cancelled":
+        if round_row.status == "cancelled" and round_row.candidate_email_kind != "cancellation":
             return {"ok": False, "reason": "round_cancelled"}
         if round_row.candidate_email_status != "queued":
             return {"ok": False, "reason": "invalid_status"}
@@ -190,24 +190,7 @@ def _cancel_notifications(db, round_row, candidate, job, owners, stage_label: st
             round_row.group_notify_status = "failed"
             round_row.group_notify_error = str(exc)[:2000]
 
-    smtp = get_active_account(db, round_row.tenant_id)
-    config = _account_to_config(smtp) if smtp else None
-    if config and round_row.notify_email:
-        try:
-            send_email(
-                config,
-                to=round_row.notify_email,
-                subject=f"[面试取消] {job.title}",
-                text=(
-                    f"{candidate.name} 您好：\n\n原定的「{job.title}」{stage_label}已取消。"
-                    "如需重新安排，HR 会再次与你联系。\n"
-                ),
-            )
-            round_row.candidate_email_status = "cancelled"
-            round_row.candidate_email_error = None
-        except SMTPSendError as exc:
-            round_row.candidate_email_status = "failed"
-            round_row.candidate_email_error = str(exc)[:2000]
+    # 候选人取消邮件由 HR 预览确认后走 send_candidate_email，取消任务不得直接外发。
     round_row.status = "cancelled"
     round_row.updated_at = _now()
     db.commit()
