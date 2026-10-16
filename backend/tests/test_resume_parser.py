@@ -20,6 +20,7 @@ from app.services.resume_parser import (
     _extract_email_phone,
     _maybe_dedup_garbled,
     parse_filename_meta,
+    parse_quick,
     parse_resume,
 )
 
@@ -263,6 +264,19 @@ def test_parse_resume_txt_basic():
     # 技能词典命中
     assert "Python" in r.skills
     assert "Java" in r.skills
+
+
+@pytest.mark.parametrize("parser", [parse_resume, parse_quick])
+def test_parse_resume_removes_nul_bytes_from_text(parser):
+    """解析结果会写入 PostgreSQL text，不能把 PDF/TXT 中的 NUL 带入数据库。"""
+    r = parser(
+        "候选人简历.txt",
+        "text/plain",
+        "张\x00三\nfoo@example.com".encode(),
+    )
+
+    assert "\x00" not in r.raw_text
+    assert r.raw_text == "张三\nfoo@example.com"
 
 
 def test_parse_resume_returns_partial_on_no_contact():

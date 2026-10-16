@@ -36,6 +36,31 @@ export class ApiError extends Error {
   }
 }
 
+function formatErrorDetail(detail: unknown, status: number): string {
+  if (typeof detail !== "object" || detail === null || !("detail" in detail)) {
+    return `HTTP ${status}`;
+  }
+
+  const value = (detail as { detail: unknown }).detail;
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const messages = value
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (typeof item === "object" && item !== null && "msg" in item) {
+          const message = (item as { msg: unknown }).msg;
+          return typeof message === "string"
+            ? message.replace(/^Value error,\s*/, "")
+            : null;
+        }
+        return null;
+      })
+      .filter((message): message is string => Boolean(message));
+    if (messages.length > 0) return messages.join("；");
+  }
+  return `HTTP ${status}`;
+}
+
 export interface FetchJSONInit extends RequestInit {
   /** 候选人侧 verified session token —— 进 ``X-Candidate-Session`` header */
   candidateSession?: string;
@@ -75,10 +100,7 @@ export async function fetchJSON<T = unknown>(
     } catch {
       // 忽略解析失败,detail 保持 undefined
     }
-    const msg =
-      typeof detail === "object" && detail && "detail" in detail
-        ? String((detail as { detail: unknown }).detail)
-        : `HTTP ${res.status}`;
+    const msg = formatErrorDetail(detail, res.status);
     throw new ApiError(res.status, msg, detail);
   }
   if (res.status === 204) return undefined as T;
@@ -118,10 +140,7 @@ async function fetchResumeBlob(id: string, purpose: "download" | "preview" = "do
     } catch {
       // 二进制响应失败时通常没有 JSON body
     }
-    const msg =
-      typeof detail === "object" && detail && "detail" in detail
-        ? String((detail as { detail: unknown }).detail)
-        : `HTTP ${res.status}`;
+    const msg = formatErrorDetail(detail, res.status);
     throw new ApiError(res.status, msg, detail);
   }
   return await res.blob();
@@ -142,9 +161,7 @@ export async function openProtectedPdf(path: string, title: string): Promise<voi
       let message = `HTTP ${response.status}`;
       try {
         const detail = await response.json();
-        if (detail && typeof detail === "object" && "detail" in detail) {
-          message = String(detail.detail);
-        }
+        message = formatErrorDetail(detail, response.status);
       } catch {
         // 二进制接口失败时可能没有 JSON body。
       }

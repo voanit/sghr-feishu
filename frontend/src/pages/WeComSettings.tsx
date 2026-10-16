@@ -657,6 +657,13 @@ export function WeComSettings() {
                 autoComplete="new-password"
               />
             </div>
+            <p className="text-[12px] text-[var(--color-text-tertiary)]">
+              只填写群内机器人生成的 Webhook API 地址，例如
+              <code className="mx-1 text-[var(--color-text-primary)]">
+                https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...
+              </code>
+              ，不要填写企业微信管理后台的机器人配置链接。
+            </p>
             <Input
               label="说明（可选）"
               value={groupDescription}

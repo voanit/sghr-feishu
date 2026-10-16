@@ -484,7 +484,10 @@ def _extract_text_by_format(file_name: str, mime: str, data: bytes, *, pdf_pages
 
 def parse_resume(file_name: str, mime: str, data: bytes) -> ParseResult:
     """根据 mime / 扩展名分发,统一返回 :class:`ParseResult`。"""
-    text = _extract_text_by_format(file_name, mime, data, pdf_pages=_MAX_PDF_PAGES)
+    # parsed_text 会写入 PostgreSQL text；部分 PDF/TXT 会带 NUL 控制字符，先清掉避免整批邮箱同步回滚。
+    text = _extract_text_by_format(file_name, mime, data, pdf_pages=_MAX_PDF_PAGES).replace(
+        "\x00", ""
+    )
     email, phone = _extract_email_phone(text)
     return ParseResult(
         raw_text=text,
@@ -506,7 +509,9 @@ def parse_quick(file_name: str, mime: str, data: bytes) -> ParseResult:
     用途:upload endpoint 拿到候选人邮箱/手机给 :func:`upsert_candidate`
     去重,然后入队让 worker 跑 ``parse_resume`` 跑全文 + 后续 LLM 结构化。
     """
-    text = _extract_text_by_format(file_name, mime, data, pdf_pages=_QUICK_PDF_PAGES)
+    text = _extract_text_by_format(file_name, mime, data, pdf_pages=_QUICK_PDF_PAGES).replace(
+        "\x00", ""
+    )
     email, phone = _extract_email_phone(text)
     return ParseResult(
         raw_text=text,  # quick 阶段也返回(可能只是首页),worker 跑完会覆盖

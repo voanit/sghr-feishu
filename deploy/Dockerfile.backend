@@ -41,5 +41,5 @@ COPY alembic.ini ./
 EXPOSE 8000
 
 # 启动顺序:先跑 alembic upgrade head 把 schema 推到最新,再起 uvicorn。
-# 开发态用 reload 方便迭代;生产部署应改用 gunicorn + uvicorn workers。
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+# 容器内不启用 reload,让 Docker 能感知进程退出并按 restart 策略拉起新进程。
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]

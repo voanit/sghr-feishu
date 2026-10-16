@@ -10,7 +10,7 @@
 设计:
 - 不在此处做 DB 写入 / Resume 解析,保持单一职责(便于测试)
 - 失败抛 :class:`EmailFetchError`,主调用方负责标 last_status/last_error
-- 单次 fetch 限 200 封邮件 + 每邮件附件总大小限 30MB,避免拖死后端
+- 逐封下载；单次 fetch 限 200 封邮件、每邮件附件限 30MB、累计附件限 64MB
 """
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 _ALLOWED_EXT = {".pdf", ".docx", ".txt"}
 _MAX_MESSAGES = 200
 _MAX_ATT_BYTES = 30 * 1024 * 1024
+# 单轮同步会把附件交给解析器和对象存储；限制总量，避免 200 封邮件同时占满 backend 内存。
+_MAX_BATCH_ATT_BYTES = 64 * 1024 * 1024
 
 
 def _match_sender(sender: str, allowlist: list[str]) -> bool:
@@ -60,7 +62,7 @@ class AttachmentBundle:
     sender: str
     subject: str
     received_at: datetime
-    attachments: list["Attachment"]
+    attachments: list[Attachment]
 
 
 @dataclass
@@ -165,6 +167,7 @@ def fetch_resume_attachments(
         timeout=timeout,
     )
     bundles: list[AttachmentBundle] = []
+    batch_bytes = 0
     next_uid = last_uid or 0
     uid_validity: str | None = None
     try:
@@ -203,7 +206,8 @@ def fetch_resume_attachments(
             next_uid = current_max_uid
 
         messages = (
-            mb.fetch(uid_list=selected_uids, mark_seen=False, bulk=True)
+            # bulk=True 会一次性下载全部邮件原文，附件上限来不及阻止内存暴涨。
+            mb.fetch(uid_list=selected_uids, mark_seen=False, bulk=False)
             if selected_uids
             else ()
         )
@@ -235,6 +239,16 @@ def fetch_resume_attachments(
                         data=a.payload,
                     )
                 )
+            if batch_bytes + total_bytes > _MAX_BATCH_ATT_BYTES:
+                # 整封邮件留给下一轮，不能提前推进 UID 游标，否则会漏掉未入库的附件。
+                # UIDVALIDITY 变化时旧游标已失效，不能用旧 last_uid 覆盖新文件夹的进度。
+                logger.warning(
+                    "IMAP 本轮附件总大小超过 %dMB,保留当前邮件 UID 供下轮重试",
+                    _MAX_BATCH_ATT_BYTES // 1024 // 1024,
+                )
+                next_uid = int(msg.uid) - 1
+                break
+            batch_bytes += total_bytes
             if atts:
                 bundles.append(
                     AttachmentBundle(
