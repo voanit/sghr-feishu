@@ -17,13 +17,13 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api._pagination import PageOut, apply_q_ilike, count_total, paginate_params
@@ -339,6 +339,10 @@ def _enqueue_or_fallback_sync_parse(
 @router.get("/", response_model=PageOut[ResumeOut])
 def list_resumes(
     p: tuple[int, int, str | None] = Depends(paginate_params),
+    job_id: str | None = Query(default=None),
+    source_email: str | None = Query(default=None, max_length=256),
+    delivery_from: date | None = Query(default=None),
+    delivery_to: date | None = Query(default=None),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> PageOut[ResumeOut]:
@@ -365,10 +369,24 @@ def list_resumes(
         Candidate.display_email,
         Candidate.display_phone,
     )
+    delivery_at = func.coalesce(Resume.received_at, Resume.created_at)
+    if job_id:
+        stmt = stmt.where(Resume.applied_job_id == job_id)
+    if source_email and source_email != "__all__":
+        stmt = stmt.where(Resume.source_email == source_email.strip())
+    if delivery_from:
+        stmt = stmt.where(
+            delivery_at >= datetime.combine(delivery_from, time.min)
+        )
+    if delivery_to:
+        stmt = stmt.where(
+            delivery_at
+            < datetime.combine(delivery_to + timedelta(days=1), time.min)
+        )
 
     total = count_total(db, stmt)
     rows = db.execute(
-        stmt.order_by(Resume.created_at.desc()).limit(limit).offset(offset)
+        stmt.order_by(delivery_at.desc(), Resume.id.desc()).limit(limit).offset(offset)
     ).all()
     return PageOut[ResumeOut](
         items=[_serialize(r, c) for r, c in rows],
@@ -575,7 +593,9 @@ async def create_preview_session(
 ) -> dict:
     """签发仅用于此文件的短期 HttpOnly cookie，原生阅读器无需在 URL 中携带登录凭据。"""
     from datetime import UTC, timedelta
+
     from jose import jwt
+
     from app.config import settings
 
     # 复用预览的文件、租户及组织权限校验，失败不创建预览会话。

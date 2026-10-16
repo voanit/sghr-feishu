@@ -228,6 +228,7 @@ class ResumeShareIn(BaseModel):
     group_id: str = Field(..., min_length=1, max_length=36)
     # 群发本身不依赖岗位需求人；只有需要定向提醒时才传 owner_ids。
     owner_ids: list[str] = Field(default_factory=list, max_length=100)
+    note: str | None = Field(None, max_length=1000)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("owner_ids")
@@ -237,6 +238,12 @@ class ResumeShareIn(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("岗位需求人不能重复")
         return ids
+
+    @field_validator("note")
+    @classmethod
+    def _strip_note(cls, value: str | None) -> str | None:
+        note = (value or "").strip()
+        return note or None
 
     @field_validator("idempotency_key")
     @classmethod
@@ -348,6 +355,7 @@ def _resume_share_markdown(
     resume: Resume,
     job: Job,
     owners: list[JobOwner],
+    note: str | None,
 ) -> str:
     skills = (resume.parsed_data or {}).get("skills") or []
     skill_text = "、".join(_markdown_text(skill) for skill in skills[:8]) or "未填写"
@@ -364,6 +372,11 @@ def _resume_share_markdown(
         f"> 核心技能：{skill_text}",
         f"> 原简历：{_markdown_text(resume.file_name)}",
     ]
+    if note:
+        # HR 备注允许多行，每行继续使用引用格式，避免换行破坏群消息层级。
+        note_lines = _markdown_text(note).splitlines()
+        lines.append(f"> HR 备注：{note_lines[0]}")
+        lines.extend(f"> {line}" for line in note_lines[1:])
     if owner_names:
         recipient_line = f"请岗位需求人查收并反馈：{owner_names}"
         if mentions:
@@ -852,13 +865,15 @@ async def share_resume_to_group(
     ).first()
     owner_ids = sorted(body.owner_ids)
     if record is not None:
-        recorded_owners = sorted((record.payload_summary or {}).get("owner_ids") or [])
+        recorded_summary = record.payload_summary or {}
+        recorded_owners = sorted(recorded_summary.get("owner_ids") or [])
         if (
             record.candidate_id != candidate.id
             or record.resume_id != resume.id
             or record.job_id != job.id
             or record.group_id != group.id
             or recorded_owners != owner_ids
+            or recorded_summary.get("note") != body.note
         ):
             raise HTTPException(409, "幂等键已用于其他群发请求，请刷新后重试")
         if record.status == "success":
@@ -893,6 +908,7 @@ async def share_resume_to_group(
             group_id=group.id,
             payload_summary={
                 "owner_ids": owner_ids,
+                "note": body.note,
                 "file_size": resume.file_size,
                 "steps": {
                     "card": {"status": "pending", "error": None},
@@ -938,6 +954,7 @@ async def share_resume_to_group(
                     resume=resume,
                     job=job,
                     owners=owners,
+                    note=body.note,
                 ),
             )
         except WeComError as exc:
@@ -988,6 +1005,7 @@ async def share_resume_to_group(
             "job_id": job.id,
             "group_id": group.id,
             "owner_count": len(owners),
+            "has_note": bool(body.note),
         },
         request=request,
     )

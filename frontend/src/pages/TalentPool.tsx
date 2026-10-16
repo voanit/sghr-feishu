@@ -33,6 +33,7 @@ type TalentItem = {
   last_active_at: string | null;
   created_at: string;
   delivery_at: string | null;
+  source_email: string | null;
   resume_count: number;
   interview_count: number;
 };
@@ -265,13 +266,14 @@ export function TalentPool() {
           <>
             <table className="w-full table-fixed text-[13px] font-body">
               <colgroup>
-                <col className="w-[24%]" />
-                <col className="w-[22%]" />
+                <col className="w-[20%]" />
+                <col className="w-[18%]" />
                 <col className="w-[10%]" />
                 <col className="w-[10%]" />
-                <col className="w-[14%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
                 <col className="w-[12%]" />
-                <col className="w-[8%]" />
+                <col className="w-[4%]" />
               </colgroup>
               <thead className="text-[12px] uppercase tracking-wider text-[var(--color-text-tertiary)] bg-[var(--color-bg-canvas)]">
                 <tr>
@@ -279,6 +281,7 @@ export function TalentPool() {
                   <th className="text-left px-4 py-2.5 font-medium">应聘岗位</th>
                   <th className="text-left px-4 py-2.5 font-medium">最近活动</th>
                   <th className="text-left px-4 py-2.5 font-medium">投递时间</th>
+                  <th className="text-left px-4 py-2.5 font-medium">来源邮箱</th>
                   <th className="text-left px-4 py-2.5 font-medium">简历 / 面试</th>
                   <th className="text-left px-4 py-2.5 font-medium">面试状态</th>
                   <th className="text-right px-6 py-2.5 font-medium">操作</th>
@@ -335,6 +338,9 @@ export function TalentPool() {
                     </td>
                     <td className="px-4 py-3 text-[var(--color-text-secondary)] whitespace-nowrap">
                       {t.delivery_at ? formatRelative(t.delivery_at) : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-[var(--color-text-secondary)] truncate" title={t.source_email ?? ""}>
+                      {t.source_email ?? "手动上传"}
                     </td>
                     <td className="px-4 py-3 text-[var(--color-text-secondary)] whitespace-nowrap">
                       {t.resume_count} 份简历 / {t.interview_count} 次面试

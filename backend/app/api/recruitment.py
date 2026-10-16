@@ -32,7 +32,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -44,6 +44,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import get_current_user
 from app.domain.models import (
     Candidate,
+    EmailAccount,
     InterviewRound,
     InterviewStage,
     Job,
@@ -52,7 +53,6 @@ from app.domain.models import (
     Offer,
     Resume,
     User,
-    WeComInternalGroup,
 )
 from app.infra.db import get_db
 from app.infra.storage import ObjectNotFoundError, build_object_store
@@ -317,9 +317,7 @@ class RoundIn(BaseModel):
     meeting_no: str | None = Field(None, max_length=64)
     calendar_attendee_emails: list[str] | None = Field(None, max_length=100)
     notify_email: str | None = Field(None, max_length=256)
-    group_id: str | None = Field(None, max_length=36)
     notify_candidate_email: bool = True
-    notify_group: bool = True
 
     @field_validator("calendar_attendee_emails")
     @classmethod
@@ -407,8 +405,6 @@ def create_round(
     scheduled_end_at = _parse_dt(body.scheduled_end_at)
     if not scheduled_at or not scheduled_end_at or scheduled_end_at <= scheduled_at:
         raise HTTPException(400, "面试结束时间必须晚于开始时间")
-    if body.notify_group and not body.group_id:
-        raise HTTPException(400, "启用群通知时必须选择内部面试群")
     cand = db.get(Candidate, candidate_id)
     job = db.get(Job, job_id)
     if not cand or not job or cand.tenant_id != current.tenant_id or job.tenant_id != current.tenant_id:
@@ -416,10 +412,6 @@ def create_round(
     scope = get_org_scope(db, current)
     ensure_can_see(scope, cand.org_unit_id)
     ensure_can_see(scope, job.org_unit_id)
-    if body.group_id:
-        group = db.get(WeComInternalGroup, body.group_id)
-        if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
-            raise HTTPException(400, "内部面试群不存在或已停用")
     existing_rounds = db.scalars(
         select(InterviewRound).where(
             InterviewRound.tenant_id == current.tenant_id,
@@ -479,14 +471,15 @@ def create_round(
         else _default_attendee_emails(db, current=current, job_id=job.id)
     )
     r.notify_email = (body.notify_email or cand.display_email or "").strip() or None
-    r.group_id = body.group_id
+    # 排期只保存时间和候选人邮件草稿；内部群信息由 HR 在简历群发入口手动发送。
+    r.group_id = None
     # 新排期由 WorkBuddy 使用当前用户企微身份创建，旧自建应用只负责历史日程。
     r.calendar_status = "not_requested"
     r.calendar_source = None
     r.calendar_operation_id = None
     r.calendar_operation_started_at = None
     r.calendar_error = None
-    r.group_notify_status = "queued" if body.notify_group else "not_requested"
+    r.group_notify_status = "not_requested"
     r.group_notify_error = None
     if body.notify_candidate_email:
         prepare_candidate_email_draft(db, r, candidate=cand, job=job)
@@ -537,9 +530,7 @@ class RoundScheduleIn(BaseModel):
     meeting_no: str | None = Field(None, max_length=64)
     calendar_attendee_emails: list[str] | None = Field(None, max_length=100)
     notify_email: str | None = Field(None, max_length=256)
-    group_id: str | None = Field(None, max_length=36)
     notify_candidate_email: bool = True
-    notify_group: bool = True
 
     @field_validator("calendar_attendee_emails")
     @classmethod
@@ -649,12 +640,6 @@ def reschedule_round(
     end = _parse_dt(body.scheduled_end_at)
     if not start or not end or end <= start:
         raise HTTPException(400, "面试结束时间必须晚于开始时间")
-    if body.notify_group and not body.group_id:
-        raise HTTPException(400, "启用群通知时必须选择内部面试群")
-    if body.group_id:
-        group = db.get(WeComInternalGroup, body.group_id)
-        if not group or group.tenant_id != current.tenant_id or not group.is_enabled:
-            raise HTTPException(400, "内部面试群不存在或已停用")
     round_row.scheduled_at = start
     round_row.scheduled_end_at = end
     round_row.location = body.location.strip() if body.location else None
@@ -666,14 +651,15 @@ def reschedule_round(
         else _default_attendee_emails(db, current=current, job_id=round_row.job_id)
     )
     round_row.notify_email = (body.notify_email or candidate.display_email or "").strip() or None
-    round_row.group_id = body.group_id
+    # 改期同样不触发内部群通知，并清理旧排期可能保留的群关联。
+    round_row.group_id = None
     # 改期不再使用旧应用更新日程，WorkBuddy 工作台重新发起一次受控创建。
     round_row.calendar_status = "not_requested"
     round_row.calendar_error = None
     round_row.calendar_source = None
     round_row.calendar_operation_id = None
     round_row.calendar_operation_started_at = None
-    round_row.group_notify_status = "queued" if body.notify_group else "not_requested"
+    round_row.group_notify_status = "not_requested"
     round_row.group_notify_error = None
     job = db.get(Job, round_row.job_id)
     if job is None:
@@ -1369,56 +1355,181 @@ def exit_stage(
 
 @router.get("/recruitment/dashboard")
 def recruitment_dashboard(
+    date_range: Literal["7d", "custom", "all"] = Query(default="7d", alias="range"),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    job_id: str | None = Query(default=None),
+    source_email: str | None = Query(default=None, max_length=256),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """首页各环节看板数据。
 
-    统计当前用户数据范围内的人才招聘状态人数，以及租户下的面试轮次与 Offer 分布。
-    首页招聘环节与人才库手动状态统一读取 ``Candidate.stage``。
+    默认统计最近 7 天的简历投递；可按日期、应聘岗位和来源邮箱过滤。
+    未显式传来源邮箱时使用当前登录用户创建的收件邮箱，传 ``__all__`` 查询全部。
     """
     tid = current.tenant_id
+    scope = get_org_scope(db, current)
+
+    own_source_email = db.scalars(
+        select(EmailAccount.email)
+        .where(
+            EmailAccount.tenant_id == tid,
+            EmailAccount.created_by == current.id,
+            EmailAccount.is_enabled.is_(True),
+        )
+        .order_by(EmailAccount.created_at.desc())
+        .limit(1)
+    ).first()
+    if source_email is None:
+        applied_source_email = own_source_email
+    elif source_email.strip() == "__all__":
+        applied_source_email = None
+    else:
+        applied_source_email = source_email.strip() or None
+
+    applied_from: date | None = None
+    applied_to: date | None = None
+    if date_range == "7d":
+        applied_to = datetime.now(UTC).date()
+        applied_from = applied_to - timedelta(days=6)
+    elif date_range == "custom":
+        applied_from = date_from
+        applied_to = date_to
+        if applied_from and applied_to and applied_from > applied_to:
+            raise HTTPException(400, "开始日期不能晚于结束日期")
+
+    delivery_at = func.coalesce(Resume.received_at, Resume.created_at)
+    matching_resume = select(Resume.id).where(
+        Resume.candidate_id == Candidate.id,
+        Resume.tenant_id == tid,
+    )
+    if applied_from:
+        matching_resume = matching_resume.where(
+            delivery_at >= datetime.combine(applied_from, time.min)
+        )
+    if applied_to:
+        matching_resume = matching_resume.where(
+            delivery_at < datetime.combine(applied_to + timedelta(days=1), time.min)
+        )
+    if job_id:
+        matching_resume = matching_resume.where(Resume.applied_job_id == job_id)
+    if applied_source_email:
+        matching_resume = matching_resume.where(
+            Resume.source_email == applied_source_email
+        )
+    candidate_matches = matching_resume.exists()
 
     # 首页与人才库统一使用 Candidate.stage 这一人工招聘进度；修改人才状态后，
     # 看板数量即按相同字段重算，不再混用独立的环节流水表。
     stage_stmt = (
         select(Candidate.stage, func.count(Candidate.id))
-        .where(Candidate.tenant_id == tid, Candidate.status == "active")
+        .where(
+            Candidate.tenant_id == tid,
+            Candidate.status == "active",
+            candidate_matches,
+        )
         .group_by(Candidate.stage)
     )
     stage_stmt = apply_org_filter(
         stage_stmt,
         org_column=Candidate.org_unit_id,
-        scope=get_org_scope(db, current),
+        scope=scope,
     )
     stage_counts = db.execute(stage_stmt).all()
     stage_counts_map = {s: int(c) for s, c in stage_counts}
 
     # 面试轮次状态分布
-    rounds = db.execute(
+    rounds_stmt = (
         select(InterviewRound.stage, InterviewRound.status, func.count(InterviewRound.id))
-        .where(InterviewRound.tenant_id == tid)
+        .join(Candidate, Candidate.id == InterviewRound.candidate_id)
+        .where(InterviewRound.tenant_id == tid, candidate_matches)
         .group_by(InterviewRound.stage, InterviewRound.status)
-    ).all()
+    )
+    if job_id:
+        rounds_stmt = rounds_stmt.where(InterviewRound.job_id == job_id)
+    rounds_stmt = apply_org_filter(
+        rounds_stmt,
+        org_column=Candidate.org_unit_id,
+        scope=scope,
+    )
+    rounds = db.execute(rounds_stmt).all()
 
     # Offer 状态分布
-    offers = db.execute(
+    offers_stmt = (
         select(Offer.status, func.count(Offer.id))
-        .where(Offer.tenant_id == tid)
+        .join(Candidate, Candidate.id == Offer.candidate_id)
+        .where(Offer.tenant_id == tid, candidate_matches)
         .group_by(Offer.status)
-    ).all()
+    )
+    if job_id:
+        offers_stmt = offers_stmt.where(Offer.job_id == job_id)
+    offers_stmt = apply_org_filter(
+        offers_stmt,
+        org_column=Candidate.org_unit_id,
+        scope=scope,
+    )
+    offers = db.execute(offers_stmt).all()
     offer_map = {s: int(c) for s, c in offers}
 
     # 简历总数 / 岗位数(看板其余卡片)
-    resume_count = db.scalar(
-        select(func.count(Resume.id)).where(Resume.tenant_id == tid)
-    ) or 0
-    job_count = db.scalar(
-        select(func.count(Job.id)).where(Job.tenant_id == tid)
-    ) or 0
-    open_job_count = db.scalar(
-        select(func.count(Job.id)).where(Job.tenant_id == tid, Job.status == "open")
-    ) or 0
+    resume_stmt = (
+        select(func.count(Resume.id))
+        .join(Candidate, Candidate.id == Resume.candidate_id)
+        .where(Resume.tenant_id == tid)
+    )
+    if applied_from:
+        resume_stmt = resume_stmt.where(
+            delivery_at >= datetime.combine(applied_from, time.min)
+        )
+    if applied_to:
+        resume_stmt = resume_stmt.where(
+            delivery_at < datetime.combine(applied_to + timedelta(days=1), time.min)
+        )
+    if job_id:
+        resume_stmt = resume_stmt.where(Resume.applied_job_id == job_id)
+    if applied_source_email:
+        resume_stmt = resume_stmt.where(Resume.source_email == applied_source_email)
+    resume_stmt = apply_org_filter(
+        resume_stmt,
+        org_column=Candidate.org_unit_id,
+        scope=scope,
+    )
+    resume_count = db.scalar(resume_stmt) or 0
+
+    jobs_stmt = select(func.count(Job.id)).where(Job.tenant_id == tid)
+    open_jobs_stmt = select(func.count(Job.id)).where(
+        Job.tenant_id == tid, Job.status == "open"
+    )
+    if job_id:
+        jobs_stmt = jobs_stmt.where(Job.id == job_id)
+        open_jobs_stmt = open_jobs_stmt.where(Job.id == job_id)
+    jobs_stmt = apply_org_filter(jobs_stmt, org_column=Job.org_unit_id, scope=scope)
+    open_jobs_stmt = apply_org_filter(
+        open_jobs_stmt, org_column=Job.org_unit_id, scope=scope
+    )
+    job_count = db.scalar(jobs_stmt) or 0
+    open_job_count = db.scalar(open_jobs_stmt) or 0
+
+    source_stmt = (
+        select(Resume.source_email)
+        .join(Candidate, Candidate.id == Resume.candidate_id)
+        .where(
+            Resume.tenant_id == tid,
+            Resume.source_email.is_not(None),
+            func.trim(Resume.source_email) != "",
+        )
+    )
+    source_stmt = apply_org_filter(
+        source_stmt,
+        org_column=Candidate.org_unit_id,
+        scope=scope,
+    )
+    source_emails = list(
+        db.scalars(source_stmt.distinct().order_by(Resume.source_email)).all()
+    )
+    if own_source_email and own_source_email not in source_emails:
+        source_emails.append(own_source_email)
 
     return {
         "candidate_stage_counts": stage_counts_map,
@@ -1430,5 +1541,14 @@ def recruitment_dashboard(
             "resumes": int(resume_count),
             "jobs": int(job_count),
             "open_jobs": int(open_job_count),
+        },
+        "filters": {
+            "range": date_range,
+            "date_from": applied_from,
+            "date_to": applied_to,
+            "job_id": job_id,
+            "default_source_email": own_source_email,
+            "applied_source_email": applied_source_email,
+            "source_emails": sorted(source_emails),
         },
     }

@@ -373,6 +373,12 @@ function ResumeRow({
           <span className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate">
             投递 {formatRelative(resume.delivery_at)}
           </span>
+          <span
+            className="text-[12px] text-[var(--color-text-tertiary)] font-body truncate"
+            title={resume.source_email ?? ""}
+          >
+            来源 {resume.source_email ?? (resume.source === "upload" ? "手动上传" : "未记录")}
+          </span>
         </div>
       </div>
       <span className="text-xs text-[var(--color-text-tertiary)] font-mono shrink-0">

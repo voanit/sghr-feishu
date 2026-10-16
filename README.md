@@ -76,25 +76,15 @@ docker compose up -d --build
 - 自动 bootstrap 管理员账号
 - 自动注入示例岗位
 - 私有化部署默认开启全部功能，简历、岗位和团队账号数量不设产品配额
-- LLM 默认使用 mock，无需外部 API key 也可跑通主要流程
+- LLM 按登录用户独立配置；未配置时明确提示，不会静默使用 mock
 
 完整体验步骤见 [`docs/ops/quickstart.md`](docs/ops/quickstart.md)。
 
 ## 配置真实模型
 
-若需要接入真实 LLM，可在 `backend/.env` 中配置兼容 OpenAI 的接口：
-
-```bash
-cat > backend/.env <<'EOF'
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=sk-...
-LLM_DEFAULT_MODEL=openai/gpt-4o-mini
-EOF
-
-cd deploy
-docker compose down
-docker compose up -d
-```
+若需要接入真实 LLM，请登录后进入「系统 → LLM 配置」，为当前用户添加并激活
+兼容 OpenAI 的 endpoint、API key 和模型名称。未配置时系统会明确提示缺少个人
+Provider，不会读取租户级 `.env` 或静默回退到 mock。
 
 支持 OpenAI 兼容 API，包括 OpenAI、阿里通义、自建 vLLM / Ollama 或其他网关。
 

@@ -1,26 +1,25 @@
 """LLM Provider 抽象层。
 
-业务代码(如 :mod:`app.services.interviewer`)只依赖 :func:`chat` 接口;
-具体后端由 :func:`app.integrations.llm.registry.resolve_provider` 在请求时选择:
-
-- DB 中 ``is_active=true`` 的 ``LLMProvider`` 行(管理员通过 UI 配的)
-- ``.env`` 默认值(没 DB 配置时兜底)
-- ``mock`` 兜底(没 key 时 demo 仍可走通)
-
-集成路径用 LiteLLM,客户在 UI 填 base_url + api_key + LiteLLM 标识符(如
-``openai/gpt-4o-mini``、``deepseek/deepseek-chat``、``azure/<deployment>``)即可,
-后端不再做前缀映射。
+配置由 :func:`app.integrations.llm.registry.resolve_provider` 按登录用户读取。
+模型名保留用户输入：LiteLLM 能识别的前缀走原生 Provider，无法识别的前缀
+（例如 ``codeplan/...``、``xpai/...``）自动走 OpenAI 兼容自定义端点。
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+from contextlib import redirect_stdout
+from io import StringIO
 from typing import TypedDict
 
 from sqlalchemy.orm import Session
 
-from app.integrations.llm.registry import ResolvedProvider, resolve_provider
+from app.integrations.llm.registry import (
+    LLMConfigurationError,
+    ResolvedProvider,
+    resolve_provider,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,19 +38,23 @@ def chat(
     *,
     db: Session | None = None,
     tenant_id: str | None = None,
+    user_id: str | None = None,
     provider: ResolvedProvider | None = None,
     temperature: float = 0.7,
     response_json: bool = False,
 ) -> str:
     """统一对话接口。
 
-    ``db`` 与 ``tenant_id`` 用于查 DB provider;调用方若已经有 ``ResolvedProvider``
-    可直接传 ``provider`` 跳过查表(测试连接场景)。
+    ``db``、``tenant_id`` 与 ``user_id`` 用于查当前用户的个人 Provider；调用方若
+    已经有 ``ResolvedProvider`` 可直接传 ``provider`` 跳过查表(测试连接场景)。
     """
     if provider is None:
         if db is None:
             raise LLMError("chat() 需要传入 db 会话或显式 ResolvedProvider")
-        provider = resolve_provider(db, tenant_id)
+        try:
+            provider = resolve_provider(db, tenant_id, user_id)
+        except LLMConfigurationError as e:
+            raise LLMError(str(e)) from e
 
     if provider.is_mock:
         return _mock_chat(messages, response_json=response_json)
@@ -76,13 +79,8 @@ def _litellm_chat(
         raise LLMError("litellm 未安装,请检查 backend pyproject.toml 依赖") from e
 
     if not provider.api_key:
-        raise LLMError(
-            "未配置 LLM API key。请到「系统 → LLM 配置」添加并激活一个 Provider, "
-            "或留空 LLM_API_KEY 走 mock 模式 demo。"
-        )
+        raise LLMError("当前登录用户未配置有效的 LLM API key，请到「系统 → LLM 配置」重新保存 Provider")
 
-    # model 直接传 LiteLLM 标识符,前缀路由由 LiteLLM 自己处理
-    # (如 openai/gpt-4o-mini、deepseek/deepseek-chat、azure/<deployment>)
     kwargs: dict[str, object] = {
         "model": provider.model,
         "messages": messages,
@@ -91,6 +89,7 @@ def _litellm_chat(
     }
     if provider.base_url:
         kwargs["api_base"] = provider.base_url
+    kwargs.update(_custom_provider_kwargs(litellm, provider))
     if response_json:
         kwargs["response_format"] = {"type": "json_object"}
 
@@ -100,6 +99,25 @@ def _litellm_chat(
         logger.exception("LLM 调用失败 model=%s", provider.model)
         raise LLMError(f"LLM 调用失败: {e}") from e
     return _extract_text(resp)
+
+
+def _custom_provider_kwargs(litellm: object, provider: ResolvedProvider) -> dict[str, str]:
+    """未知模型前缀按 OpenAI 兼容协议调用，并保留完整模型名。"""
+    get_provider = getattr(litellm, "get_llm_provider", None)
+    if get_provider is None:
+        return {"custom_llm_provider": "openai"}
+    try:
+        # LiteLLM 在无法识别前缀时会把 Provider 列表打印到 stdout；这里仅将其
+        # 作为能力探测，不把内部诊断噪声泄漏到 API 日志或用户响应。
+        with redirect_stdout(StringIO()):
+            get_provider(
+                model=provider.model,
+                api_base=provider.base_url,
+                api_key=provider.api_key,
+            )
+    except Exception:  # noqa: BLE001 - 未知前缀正是自定义协议的合法场景
+        return {"custom_llm_provider": "openai"}
+    return {}
 
 
 def _extract_text(resp: object) -> str:

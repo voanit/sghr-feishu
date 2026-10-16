@@ -42,12 +42,10 @@ from app.services.audit import write_audit
 from app.services.email_templates import recruitment_contact_values, render_template
 from app.services.offer_delivery import public_origin
 from app.services.permissions import (
-    PERM_EXPORT_DATA,
     PERM_VIEW_REPORTS,
     apply_org_filter,
     ensure_can_see,
     get_org_scope,
-    has_permission,
     require_permission,
 )
 
@@ -317,7 +315,7 @@ def _invite_email_preview(db: Session, interview: Interview) -> InviteEmailPrevi
     token = decrypt(interview.invite_token_encrypted or "")
     if not token or hash_invite_token(token) != interview.invite_token_hash:
         raise HTTPException(409, "邀请链接凭据不可用，请重新生成邀请")
-    smtp = get_active_account(db, interview.tenant_id)
+    smtp = get_active_account(db, interview.tenant_id, interview.created_by)
     sender_name = smtp.from_name if smtp and smtp.from_name else "拾光伴学招聘团队"
     contact_values = recruitment_contact_values(
         db,

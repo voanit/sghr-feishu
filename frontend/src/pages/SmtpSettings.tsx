@@ -9,10 +9,10 @@ import { ApiError, fetchJSON } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 
 /**
- * 发件 SMTP 配置(管理员专用)。
+ * 当前登录用户的个人发件 SMTP 配置。
  *
  * 与"邮箱拉取"(IMAP)模块完全独立 — 一个收件、一个发件,各管各的服务器配置。
- * 每个租户最多一条 SMTP 账号,所以这页是单表单(不是列表)。
+ * 每位用户最多一条 SMTP 账号,所以这页是单表单(不是列表)。
  *
  * 用途:
  * - 远程面试邀请邮件
@@ -245,7 +245,7 @@ export function SmtpSettings() {
             SMTP 发件
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] font-body">
-            配置 SMTP 服务器后, 系统会自动给候选人发面试邀请, 候选人交卷后通知 HR
+            配置你的 SMTP 后，由你创建的面试、排期和 Offer 会使用这套发件账号
           </p>
         </div>
       </div>

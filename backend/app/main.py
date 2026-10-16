@@ -58,7 +58,6 @@ from app.infra.db import SessionLocal
 from app.infra.json_response import UTCJSONResponse
 from app.infra.locks import redis_lock
 from app.infra.security import hash_password
-from app.integrations.llm.registry import seed_from_env
 from app.mcp.auth import McpBearerAuthMiddleware
 from app.mcp.server import mcp, mcp_http_app
 from app.services.email_sync import sync_all_enabled
@@ -195,11 +194,6 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         _check_bootstrap_admin_credentials()
         _bootstrap_admin()
         _seed_demo_data()
-        db = SessionLocal()
-        try:
-            seed_from_env(db)
-        finally:
-            db.close()
         # 启动后台邮箱同步任务
         task = asyncio.create_task(_email_sync_loop())
         try:

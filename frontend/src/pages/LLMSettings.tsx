@@ -76,7 +76,7 @@ export function LLMSettings() {
             LLM 配置
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] font-body">
-            管理云端大模型 endpoint · API key · 同时激活一个生效 · 数据是否出网由你决定
+            管理你的大模型 endpoint · API key · 每位登录用户独立生效
           </p>
         </div>
         <Button onClick={() => setShowCreate(true)}>
@@ -94,7 +94,7 @@ export function LLMSettings() {
           <Empty
             icon={Plug}
             title="还没有 LLM Provider"
-            description="添加一个 Provider 后, AI 文本面试将走真实模型。未配置时系统使用本地 mock。"
+            description="添加并激活个人 Provider 后，AI 功能会使用你的配置；未配置时会明确提示。"
             action={
               <Button onClick={() => setShowCreate(true)}>
                 添加 Provider
@@ -366,7 +366,7 @@ function ProviderModal({
       description={
         isEdit
           ? "API key 留空表示保留原值;非空则覆盖"
-          : "配置任意 LiteLLM 支持的模型 endpoint"
+          : "配置原生模型或任意 OpenAI 兼容 endpoint"
       }
       width={580}
       footer={
@@ -418,7 +418,7 @@ function ProviderModal({
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-1.5">
             <span className="text-[13px] font-medium text-[#374151] font-body">
-              模型 (LiteLLM 标识符)
+              模型名称
             </span>
             <button
               type="button"
@@ -467,7 +467,7 @@ function ModelHelp() {
   return (
     <div className="text-[12px] bg-[var(--color-bg-subtle)] border border-[var(--color-border-subtle)] rounded-md px-3 py-2.5 font-body text-[var(--color-text-secondary)] flex flex-col gap-1.5">
       <div>
-        模型字段直接写 <b>LiteLLM 模型标识符</b>,后端不做拼接,LiteLLM 按前缀路由到对应厂商。
+        模型名称会原样保存。已知前缀走原生 Provider；无法识别的前缀会自动按 OpenAI 兼容协议调用。
       </div>
       <div className="font-mono text-[11.5px] text-[var(--color-text-primary)] flex flex-col gap-0.5">
         <div>
@@ -485,6 +485,9 @@ function ModelHelp() {
         </div>
         <div>
           本地 vLLM / 任意 OpenAI 兼容: <code>openai/&lt;model&gt;</code>
+        </div>
+        <div>
+          自定义网关: <code>codeplan/gpt-5.6-sol</code>、<code>xpai/&lt;model&gt;</code>
         </div>
       </div>
       <div>

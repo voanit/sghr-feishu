@@ -164,6 +164,7 @@ class TalentListItem(BaseModel):
     last_active_at: datetime | None
     created_at: datetime
     delivery_at: datetime | None
+    source_email: str | None
     resume_count: int
     interview_count: int
     last_interview_status: str | None
@@ -325,12 +326,12 @@ def list_talents(
     ),
     blacklisted: bool | None = Query(default=None, description="是否黑名单"),
     stage: str | None = Query(default=None, description="招聘阶段精确匹配"),
-    delivery_from: date | None = Query(default=None, description="最新简历投递日期起"),
-    delivery_to: date | None = Query(default=None, description="最新简历投递日期止"),
+    delivery_from: date | None = Query(default=None, description="简历投递日期起"),
+    delivery_to: date | None = Query(default=None, description="简历投递日期止"),
     source_email: str | None = Query(
         default=None,
         max_length=256,
-        description="最新简历接收邮箱精确匹配",
+        description="任一简历接收邮箱精确匹配",
     ),
     invalid: bool | None = Query(default=None, description="仅看邮箱、手机、岗位均为空"),
     db: Session = Depends(get_db),
@@ -347,37 +348,29 @@ def list_talents(
 
     stmt = select(Candidate).where(Candidate.tenant_id == current.tenant_id)
     stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
-    latest_delivery = (
-        select(func.coalesce(Resume.received_at, Resume.created_at))
-        .where(Resume.candidate_id == Candidate.id)
-        .order_by(
-            func.coalesce(Resume.received_at, Resume.created_at).desc(),
-            Resume.id.desc(),
+    if delivery_from or delivery_to or source_email:
+        # 人才可能有多份简历；筛选命中任一份真实投递记录，并要求邮箱与日期
+        # 条件落在同一份简历上，避免“来源下拉可选但历史简历查不到”。
+        matching_resume = select(Resume.id).where(
+            Resume.candidate_id == Candidate.id,
+            Resume.tenant_id == current.tenant_id,
         )
-        .limit(1)
-        .scalar_subquery()
-    )
-    latest_source_email = (
-        select(Resume.source_email)
-        .where(Resume.candidate_id == Candidate.id)
-        .order_by(
-            func.coalesce(Resume.received_at, Resume.created_at).desc(),
-            Resume.id.desc(),
-        )
-        .limit(1)
-        .scalar_subquery()
-    )
-    if delivery_from:
-        stmt = stmt.where(
-            latest_delivery >= datetime.combine(delivery_from, time.min)
-        )
-    if delivery_to:
-        # 日期筛选的结束值采用次日排他边界，包含结束日全天。
-        stmt = stmt.where(
-            latest_delivery < datetime.combine(delivery_to + timedelta(days=1), time.min)
-        )
-    if source_email:
-        stmt = stmt.where(latest_source_email == source_email.strip())
+        delivery_at = func.coalesce(Resume.received_at, Resume.created_at)
+        if delivery_from:
+            matching_resume = matching_resume.where(
+                delivery_at >= datetime.combine(delivery_from, time.min)
+            )
+        if delivery_to:
+            # 日期筛选采用次日排他边界，包含结束日全天。
+            matching_resume = matching_resume.where(
+                delivery_at
+                < datetime.combine(delivery_to + timedelta(days=1), time.min)
+            )
+        if source_email:
+            matching_resume = matching_resume.where(
+                Resume.source_email == source_email.strip()
+            )
+        stmt = stmt.where(matching_resume.exists())
     if invalid is True:
         # 无效简历仅指邮箱、手机、岗位三项同时缺失，缺少其中一项仍保留为有效。
         stmt = stmt.where(
@@ -545,6 +538,11 @@ def list_talents(
             created_at=r.created_at,
             delivery_at=(
                 (latest_resume_map[r.id].received_at or latest_resume_map[r.id].created_at)
+                if r.id in latest_resume_map
+                else None
+            ),
+            source_email=(
+                latest_resume_map[r.id].source_email
                 if r.id in latest_resume_map
                 else None
             ),

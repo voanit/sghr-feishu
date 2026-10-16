@@ -797,7 +797,7 @@ def preview_interview_invite(db: Session, current: User, interview_id: str) -> d
     token = decrypt(interview.invite_token_encrypted or "")
     if not token or hash_invite_token(token) != interview.invite_token_hash:
         raise HTTPException(status.HTTP_409_CONFLICT, "面试邀请链接凭据不可用，请重新生成邀请")
-    smtp = get_active_account(db, interview.tenant_id)
+    smtp = get_active_account(db, interview.tenant_id, interview.created_by)
     sender_name = smtp.from_name if smtp and smtp.from_name else "拾光伴学招聘团队"
     contact_values = recruitment_contact_values(
         db,

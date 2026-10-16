@@ -54,6 +54,7 @@ def prepare_candidate_email_draft(
     smtp = db.scalars(
         select(SMTPAccount).where(
             SMTPAccount.tenant_id == round_row.tenant_id,
+            SMTPAccount.created_by == round_row.created_by,
             SMTPAccount.is_enabled.is_(True),
         )
     ).first()
@@ -112,6 +113,7 @@ def prepare_candidate_cancellation_email_draft(
     smtp = db.scalars(
         select(SMTPAccount).where(
             SMTPAccount.tenant_id == round_row.tenant_id,
+            SMTPAccount.created_by == round_row.created_by,
             SMTPAccount.is_enabled.is_(True),
         )
     ).first()

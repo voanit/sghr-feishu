@@ -23,9 +23,9 @@ docker compose up -d --build
 默认情况下：
 
 - 不需要配置 `.env`
-- 不需要外部 API key
+- 不需要外部 API key 即可打开和体验非 AI 页面
 - 自动启用永久 `community` 开源版，无试用倒计时
-- LLM 使用 mock 返回，完整业务链路可直接跑通
+- AI 功能需要登录后配置并激活当前用户的个人 LLM Provider
 
 ## 你会看到什么
 
@@ -137,25 +137,9 @@ docker compose up -d --build
 
 ## 配真 LLM
 
-mock 模式适合跑通流程，但真实效果依赖你自己的模型或 API。
-
-在仓库根目录写入 `backend/.env`：
-
-```bash
-cat > backend/.env <<'EOF'
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=sk-...你的 key
-LLM_DEFAULT_MODEL=openai/gpt-4o-mini
-EOF
-```
-
-然后重启服务：
-
-```bash
-cd deploy
-docker compose down
-docker compose up -d
-```
+LLM 需要登录后进入「系统 → LLM 配置」，为当前用户添加并激活 endpoint、API key
+和模型名称。未配置时系统会明确提示缺少个人 Provider，不会读取租户级 `.env` 或
+静默回退到 mock。
 
 支持：
 

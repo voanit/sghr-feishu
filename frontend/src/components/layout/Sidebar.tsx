@@ -50,9 +50,9 @@ const mainNav: NavDef[] = [
 // 系统设置类菜单 —— 默认需要 manage_settings(只有 admin 持有)。
 // adminOnly 单独标的项是更严格的"硬限 admin"(SSO / 审计)。
 const sysNav: NavDef[] = [
-  { to: "/settings/llm", label: "LLM 配置", icon: Plug, permission: PERM.MANAGE_SETTINGS },
+  { to: "/settings/llm", label: "LLM 配置", icon: Plug },
   { to: "/settings/email", label: "邮箱拉取", icon: Mail, permission: PERM.MANAGE_SETTINGS },
-  { to: "/settings/smtp", label: "SMTP 发件", icon: Send, permission: PERM.MANAGE_SETTINGS },
+  { to: "/settings/smtp", label: "SMTP 发件", icon: Send },
   { to: "/settings/wecom", label: "企业微信协作", icon: MessageSquareText },
   { to: "/settings/voice", label: "语音 STT/TTS", icon: Mic, permission: PERM.MANAGE_SETTINGS },
   { to: "/settings/team", label: "团队", icon: Users, permission: PERM.MANAGE_TEAM },

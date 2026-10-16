@@ -73,6 +73,7 @@ def generate_question_set_task(self: Any, set_id: str) -> dict[str, Any]:
                 level=qs.level,
                 count=qs.count,
                 kinds=list(qs.kinds or []),
+                user_id=qs.created_by,
             )
         except Exception as e:  # noqa: BLE001
             logger.exception("出题异常 set=%s", set_id)

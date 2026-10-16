@@ -56,9 +56,9 @@ class Settings(BaseSettings):
     # 留空则从 jwt_secret 派生 — 注意:JWT_SECRET 改动后历史加密数据无法解密。
     llm_key_encryption_key: str | None = None
 
-    # ---- LLM Provider 默认配置(.env 兜底,DB 中已配则忽略) ----
-    # 留空 LLM_API_KEY 走 mock 模式,demo 不依赖外部 API。
-    # ``llm_default_model`` 直接写 LiteLLM 标识符(如 ``openai/gpt-4o-mini``)。
+    # ---- LLM Provider 历史环境变量(仅兼容旧 .env,当前业务不读取) ----
+    # LLM 必须由登录用户在「系统 → LLM 配置」中独立保存；这里保留字段以免
+    # 旧部署环境变量触发 extra 配置报错，但不会作为租户默认或 mock 兜底。
     llm_base_url: str | None = None
     llm_api_key: str | None = None
     llm_default_model: str = "openai/gpt-4o-mini"

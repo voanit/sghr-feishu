@@ -126,6 +126,7 @@ def _generate_for_library(
     kind: str,
     difficulty: str,
     count: int,
+    user_id: str,
 ) -> list[dict[str, Any]]:
     """调 LLM 生成题目,不依赖简历,按岗位/分类/题型出题。"""
     kind_label = {"tech": "技术深度", "project": "项目复盘", "scenario": "场景排查", "soft": "软技能"}.get(kind, kind)
@@ -154,7 +155,14 @@ def _generate_for_library(
         {"role": "user", "content": f"请生成 {count} 道题。"},
     ]
     try:
-        raw = chat(messages, db=db, tenant_id=tenant_id, response_json=True, temperature=0.6)
+        raw = chat(
+            messages,
+            db=db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            response_json=True,
+            temperature=0.6,
+        )
         parsed = parse_json(raw)
         qs = parsed.get("questions") or []
         if not isinstance(qs, list) or not qs:
@@ -304,6 +312,7 @@ def generate_and_save(
         kind=body.kind,
         difficulty=body.difficulty,
         count=body.count,
+        user_id=current.id,
     )
     if not qs:
         raise HTTPException(502, "AI 生成失败,请稍后重试或检查 LLM 配置")

@@ -124,7 +124,7 @@ def evaluate_match(self: Any, match_id: str) -> dict[str, Any]:
         db.commit()
 
         try:
-            result = _evaluate_one(db, resume=resume, job=job)
+            result = _evaluate_one(db, resume=resume, job=job, user_id=m.created_by)
         except Exception as e:  # noqa: BLE001
             logger.exception("匹配评估异常 match=%s", match_id)
             _mark_failed(db, m, f"评估异常: {e}")

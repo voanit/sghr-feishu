@@ -1,7 +1,7 @@
-"""LLM Provider 配置 API(管理员专用)。
+"""LLM Provider 配置 API(管理员可管理自己的个人配置)。
 
 端点(均仅 admin 可访):
-- GET    /api/llm/providers              列表(API key 用 mask 返回)
+- GET    /api/llm/providers              当前登录用户的配置列表(API key 用 mask 返回)
 - POST   /api/llm/providers              新增
 - PUT    /api/llm/providers/{id}         更新(api_key 留空则保留原 key)
 - DELETE /api/llm/providers/{id}         删除(active 的不能删,先激活其他)
@@ -13,9 +13,9 @@
 - 编辑时 ``api_key`` 字段留空 → 不变;非空 → 重新加密替换
 
 设计说明:
-- ``model`` 字段直接写 LiteLLM 标识符(如 ``openai/gpt-4o-mini``、``deepseek/deepseek-chat``、
-  ``azure/<deployment>``);后端不再做厂商识别与前缀拼接,扩展新厂商零改代码
-- ``base_url`` 留空 = 走 LiteLLM 默认(对 OpenAI 是公网 endpoint);其他厂商需用户显式填
+- 配置归属 ``created_by`` 当前登录用户，不读取同租户其他用户的 Provider
+- ``model`` 保留用户输入；未知前缀由 LLM 调用层按 OpenAI 兼容自定义端点处理
+- 未配置个人 Provider 时不会回退到租户或 ``.env`` 默认值
 """
 from __future__ import annotations
 
@@ -34,11 +34,6 @@ from app.integrations.llm.provider import LLMError, chat
 from app.integrations.llm.registry import ResolvedProvider
 
 router = APIRouter(prefix="/llm", tags=["llm"])
-
-
-def _require_admin(current: User) -> None:
-    if current.role != "admin":
-        raise HTTPException(403, "仅管理员可管理 LLM 配置")
 
 
 class ProviderIn(BaseModel):
@@ -78,10 +73,12 @@ def list_providers(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> list[ProviderOut]:
-    _require_admin(current)
     rows = db.scalars(
         select(LLMProvider)
-        .where(LLMProvider.tenant_id == current.tenant_id)
+        .where(
+            LLMProvider.tenant_id == current.tenant_id,
+            LLMProvider.created_by == current.id,
+        )
         .order_by(LLMProvider.created_at.desc())
     ).all()
     return [_to_out(p) for p in rows]
@@ -93,7 +90,6 @@ def create_provider(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> ProviderOut:
-    _require_admin(current)
     if not body.api_key:
         raise HTTPException(400, "首次创建必须提供 api_key")
     p = LLMProvider(
@@ -118,9 +114,8 @@ def update_provider(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> ProviderOut:
-    _require_admin(current)
     p = db.get(LLMProvider, provider_id)
-    if not p or p.tenant_id != current.tenant_id:
+    if not p or p.tenant_id != current.tenant_id or p.created_by != current.id:
         raise HTTPException(404, "Provider 不存在")
     p.name = body.name.strip()
     p.base_url = body.base_url or None
@@ -139,9 +134,8 @@ def delete_provider(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> None:
-    _require_admin(current)
     p = db.get(LLMProvider, provider_id)
-    if not p or p.tenant_id != current.tenant_id:
+    if not p or p.tenant_id != current.tenant_id or p.created_by != current.id:
         raise HTTPException(404, "Provider 不存在")
     if p.is_active:
         raise HTTPException(400, "请先激活其他 Provider 后再删除当前激活项")
@@ -155,14 +149,16 @@ def activate_provider(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> ProviderOut:
-    _require_admin(current)
     p = db.get(LLMProvider, provider_id)
-    if not p or p.tenant_id != current.tenant_id:
+    if not p or p.tenant_id != current.tenant_id or p.created_by != current.id:
         raise HTTPException(404, "Provider 不存在")
-    # 同租户其他全部 inactive
+    # 同一登录用户只能激活一个 Provider，不影响租户内其他用户。
     db.execute(
         update(LLMProvider)
-        .where(LLMProvider.tenant_id == current.tenant_id)
+        .where(
+            LLMProvider.tenant_id == current.tenant_id,
+            LLMProvider.created_by == current.id,
+        )
         .values(is_active=False)
     )
     p.is_active = True
@@ -184,9 +180,8 @@ def test_provider(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> TestResult:
-    _require_admin(current)
     p = db.get(LLMProvider, provider_id)
-    if not p or p.tenant_id != current.tenant_id:
+    if not p or p.tenant_id != current.tenant_id or p.created_by != current.id:
         raise HTTPException(404, "Provider 不存在")
 
     api_key = decrypt(p.api_key_encrypted)

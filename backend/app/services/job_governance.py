@@ -1,7 +1,7 @@
 """岗位治理服务层。EPIC-05 P0:能力模型生成 + JD 优化 + 版本管理。
 
-LLM 调用统一走 ``app.integrations.llm.provider``;mock 模式下也能返回结构化结果,
-保证 demo / 测试不依赖外部 API。
+LLM 调用统一走 ``app.integrations.llm.provider``；未配置当前用户 Provider 时显式
+返回配置错误，不使用租户级或环境变量兜底。
 """
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ def _jd_optimize_system_prompt() -> str:
 
 
 def generate_competency_model(
-    db: Session, *, job: Job, tenant_id: str
+    db: Session, *, job: Job, tenant_id: str, user_id: str
 ) -> list[dict[str, Any]]:
     """根据当前 JD 生成能力模型,返回结构化数组。"""
     skills = "、".join(job.skills or []) or "(未填)"
@@ -163,6 +163,7 @@ def generate_competency_model(
             messages,
             db=db,
             tenant_id=tenant_id,
+            user_id=user_id,
             response_json=True,
             temperature=0.3,
         )
@@ -228,7 +229,7 @@ def _fallback_from_skills(job: Job) -> list[dict[str, Any]]:
 
 
 def optimize_jd(
-    db: Session, *, job: Job, tenant_id: str
+    db: Session, *, job: Job, tenant_id: str, user_id: str
 ) -> dict[str, Any]:
     """返回 JD 优化建议,**不直接覆盖** job.description。
 
@@ -249,6 +250,7 @@ def optimize_jd(
             messages,
             db=db,
             tenant_id=tenant_id,
+            user_id=user_id,
             response_json=True,
             temperature=0.4,
         )

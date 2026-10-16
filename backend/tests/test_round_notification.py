@@ -101,6 +101,8 @@ def context(db_session, client):
         secret_encrypted=encrypt("secret-test"),
         is_enabled=True,
     )
+    db_session.add_all([admin, candidate, job, owner, group, wecom])
+    db_session.flush()
     smtp = SMTPAccount(
         tenant_id=tenant.id,
         host="smtp.example.com",
@@ -111,9 +113,9 @@ def context(db_session, client):
         from_email="noreply@example.com",
         from_name="测试招聘组",
         is_enabled=True,
+        created_by=admin.id,
     )
-    db_session.add_all([admin, candidate, job, owner, group, wecom, smtp])
-    db_session.flush()
+    db_session.add(smtp)
     db_session.add(JobOwnerLink(job_id=job.id, owner_id=owner.id))
     db_session.commit()
     login = client.post(
@@ -195,9 +197,9 @@ def test_round_schedule_prepares_candidate_email_for_confirmation(
     body = response.json()
     assert body["status"] == "scheduled"
     assert body["calendar_status"] == "not_requested"
-    assert body["group_notify_status"] == "success"
+    assert body["group_notify_status"] == "not_requested"
     assert body["candidate_email_status"] == "draft"
-    assert calls == ["group"]
+    assert calls == []
     assert sent == []
     assert body["calendar_attendee_emails"] == [
         client.get(
@@ -231,7 +233,7 @@ def test_round_schedule_prepares_candidate_email_for_confirmation(
     )
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["candidate_email_status"] == "success"
-    assert calls == ["group", "email"]
+    assert calls == ["email"]
     assert sent[0]["subject"] == "修改后的初试邀请"
     assert sent[0]["text"] == "HR确认后的正文"
     db_session.expire_all()
@@ -335,7 +337,12 @@ def test_round_reschedule_does_not_update_legacy_calendar(client, context, monke
         lambda *_a, **_k: pytest.fail("不应创建企微日程"),
         raising=False,
     )
-    monkeypatch.setattr(task, "send_webhook_markdown", lambda *_a, **_k: (True, "ok"))
+    group_calls: list[str] = []
+    monkeypatch.setattr(
+        task,
+        "send_webhook_markdown",
+        lambda *_a, **_k: group_calls.append("group") or (True, "ok"),
+    )
     monkeypatch.setattr(task, "send_email", lambda *_a, **_k: None)
     created = client.post(
         f"/api/candidates/{candidate.id}/jobs/{job.id}/round",
@@ -359,6 +366,8 @@ def test_round_reschedule_does_not_update_legacy_calendar(client, context, monke
     )
     assert response.status_code == 200, response.text
     assert response.json()["calendar_status"] == "not_requested"
+    assert response.json()["group_notify_status"] == "not_requested"
+    assert group_calls == []
 
 
 def test_cancel_deletes_only_legacy_app_calendar(

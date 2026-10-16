@@ -288,6 +288,7 @@ def test_resume_share_sends_card_and_file_once_without_changing_stage(monkeypatc
         assert "张三&lt;@all&gt;" in content
         assert "<@tech-owner>" in content
         assert "后端工程师" in content
+        assert "HR 备注：建议进入复试，避免 &lt;@all&gt;" in content
         return True, "ok"
 
     def fake_upload(
@@ -317,6 +318,7 @@ def test_resume_share_sends_card_and_file_once_without_changing_stage(monkeypatc
         "resume_id": resume.id,
         "group_id": group.id,
         "owner_ids": [owner.id],
+        "note": "建议进入复试，避免 <@all>",
         "idempotency_key": "resume-share-unit-1",
     }
 
@@ -331,6 +333,11 @@ def test_resume_share_sends_card_and_file_once_without_changing_stage(monkeypatc
     second = client.post("/api/wecom/resume-shares", json=payload)
     assert second.status_code == 200
     assert second.json()["duplicate"] is True
+    changed_note = client.post(
+        "/api/wecom/resume-shares",
+        json={**payload, "note": "同一个幂等键不能更换备注"},
+    )
+    assert changed_note.status_code == 409
     assert [name for name, _ in calls] == ["card", "upload", "file"]
 
     with TestingSession() as db:
@@ -343,6 +350,7 @@ def test_resume_share_sends_card_and_file_once_without_changing_stage(monkeypatc
         ).one()
         assert decrypt(record.external_reference_encrypted or "") == "media-unit-test"
         assert record.payload_summary["file_size"] == resume.file_size
+        assert record.payload_summary["note"] == "建议进入复试，避免 <@all>"
         assert db.query(AuditLog).filter(
             AuditLog.entity_type == "wecom_send_record",
             AuditLog.action == "resume_share",

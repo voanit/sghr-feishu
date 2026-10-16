@@ -105,6 +105,7 @@ def generate_questions(
     level: str,
     count: int,
     kinds: list[str],
+    user_id: str | None,
 ) -> list[dict[str, Any]]:
     sys_prompt = _system_prompt(level=level, count=count, kinds=kinds, job=job)
     user_msg = f"候选人简历摘录:\n{_resume_excerpt(resume)}\n\n请按要求出 {count} 道题。"
@@ -118,6 +119,7 @@ def generate_questions(
             messages,
             db=db,
             tenant_id=resume.tenant_id,
+            user_id=user_id,
             response_json=True,
             temperature=0.5,
         )

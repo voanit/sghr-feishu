@@ -138,14 +138,14 @@ def send_candidate_email(round_id: str) -> dict[str, Any]:
         recipient = (round_row.notify_email or "").strip()
         subject = (round_row.candidate_email_subject or "").strip()
         text = (round_row.candidate_email_text or "").strip()
-        smtp = get_active_account(db, round_row.tenant_id)
+        smtp = get_active_account(db, round_row.tenant_id, round_row.created_by)
         config = _account_to_config(smtp) if smtp else None
         if not recipient or not subject or not text:
             round_row.candidate_email_status = "failed"
             round_row.candidate_email_error = "候选人邮件快照不完整"
         elif not config:
             round_row.candidate_email_status = "failed"
-            round_row.candidate_email_error = "当前租户未配置或未启用 SMTP"
+            round_row.candidate_email_error = "排期创建人未配置或未启用个人 SMTP"
         else:
             try:
                 send_email(

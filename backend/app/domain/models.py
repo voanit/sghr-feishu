@@ -536,12 +536,13 @@ class InterviewTurn(Base):
 
 
 class LLMProvider(Base):
-    """租户级 LLM Provider 配置。
+    """登录用户级 LLM Provider 配置。
 
     - ``api_key_encrypted`` 是 :func:`app.infra.crypto.encrypt` 输出
-    - 同租户最多一条 ``is_active=true``(由 partial unique index 强制)
+    - ``created_by`` 是配置归属用户；同一用户最多一条 ``is_active=true``
+      (由 migration 的 partial unique index 强制)
     - ``model`` 直接写 LiteLLM 标识符(如 ``openai/gpt-4o-mini``、``deepseek/deepseek-chat``、
-      ``azure/<deployment>``),后端不再做前缀映射,LiteLLM 原生路由
+      ``azure/<deployment>``)；无法识别的前缀按 OpenAI 兼容自定义协议发送
     """
 
     __tablename__ = "llm_providers"
@@ -602,10 +603,10 @@ class EmailAccount(Base):
 
 
 class SMTPAccount(Base):
-    """租户级 SMTP 发件配置(M4 远程面试邀请 / 完成通知用)。
+    """登录用户级 SMTP 发件配置(M4 远程面试邀请 / 完成通知用)。
 
     设计:
-    - 每个租户最多一条记录(API 用 upsert,UI 是单表单不是列表),够用且简洁
+    - ``created_by`` 是配置归属用户，每个用户最多一条记录
     - 密码 Fernet 加密(同 :class:`EmailAccount`)
     - ``use_tls=True`` 走 STARTTLS(默认 587 端口);False 走 implicit SSL(465)
     - ``from_email`` 通常 = ``username``,但部分企业邮箱允许独立发件人地址
@@ -623,7 +624,6 @@ class SMTPAccount(Base):
         ForeignKey("tenants.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
-        unique=True,  # 一个租户最多一条
     )
     host: Mapped[str] = mapped_column(String(256), nullable=False)
     port: Mapped[int] = mapped_column(Integer, nullable=False, default=587)
@@ -642,6 +642,10 @@ class SMTPAccount(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "created_by", name="uq_smtp_accounts_tenant_user"),
     )
 
 

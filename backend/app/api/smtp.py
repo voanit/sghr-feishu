@@ -1,7 +1,7 @@
-"""SMTP 发件配置 CRUD + 测试连通(管理员专用)。
+"""SMTP 发件配置 CRUD + 测试连通。
 
-每租户最多一条 SMTP 账号(model 上 ``tenant_id`` unique)— 简化:
-- ``GET /smtp/account``  返回当前租户配置(可能返回 null)
+每位登录用户最多一条个人 SMTP 账号:
+- ``GET /smtp/account``  返回当前用户配置(可能返回 null)
 - ``PUT /smtp/account``  upsert(没有就创建,有就更新)
 - ``DELETE /smtp/account`` 删除
 - ``POST /smtp/account/test`` 用当前已存的密文密码做一次连通测试
@@ -117,11 +117,14 @@ def _account_to_config(a: SMTPAccount) -> SMTPConfig | None:
     )
 
 
-def get_active_account(db: Session, tenant_id: str) -> SMTPAccount | None:
-    """供 worker / 业务模块用 — 拿当前租户激活的 SMTP 账号。"""
+def get_active_account(db: Session, tenant_id: str, user_id: str | None) -> SMTPAccount | None:
+    """供 worker / 业务模块读取业务发起人的个人 SMTP，不做租户兜底。"""
+    if not user_id:
+        return None
     return db.scalars(
         select(SMTPAccount).where(
             SMTPAccount.tenant_id == tenant_id,
+            SMTPAccount.created_by == user_id,
             SMTPAccount.is_enabled.is_(True),
         )
     ).first()
@@ -135,9 +138,11 @@ def get_account(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> SMTPOut | None:
-    _require_admin(current)
     a = db.scalars(
-        select(SMTPAccount).where(SMTPAccount.tenant_id == current.tenant_id)
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == current.tenant_id,
+            SMTPAccount.created_by == current.id,
+        )
     ).first()
     return _to_out(a) if a else None
 
@@ -150,9 +155,11 @@ def upsert_account(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> SMTPOut:
-    _require_admin(current)
     a = db.scalars(
-        select(SMTPAccount).where(SMTPAccount.tenant_id == current.tenant_id)
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == current.tenant_id,
+            SMTPAccount.created_by == current.id,
+        )
     ).first()
     if a is None:
         if not body.password:
@@ -191,9 +198,11 @@ def delete_account(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> None:
-    _require_admin(current)
     a = db.scalars(
-        select(SMTPAccount).where(SMTPAccount.tenant_id == current.tenant_id)
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == current.tenant_id,
+            SMTPAccount.created_by == current.id,
+        )
     ).first()
     if a is None:
         return
@@ -212,9 +221,11 @@ def test_existing(
     current: User = Depends(get_current_user),
 ) -> TestResult:
     """用 DB 里已存的密码测一次连通,并写 last_tested_at / last_status。"""
-    _require_admin(current)
     a = db.scalars(
-        select(SMTPAccount).where(SMTPAccount.tenant_id == current.tenant_id)
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == current.tenant_id,
+            SMTPAccount.created_by == current.id,
+        )
     ).first()
     if a is None:
         raise HTTPException(404, "未配置 SMTP")
@@ -347,9 +358,11 @@ def send_test_email(
     与 ``/test`` 区别:这个真的发出去,会消耗发件配额,但能确认 SPF / 防火墙 /
     收件方过滤是否正常。
     """
-    _require_admin(current)
     a = db.scalars(
-        select(SMTPAccount).where(SMTPAccount.tenant_id == current.tenant_id)
+        select(SMTPAccount).where(
+            SMTPAccount.tenant_id == current.tenant_id,
+            SMTPAccount.created_by == current.id,
+        )
     ).first()
     if a is None:
         raise HTTPException(404, "未配置 SMTP")

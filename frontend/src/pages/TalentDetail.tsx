@@ -1152,6 +1152,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
   const [resumeId, setResumeId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [ownerIds, setOwnerIds] = useState<string[]>([]);
+  const [note, setNote] = useState("");
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [result, setResult] = useState<ResumeShareResult | null>(null);
 
@@ -1187,6 +1188,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
           resume_id: resumeId,
           group_id: groupId,
           owner_ids: ownerIds,
+          note: note.trim() || null,
           idempotency_key: idempotencyKey,
         }),
       }),
@@ -1212,6 +1214,7 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
     setResumeId(first?.id ?? "");
     setGroupId("");
     setOwnerIds([]);
+    setNote("");
     resetAttempt();
     setOpen(true);
   }
@@ -1354,6 +1357,23 @@ function ResumeShareCard({ candidate }: { candidate: TalentDetail }) {
               )}
             </div>
           </div>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-[var(--color-text-secondary)] font-body">
+              HR 备注（可选）
+            </span>
+            <textarea
+              value={note}
+              onChange={(event) => {
+                setNote(event.target.value);
+                resetAttempt();
+              }}
+              maxLength={1000}
+              rows={3}
+              placeholder="补充候选人亮点、风险或需要面试官重点确认的信息"
+              disabled={share.isPending}
+              className="resize-y rounded-md border border-[var(--color-border-subtle)] bg-white px-3 py-2 text-sm text-[var(--color-text-primary)] focus:border-[var(--color-text-primary)] focus:outline-none"
+            />
+          </label>
           {result && (
             <div
               className={`rounded-lg px-3 py-3 text-[12px] font-body ${
@@ -1507,9 +1527,7 @@ function RoundsCard({
   const [location, setLocation] = useState("");
   const [meetingUrl, setMeetingUrl] = useState("");
   const [notifyEmail, setNotifyEmail] = useState(candidateEmail ?? "");
-  const [groupId, setGroupId] = useState("");
   const [notifyCandidate, setNotifyCandidate] = useState(true);
-  const [notifyGroup, setNotifyGroup] = useState(true);
   const [attendeeEmails, setAttendeeEmails] = useState<string[]>([]);
   const [attendeeInput, setAttendeeInput] = useState("");
   const [emailRoundId, setEmailRoundId] = useState<string | null>(null);
@@ -1519,11 +1537,6 @@ function RoundsCard({
   const [endingRoundId, setEndingRoundId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const { data: groups = [] } = useQuery<WeComGroup[]>({
-    queryKey: ["wecom-groups", "enabled"],
-    queryFn: () => fetchJSON<WeComGroup[]>("/api/wecom/groups?enabled_only=true"),
-    enabled: open,
-  });
   const { data: jobInterviewers } = useQuery<JobInterviewer[]>({
     queryKey: ["job", jobId, "owners"],
     queryFn: () => fetchJSON<JobInterviewer[]>(`/api/jobs/${jobId}/owners`),
@@ -1548,9 +1561,7 @@ function RoundsCard({
     meeting_url: meetingUrl || null,
     calendar_attendee_emails: attendeeEmails,
     notify_email: notifyEmail || null,
-    group_id: notifyGroup ? groupId : null,
     notify_candidate_email: notifyCandidate,
-    notify_group: notifyGroup,
   });
 
   const createRound = useMutation({
@@ -1763,9 +1774,7 @@ function RoundsCard({
                         setMeetingUrl(r.meeting_url ?? "");
                         setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
                         setAttendeeEmails(r.calendar_attendee_emails);
-                        setGroupId(r.group_id ?? "");
                         setNotifyCandidate(r.candidate_email_status !== "not_requested");
-                        setNotifyGroup(r.group_notify_status !== "not_requested");
                         setOpen(true);
                       }}
                       className="px-3 py-2"
@@ -1941,12 +1950,8 @@ function RoundsCard({
             )}
           </div>
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={notifyEmail} onChange={(e) => setNotifyEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">内部面试群</span><select value={groupId} onChange={(e) => setGroupId(e.target.value)} disabled={!notifyGroup} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm"><option value="">— 请选择 —</option>{groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
           <div className="flex flex-col gap-2 rounded-lg bg-[var(--color-bg-muted)] p-3 text-[12px] text-[var(--color-text-secondary)]">
             <label className="flex items-center gap-2"><input type="checkbox" checked={notifyCandidate} onChange={(e) => setNotifyCandidate(e.target.checked)} />准备候选人面试邀请</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={notifyGroup} onChange={(e) => setNotifyGroup(e.target.checked)} />向内部面试群发送排期摘要</label>
-            {groups.length === 0 && <span className="text-[var(--color-warning-text)]">尚未配置内部面试群，群通知不可用。</span>}
-            {groups.length === 0 && notifyGroup && <span className="text-[var(--color-warning-text)]">请取消勾选群通知，或先到企业微信设置添加内部面试群。</span>}
           </div>
           {actionError && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{actionError}</div>}
           <div className="flex justify-end gap-2">
@@ -1968,10 +1973,6 @@ function RoundsCard({
                 }
                 if (notifyCandidate && !notifyEmail.trim()) {
                   setActionError("发送候选人邮件需要填写邮箱");
-                  return;
-                }
-                if (notifyGroup && !groupId) {
-                  setActionError("启用群通知时请选择内部面试群");
                   return;
                 }
                 if (editingRoundId) reschedule.mutate(editingRoundId);

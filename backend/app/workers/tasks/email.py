@@ -200,9 +200,9 @@ def send_invite_email(
 
         if not interview.notify_email:
             return fail("no_recipient", "候选人没有可用的收件邮箱")
-        smtp = get_active_account(db, interview.tenant_id)
+        smtp = get_active_account(db, interview.tenant_id, interview.created_by)
         if smtp is None:
-            return fail("smtp_not_configured", "当前租户未配置或未启用 SMTP")
+            return fail("smtp_not_configured", "面试发起人未配置或未启用个人 SMTP")
         cfg = _account_to_config(smtp)
         if cfg is None:
             return fail("decrypt_failed", "SMTP 密码无法解密，请重新保存 SMTP 配置")
@@ -301,9 +301,9 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
             db.commit()
             return {"ok": False, "reason": reason, "error": message}
 
-        smtp = get_active_account(db, offer.tenant_id)
+        smtp = get_active_account(db, offer.tenant_id, offer.created_by)
         if smtp is None:
-            return fail("smtp_not_configured", "当前租户未配置或未启用 SMTP")
+            return fail("smtp_not_configured", "Offer 创建人未配置或未启用个人 SMTP")
         cfg = _account_to_config(smtp)
         if cfg is None:
             return fail("decrypt_failed", "SMTP 密码无法解密，请重新保存 SMTP 配置")
@@ -365,11 +365,11 @@ def send_hr_done_email(self: Any, interview_id: str) -> dict[str, Any]:
         if not creator or not creator.email:
             return {"ok": False, "reason": "creator_missing"}
 
-        smtp = get_active_account(db, interview.tenant_id)
+        smtp = get_active_account(db, interview.tenant_id, interview.created_by)
         if smtp is None:
             logger.info(
-                "send_hr_done_email: tenant %s no SMTP, skip",
-                interview.tenant_id,
+                "send_hr_done_email: user %s no SMTP, skip",
+                interview.created_by,
             )
             return {"ok": False, "reason": "smtp_not_configured"}
         cfg = _account_to_config(smtp)

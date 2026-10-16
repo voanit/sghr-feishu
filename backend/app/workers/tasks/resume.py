@@ -150,7 +150,7 @@ def parse_resume_task(self: Any, resume_id: str) -> dict[str, Any]:
         try:
             from app.workers.tasks.match import evaluate_matches_for_resume
 
-            evaluate_matches_for_resume.delay(resume_id, 20, None)
+            evaluate_matches_for_resume.delay(resume_id, 20, resume.uploaded_by)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 "parse_resume_task: enqueue match eval failed resume=%s err=%s",

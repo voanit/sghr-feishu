@@ -106,6 +106,7 @@ def evaluate_match(
     *,
     resume: Resume,
     job: Job,
+    user_id: str | None,
 ) -> dict[str, Any]:
     """单对 (resume, job) 评估,返回结构化结果。
 
@@ -121,6 +122,7 @@ def evaluate_match(
             messages,
             db=db,
             tenant_id=job.tenant_id,
+            user_id=user_id,
             response_json=True,
             temperature=0.2,
         )

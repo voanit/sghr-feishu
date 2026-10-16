@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -41,7 +41,6 @@ from app.services.permissions import (
     PERM_WRITE_JOBS,
     ensure_can_see,
     get_org_scope,
-    has_permission,
     require_permission,
 )
 
@@ -225,7 +224,12 @@ def generate_competency(
     """
     job = _get_job(db, job_id=job_id, current=current)
     try:
-        items = generate_competency_model(db, job=job, tenant_id=current.tenant_id)
+        items = generate_competency_model(
+            db,
+            job=job,
+            tenant_id=current.tenant_id,
+            user_id=current.id,
+        )
     except JobGovernanceError as e:
         raise HTTPException(400, e.message) from e
     write_audit(
@@ -257,7 +261,12 @@ def jd_optimize(
 ) -> JDOptimizeOut:
     job = _get_job(db, job_id=job_id, current=current)
     try:
-        result = optimize_jd(db, job=job, tenant_id=current.tenant_id)
+        result = optimize_jd(
+            db,
+            job=job,
+            tenant_id=current.tenant_id,
+            user_id=current.id,
+        )
     except JobGovernanceError as e:
         raise HTTPException(400, e.message) from e
     write_audit(

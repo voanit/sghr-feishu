@@ -104,6 +104,7 @@ def _generate_question(
     resume_excerpt: str,
     kinds: list[str] | None = None,
     question_count: int = MAX_TURNS,
+    user_id: str | None = None,
 ) -> str:
     n = len(history) + 1
     prior = "\n".join(
@@ -124,7 +125,12 @@ def _generate_question(
         {"role": "user", "content": user_msg},
     ]
     try:
-        return chat(messages, db=db, tenant_id=job.tenant_id).strip()
+        return chat(
+            messages,
+            db=db,
+            tenant_id=job.tenant_id,
+            user_id=user_id,
+        ).strip()
     except LLMError as e:
         logger.warning("生成题目失败,使用兜底题: %s", e)
         return "请讲讲你最近做过的一个项目,挑战和你的角色。"
@@ -137,6 +143,7 @@ def _score_answer(
     answer: str,
     job: Job,
     level: str,
+    user_id: str | None,
 ) -> tuple[dict[str, int], str, dict[str, object]]:
     """单轮评分:返回 ({accuracy/completeness/clarity}, evidence, llm_raw)。"""
     sys = (
@@ -161,6 +168,7 @@ def _score_answer(
             messages,
             db=db,
             tenant_id=job.tenant_id,
+            user_id=user_id,
             response_json=True,
             temperature=0.2,
         )
@@ -243,6 +251,7 @@ def start_interview(
         status="in_progress",
         level=level,
         question_count=question_count,
+        user_id=created_by,
         kinds=list(kinds) if kinds else list(KIND_LABELS.keys()),
         created_by=created_by,
     )
@@ -259,6 +268,7 @@ def start_interview(
         resume_excerpt=excerpt,
         kinds=interview.kinds,
         question_count=interview.question_count,
+        user_id=interview.created_by,
     )
     turn = InterviewTurn(
         interview_id=interview.id,
@@ -308,6 +318,7 @@ def ensure_first_turn(
         resume_excerpt=excerpt,
         kinds=interview.kinds,
         question_count=interview.question_count,
+        user_id=interview.created_by,
     )
     turn = InterviewTurn(
         interview_id=interview.id,
@@ -402,6 +413,7 @@ def score_and_advance(db: Session, turn_id: str) -> dict[str, object]:
             answer=turn.answer or "",
             job=job,
             level=interview.level,
+            user_id=interview.created_by,
         )
         turn.scores = scores
         turn.evidence = evidence
@@ -430,6 +442,7 @@ def score_and_advance(db: Session, turn_id: str) -> dict[str, object]:
                 resume_excerpt=excerpt,
                 kinds=interview.kinds,
                 question_count=target,
+                user_id=interview.created_by,
             )
             next_turn = InterviewTurn(
                 interview_id=interview.id,
@@ -524,7 +537,7 @@ def _finish(
     }
     avg = sum(dim.values()) / len(dim)
 
-    # 让 LLM 给一句总结(mock 也支持)
+    # 让当前登录用户配置的 LLM 给出一句总结。
     sys = (
         "你是招聘官,基于多维度评分对候选人这场面试给出推荐结论。\n"
         '只输出 JSON: {"recommendation": "推荐进入下一轮 / 保留 / 不推荐", "comment": "<=120 字"}'
@@ -539,6 +552,7 @@ def _finish(
             [{"role": "system", "content": sys}, {"role": "user", "content": user}],
             db=db,
             tenant_id=job.tenant_id,
+            user_id=interview.created_by,
             response_json=True,
             temperature=0.3,
         )

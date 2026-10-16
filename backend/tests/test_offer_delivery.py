@@ -79,6 +79,8 @@ def context(db_session, client):
         description="",
         skills=["Python"],
     )
+    db_session.add_all([admin, candidate, job])
+    db_session.flush()
     smtp = SMTPAccount(
         tenant_id=tenant.id,
         host="smtp.example.com",
@@ -91,7 +93,7 @@ def context(db_session, client):
         is_enabled=True,
         created_by=admin.id,
     )
-    db_session.add_all([admin, candidate, job, smtp])
+    db_session.add(smtp)
     db_session.commit()
     login = client.post(
         "/api/auth/login",
