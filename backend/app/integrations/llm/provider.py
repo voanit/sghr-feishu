@@ -81,15 +81,19 @@ def _litellm_chat(
     if not provider.api_key:
         raise LLMError("当前登录用户未配置有效的 LLM API key，请到「系统 → LLM 配置」重新保存 Provider")
 
+    provider_kwargs = _custom_provider_kwargs(litellm, provider)
     kwargs: dict[str, object] = {
         "model": provider.model,
         "messages": messages,
-        "temperature": temperature,
         "api_key": provider.api_key,
     }
+    # 自定义 OpenAI 兼容模型可能是 reasoning 模型；部分网关在推理开启时只
+    # 接受 temperature=1 或不接受该参数，因此交给网关默认值处理。
+    if "custom_llm_provider" not in provider_kwargs:
+        kwargs["temperature"] = temperature
     if provider.base_url:
         kwargs["api_base"] = provider.base_url
-    kwargs.update(_custom_provider_kwargs(litellm, provider))
+    kwargs.update(provider_kwargs)
     if response_json:
         kwargs["response_format"] = {"type": "json_object"}
 

@@ -50,6 +50,8 @@ def test_unknown_model_prefix_uses_openai_compatible_endpoint(
     assert captured["model"] == model
     assert captured["api_base"] == "https://llm.example.com/v1"
     assert captured["custom_llm_provider"] == "openai"
+    # 自定义 OpenAI 兼容模型可能是 reasoning 模型，不能强行传 temperature=0.7。
+    assert "temperature" not in captured
 
 
 def test_known_model_prefix_keeps_litellm_native_routing(
@@ -79,6 +81,7 @@ def test_known_model_prefix_keeps_litellm_native_routing(
     )
 
     assert "custom_llm_provider" not in captured
+    assert captured["temperature"] == 0.7
 
 
 def test_resolve_provider_is_scoped_to_logged_in_user() -> None:
