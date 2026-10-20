@@ -156,6 +156,7 @@ export function JobDetail() {
       fetchJSON(`/api/jobs/${id}`, { method: "DELETE" }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["jobs"] });
+      qc.invalidateQueries({ queryKey: ["demands"] });
       navigate("/jobs");
     },
   });

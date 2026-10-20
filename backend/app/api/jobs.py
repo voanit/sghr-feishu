@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.api._pagination import PageOut, apply_q_ilike, count_total, paginate_params
 from app.api.auth import get_current_user
 from app.api.license import require_within_quota
-from app.domain.models import Job, User
+from app.domain.models import Job, OrgUnit, User
 from app.infra.db import get_db
 from app.services.audit import write_audit
 from app.services.job_governance import snapshot_version
@@ -40,11 +40,22 @@ _LEVELS = {"entry", "intermediate", "advanced"}
 _STATUSES = {"open", "paused", "closed"}
 
 
+class JobDemandIn(BaseModel):
+    org_unit_id: str | None = Field(None, max_length=36)
+    required_headcount: int | None = Field(None, ge=0, le=2147483647, strict=True)
+    salary_range: str = Field("", max_length=128)
+    demand_note: str = Field("", max_length=2000)
+
+
 class JobIn(BaseModel):
     title: str = Field(..., min_length=1, max_length=256)
     level: str = Field("intermediate")
     description: str = Field("", max_length=20000)
     skills: list[str] = Field(default_factory=list)
+
+
+class JobCreateIn(JobIn, JobDemandIn):
+    """创建岗位时可同时填写需求，旧 JD 编辑接口不接收需求字段。"""
 
 
 class JobStatusIn(BaseModel):
@@ -99,6 +110,15 @@ def _validate_status(s: str) -> str:
     if s not in _STATUSES:
         raise HTTPException(400, f"非法 status: {s},允许 {sorted(_STATUSES)}")
     return s
+
+
+def validate_job_org(db: Session, current: User, org_unit_id: str | None) -> None:
+    """需求归属只能选择本租户且当前用户可见的组织，空值沿用租户共享语义。"""
+    if org_unit_id is not None:
+        org = db.get(OrgUnit, org_unit_id)
+        if not org or org.tenant_id != current.tenant_id:
+            raise HTTPException(404, "部门不存在")
+    ensure_can_see(get_org_scope(db, current), org_unit_id)
 
 
 def _enqueue_match_eval(job_id: str, user_id: str | None) -> None:
@@ -158,19 +178,26 @@ def list_jobs(
     ],
 )
 def create_job(
-    body: JobIn,
+    body: JobCreateIn,
     request: Request,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> JobOut:
+    # 未传部门的旧岗位表单仍归创建者组织；需求表单可显式选择共享或可见部门。
+    org_unit_id = (
+        body.org_unit_id if "org_unit_id" in body.model_fields_set else current.org_unit_id
+    )
+    validate_job_org(db, current, org_unit_id)
     job = Job(
         tenant_id=current.tenant_id,
-        # 新岗位默认归属创建者的组织节点。admin 创建时若没有 org 则留空(全租户共享)
-        org_unit_id=current.org_unit_id,
+        org_unit_id=org_unit_id,
         title=body.title.strip(),
         level=_validate_level(body.level),
         description=body.description,
         skills=body.skills,
+        required_headcount=body.required_headcount,
+        salary_range=body.salary_range.strip(),
+        demand_note=body.demand_note.strip(),
         created_by=current.id,
         # EPIC-05:新岗位走治理流,默认 draft;旧岗位由 migration 默认 published
         publish_status="draft",
@@ -189,7 +216,14 @@ def create_job(
         entity_type="job",
         entity_id=job.id,
         action="create",
-        detail={"title": job.title, "level": job.level},
+        detail={
+            "title": job.title,
+            "level": job.level,
+            "org_unit_id": job.org_unit_id,
+            "required_headcount": job.required_headcount,
+            "salary_range": job.salary_range,
+            "demand_note": job.demand_note,
+        },
         request=request,
     )
     db.commit()

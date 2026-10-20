@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import date, datetime
+from types import SimpleNamespace
 
 import pytest
 
 # 与 test_license_lockdown 一致:测试启动前固定指纹,避免被环境干扰
 os.environ.setdefault("MACHINE_FINGERPRINT_OVERRIDE", "test-machine-id-email-sync")
 
-from app.config import settings  # noqa: E402
 from app.domain.models import Base, EmailAccount, Tenant  # noqa: E402
 from app.infra import locks, redis_client  # noqa: E402
 from app.infra.crypto import encrypt  # noqa: E402
@@ -35,7 +36,7 @@ def _redis_alive() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(
+requires_redis = pytest.mark.skipif(
     not _redis_alive(),
     reason="redis 不可达 (settings.redis_url),邮箱并发测试 skip",
 )
@@ -115,6 +116,7 @@ def fetch_call_counter(monkeypatch: pytest.MonkeyPatch):
     return counter
 
 
+@requires_redis
 async def test_sync_all_enabled_skips_locked_account(
     tenant_with_email_account: EmailAccount,
     fetch_call_counter: dict[str, int],
@@ -132,6 +134,7 @@ async def test_sync_all_enabled_skips_locked_account(
         locks.release(lock_key, holder)
 
 
+@requires_redis
 async def test_sync_all_enabled_concurrent_runs_only_one(
     tenant_with_email_account: EmailAccount,
     fetch_call_counter: dict[str, int],
@@ -152,6 +155,7 @@ async def test_sync_all_enabled_concurrent_runs_only_one(
     )
 
 
+@requires_redis
 async def test_sync_now_api_returns_409_when_locked(
     tenant_with_email_account: EmailAccount,
     fetch_call_counter: dict[str, int],  # noqa: ARG001 — 仅用于 patch 副作用
@@ -195,3 +199,62 @@ async def test_sync_now_api_returns_409_when_locked(
         db.commit()
     finally:
         db.close()
+
+
+async def test_rescan_uses_request_start_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """历史重扫使用本次选择的日期，不修改邮箱账户的长期配置。"""
+    from app.integrations.email.imap_collector import AttachmentFetchResult
+
+    captured: dict[str, object] = {}
+
+    def stub_fetch(**kwargs):
+        captured.update(kwargs)
+        return AttachmentFetchResult(
+            bundles=[],
+            last_uid=0,
+            uid_validity="test-uid-validity",
+        )
+
+    monkeypatch.setattr(email_sync, "fetch_resume_attachments", stub_fetch)
+    monkeypatch.setattr(email_sync, "decrypt", lambda _value: "test-password")
+    monkeypatch.setattr(email_sync, "_write_cursor", lambda *_args: None)
+    monkeypatch.setattr(email_sync, "build_object_store", lambda: object())
+
+    class EmptyRows:
+        def all(self) -> list[tuple]:
+            return []
+
+    class FakeSession:
+        def execute(self, _statement) -> EmptyRows:
+            return EmptyRows()
+
+        def commit(self) -> None:
+            pass
+
+    account = SimpleNamespace(
+        id="account-id",
+        tenant_id="tenant-id",
+        email="hr@example.com",
+        imap_host="imap.example.com",
+        imap_port=993,
+        imap_ssl=True,
+        password_encrypted="encrypted",
+        folder="INBOX",
+        sender_allowlist=None,
+        sync_start_date=date(2026, 7, 1),
+        last_synced_at=None,
+        last_status=None,
+        last_error=None,
+    )
+
+    await email_sync.sync_account(
+        FakeSession(),
+        account,
+        rescan=True,
+        rescan_start_date=date(2026, 6, 1),
+    )
+
+    assert captured["since"] == datetime(2026, 6, 1)
+    assert account.sync_start_date == date(2026, 7, 1)

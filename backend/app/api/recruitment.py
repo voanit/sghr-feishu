@@ -44,7 +44,6 @@ from sqlalchemy.orm import Session
 from app.api.auth import get_current_user
 from app.domain.models import (
     Candidate,
-    EmailAccount,
     InterviewRound,
     InterviewStage,
     Job,
@@ -1366,21 +1365,38 @@ def recruitment_dashboard(
     """首页各环节看板数据。
 
     默认统计最近 7 天的简历投递；可按日期、应聘岗位和来源邮箱过滤。
-    未显式传来源邮箱时使用当前登录用户创建的收件邮箱，传 ``__all__`` 查询全部。
+    未显式传来源邮箱时，若当前登录邮箱存在于简历来源中则默认使用；否则查询全部。
+    传 ``__all__`` 时始终查询全部来源。
     """
     tid = current.tenant_id
     scope = get_org_scope(db, current)
 
-    own_source_email = db.scalars(
-        select(EmailAccount.email)
+    source_stmt = (
+        select(Resume.source_email)
+        .join(Candidate, Candidate.id == Resume.candidate_id)
         .where(
-            EmailAccount.tenant_id == tid,
-            EmailAccount.created_by == current.id,
-            EmailAccount.is_enabled.is_(True),
+            Resume.tenant_id == tid,
+            Resume.source_email.is_not(None),
+            func.trim(Resume.source_email) != "",
         )
-        .order_by(EmailAccount.created_at.desc())
-        .limit(1)
-    ).first()
+    )
+    source_stmt = apply_org_filter(
+        source_stmt,
+        org_column=Candidate.org_unit_id,
+        scope=scope,
+    )
+    source_emails = list(
+        db.scalars(source_stmt.distinct().order_by(Resume.source_email)).all()
+    )
+    # “我的邮箱”以登录账号为准，并且必须真实存在于当前可见简历来源中。
+    own_source_email = next(
+        (
+            email
+            for email in source_emails
+            if email.casefold() == current.email.casefold()
+        ),
+        None,
+    )
     if source_email is None:
         applied_source_email = own_source_email
     elif source_email.strip() == "__all__":
@@ -1510,26 +1526,6 @@ def recruitment_dashboard(
     )
     job_count = db.scalar(jobs_stmt) or 0
     open_job_count = db.scalar(open_jobs_stmt) or 0
-
-    source_stmt = (
-        select(Resume.source_email)
-        .join(Candidate, Candidate.id == Resume.candidate_id)
-        .where(
-            Resume.tenant_id == tid,
-            Resume.source_email.is_not(None),
-            func.trim(Resume.source_email) != "",
-        )
-    )
-    source_stmt = apply_org_filter(
-        source_stmt,
-        org_column=Candidate.org_unit_id,
-        scope=scope,
-    )
-    source_emails = list(
-        db.scalars(source_stmt.distinct().order_by(Resume.source_email)).all()
-    )
-    if own_source_email and own_source_email not in source_emails:
-        source_emails.append(own_source_email)
 
     return {
         "candidate_stage_counts": stage_counts_map,

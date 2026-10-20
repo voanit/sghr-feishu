@@ -303,6 +303,7 @@ export function JobFormModal({
     },
     onSuccess: (saved) => {
       qc.invalidateQueries({ queryKey: ["jobs"] });
+      qc.invalidateQueries({ queryKey: ["demands"] });
       if (isEdit) {
         qc.invalidateQueries({ queryKey: ["job", saved.id] });
       }

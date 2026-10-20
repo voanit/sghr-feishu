@@ -453,6 +453,12 @@ export function TalentDetail() {
   }
 
   const c = data;
+  // 详情接口已按投递时间倒序返回简历，主信息区展示最近一次投递来源。
+  const latestResume = c.resumes[0];
+  const latestSourceEmail = latestResume
+    ? latestResume.source_email ??
+      (latestResume.source === "upload" ? "手动上传" : "历史数据未记录")
+    : "暂无简历";
   const candidateJobs = Array.from(
     new Map(
       [
@@ -536,6 +542,12 @@ export function TalentDetail() {
             <span className="text-[13px] text-[var(--color-text-secondary)] font-body">
               {c.display_email ?? "—"}
               {c.display_phone ? ` · ${c.display_phone}` : ""}
+            </span>
+            <span
+              className="text-[12px] text-[var(--color-text-secondary)] font-body break-all"
+              title={latestResume?.source_email ?? ""}
+            >
+              来源邮箱：{latestSourceEmail}
             </span>
             {stageError && (
               <span className="text-[12px] text-[var(--color-danger)] font-body">

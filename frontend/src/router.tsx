@@ -4,6 +4,7 @@ import { Dashboard } from "@/pages/Dashboard";
 import { LLMSettings } from "@/pages/LLMSettings";
 import { EmailSettings } from "@/pages/EmailSettings";
 import { Jobs } from "@/pages/Jobs";
+import { Demands } from "@/pages/Demands";
 import { JobDetail } from "@/pages/JobDetail";
 import { JobMatches } from "@/pages/JobMatches";
 import { ResumeLibrary } from "@/pages/ResumeLibrary";
@@ -46,6 +47,7 @@ export const router = createBrowserRouter([
       { path: "talents", element: <TalentPool /> },
       { path: "talents/:id", element: <TalentDetail /> },
       { path: "jobs", element: <Jobs /> },
+      { path: "demands", element: <Demands /> },
       { path: "jobs/:id", element: <JobDetail /> },
       { path: "jobs/:id/matches", element: <JobMatches /> },
       { path: "interviews", element: <Interviews /> },

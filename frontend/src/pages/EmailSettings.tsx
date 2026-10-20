@@ -6,6 +6,7 @@ import {
   Mail,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -133,6 +134,10 @@ function AccountRow({
 }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const [showRescan, setShowRescan] = useState(false);
+  const [rescanStartDate, setRescanStartDate] = useState(
+    account.sync_start_date ?? "",
+  );
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(
     null,
   );
@@ -152,21 +157,38 @@ function AccountRow({
   });
 
   const sync = useMutation({
-    mutationFn: () =>
-      fetchJSON<{
+    mutationFn: ({
+      rescan,
+      startDate,
+    }: {
+      rescan: boolean;
+      startDate?: string;
+    }) => {
+      const params = new URLSearchParams();
+      if (rescan) params.set("rescan", "true");
+      if (rescan && startDate) params.set("start_date", startDate);
+      const query = params.toString();
+      return fetchJSON<{
         ok: boolean;
         new_resumes: number;
         fetched_messages: number;
         skipped_duplicates: number;
+        updated_sources: number;
         message: string | null;
-      }>(`/api/email/accounts/${account.id}/sync`, { method: "POST" }),
+      }>(`/api/email/accounts/${account.id}/sync${query ? `?${query}` : ""}`, {
+        method: "POST",
+      });
+    },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["email-accounts"] });
       qc.invalidateQueries({ queryKey: ["resumes"] });
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      if (r.ok) setShowRescan(false);
       setFeedback({
         ok: r.ok,
         msg: r.ok
-          ? `拉到 ${r.fetched_messages} 封, 新增 ${r.new_resumes} 份简历, 跳过重复 ${r.skipped_duplicates}`
+          ? `拉到 ${r.fetched_messages} 封, 新增 ${r.new_resumes} 份简历, 更新来源 ${r.updated_sources} 份, 跳过重复 ${r.skipped_duplicates}`
           : r.message ?? "同步失败",
       });
     },
@@ -184,127 +206,192 @@ function AccountRow({
   });
 
   return (
-    <div
-      className={`flex items-center gap-4 px-6 py-4 ${
-        isLast ? "" : "border-b border-[var(--color-border-row)]"
-      }`}
-    >
-      <div className="w-9 h-9 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center shrink-0">
-        <Mail
-          className={`w-4 h-4 ${
-            account.is_enabled
-              ? "text-[var(--color-text-secondary)]"
-              : "text-[var(--color-text-tertiary)]"
-          }`}
-        />
-      </div>
-      <div className="flex flex-col gap-1 flex-1 min-w-0">
-        <div className="flex items-center gap-2.5">
-          <span className="font-medium text-sm text-[var(--color-text-primary)] font-body truncate">
-            {account.email}
-          </span>
-          {!account.is_enabled && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[12px] font-body">
-              已停用
-            </span>
-          )}
-          {account.last_status === "ok" && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[12px] font-medium font-body">
-              同步正常
-            </span>
-          )}
-          {account.last_status === "error" && (
-            <span className="px-2 py-0.5 rounded-md bg-[var(--color-danger-soft)] text-[var(--color-danger)] text-[12px] font-medium font-body">
-              同步失败
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-mono">
-          <span>{account.imap_host}:{account.imap_port}</span>
-          <span>·</span>
-          <span>{account.folder}</span>
-          {account.sender_allowlist && <><span>·</span><span title="白名单">{account.sender_allowlist}</span></>}
-          <span>·</span>
-          <span>{account.password_masked}</span>
-        </div>
-        {account.last_error && (
-          <div className="text-[12px] text-[var(--color-danger)] font-body mt-0.5">
-            上次错误: {account.last_error}
-          </div>
-        )}
-        {feedback && (
-          <div
-            className={`text-[12px] font-body mt-1 ${
-              feedback.ok
-                ? "text-[var(--color-success)]"
-                : "text-[var(--color-danger)]"
+    <>
+      <div
+        className={`flex items-center gap-4 px-6 py-4 ${
+          isLast ? "" : "border-b border-[var(--color-border-row)]"
+        }`}
+      >
+        <div className="w-9 h-9 rounded-full bg-[var(--color-bg-subtle)] flex items-center justify-center shrink-0">
+          <Mail
+            className={`w-4 h-4 ${
+              account.is_enabled
+                ? "text-[var(--color-text-secondary)]"
+                : "text-[var(--color-text-tertiary)]"
             }`}
-          >
-            {feedback.ok ? "✓ " : "✗ "}
-            {feedback.msg}
+          />
+        </div>
+        <div className="flex flex-col gap-1 flex-1 min-w-0">
+          <div className="flex items-center gap-2.5">
+            <span className="font-medium text-sm text-[var(--color-text-primary)] font-body truncate">
+              {account.email}
+            </span>
+            {!account.is_enabled && (
+              <span className="px-2 py-0.5 rounded-md bg-[var(--color-bg-subtle)] text-[var(--color-text-tertiary)] text-[12px] font-body">
+                已停用
+              </span>
+            )}
+            {account.last_status === "ok" && (
+              <span className="px-2 py-0.5 rounded-md bg-[var(--color-success-soft)] text-[var(--color-success)] text-[12px] font-medium font-body">
+                同步正常
+              </span>
+            )}
+            {account.last_status === "error" && (
+              <span className="px-2 py-0.5 rounded-md bg-[var(--color-danger-soft)] text-[var(--color-danger)] text-[12px] font-medium font-body">
+                同步失败
+              </span>
+            )}
           </div>
-        )}
-      </div>
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          onClick={() => {
-            setFeedback(null);
-            test.mutate();
-          }}
-          disabled={test.isPending}
-          className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors disabled:opacity-50"
-        >
-          {test.isPending ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-          ) : (
-            "测试"
+          <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-mono">
+            <span>{account.imap_host}:{account.imap_port}</span>
+            <span>·</span>
+            <span>{account.folder}</span>
+            {account.sender_allowlist && <><span>·</span><span title="白名单">{account.sender_allowlist}</span></>}
+            <span>·</span>
+            <span>{account.password_masked}</span>
+          </div>
+          {account.last_error && (
+            <div className="text-[12px] text-[var(--color-danger)] font-body mt-0.5">
+              上次错误: {account.last_error}
+            </div>
           )}
-        </button>
-        <button
-          onClick={() => {
-            setFeedback(null);
-            sync.mutate();
-          }}
-          disabled={sync.isPending}
-          className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-primary)] bg-[var(--color-bg-subtle)] hover:bg-[var(--color-border-subtle)] transition-colors flex items-center gap-1"
-        >
-          {sync.isPending ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="w-3.5 h-3.5" />
+          {feedback && (
+            <div
+              className={`text-[12px] font-body mt-1 ${
+                feedback.ok
+                  ? "text-[var(--color-success)]"
+                  : "text-[var(--color-danger)]"
+              }`}
+            >
+              {feedback.ok ? "✓ " : "✗ "}
+              {feedback.msg}
+            </div>
           )}
-          立即同步
-        </button>
-        <button
-          onClick={onEdit}
-          className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors"
-        >
-          编辑
-        </button>
-        <button
-          onClick={async () => {
-            if (
-              await confirm({
-                title: "删除邮箱账户?",
-                description: `将停止从 ${account.email} 拉取附件简历,历史已入库的简历不受影响。`,
-                tone: "danger",
-                confirmLabel: "删除",
-              })
-            )
-              del.mutate();
-          }}
-          className="text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)] p-1 transition-colors"
-          aria-label="删除"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => {
+              setFeedback(null);
+              test.mutate();
+            }}
+            disabled={test.isPending}
+            className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors disabled:opacity-50"
+          >
+            {test.isPending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
+            ) : (
+              "测试"
+            )}
+          </button>
+          <button
+            onClick={() => {
+              setFeedback(null);
+              sync.mutate({ rescan: false });
+            }}
+            disabled={sync.isPending}
+            className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-primary)] bg-[var(--color-bg-subtle)] hover:bg-[var(--color-border-subtle)] transition-colors flex items-center gap-1"
+          >
+            {sync.isPending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            立即同步
+          </button>
+          <button
+            onClick={() => {
+              setRescanStartDate(account.sync_start_date ?? "");
+              setShowRescan(true);
+            }}
+            disabled={sync.isPending}
+            className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors flex items-center gap-1 disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            重新拉取
+          </button>
+          <button
+            onClick={onEdit}
+            className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors"
+          >
+            编辑
+          </button>
+          <button
+            onClick={async () => {
+              if (
+                await confirm({
+                  title: "删除邮箱账户?",
+                  description: `将停止从 ${account.email} 拉取附件简历,历史已入库的简历不受影响。`,
+                  tone: "danger",
+                  confirmLabel: "删除",
+                })
+              )
+                del.mutate();
+            }}
+            className="text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)] p-1 transition-colors"
+            aria-label="删除"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+        <span className="text-xs text-[var(--color-text-tertiary)] font-mono shrink-0 w-24 text-right">
+          {account.last_synced_at
+            ? formatRelative(account.last_synced_at)
+            : "从未同步"}
+        </span>
       </div>
-      <span className="text-xs text-[var(--color-text-tertiary)] font-mono shrink-0 w-24 text-right">
-        {account.last_synced_at
-          ? formatRelative(account.last_synced_at)
-          : "从未同步"}
-      </span>
-    </div>
+
+      <Modal
+        open={showRescan}
+        onClose={() => setShowRescan(false)}
+        title="重新拉取历史邮件"
+        description={account.email}
+        width={440}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setShowRescan(false)}
+              disabled={sync.isPending}
+            >
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                setFeedback(null);
+                sync.mutate({
+                  rescan: true,
+                  startDate: rescanStartDate || undefined,
+                });
+              }}
+              disabled={sync.isPending}
+            >
+              {sync.isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RotateCcw className="w-4 h-4" />
+              )}
+              {sync.isPending ? "拉取中…" : "重新拉取"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-1.5 py-2">
+          <label className="text-sm font-medium text-[var(--color-text-primary)] font-body">
+            开始日期
+          </label>
+          <Input
+            type="date"
+            value={rescanStartDate}
+            onChange={(event) => setRescanStartDate(event.target.value)}
+          />
+          {feedback && !feedback.ok && (
+            <p className="text-[12px] text-[var(--color-danger)] font-body">
+              {feedback.msg}
+            </p>
+          )}
+        </div>
+      </Modal>
+    </>
   );
 }
 

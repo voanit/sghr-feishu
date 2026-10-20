@@ -14,6 +14,7 @@
 单账户锁;loop 自身另有全局锁(见 :func:`app.main._email_sync_loop`)。锁实现见
 :mod:`app.infra.locks`,redis 不可达时 fail-close(任务跳过)。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -21,10 +22,10 @@ import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -54,6 +55,7 @@ class SyncResult:
     fetched_messages: int
     new_resumes: int
     skipped_duplicates: int
+    updated_sources: int
 
 
 def _parse_allowlist(raw: str | None) -> list[str] | None:
@@ -101,16 +103,32 @@ def _write_cursor(account_id: str, last_uid: int, uid_validity: str | None) -> N
         logger.warning("[email-sync] 写入 UID 游标失败 account=%s err=%s", account_id, e)
 
 
-async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
-    """同步单个账户(异步包装,实际 IMAP 是阻塞的,跑在 thread)。"""
+async def sync_account(
+    db: Session,
+    account: EmailAccount,
+    *,
+    rescan: bool = False,
+    rescan_start_date: date | None = None,
+) -> SyncResult:
+    """同步单个账户；历史重扫可临时指定日期，并更新旧简历的来源邮箱。"""
     password = decrypt(account.password_encrypted)
     if not password:
         raise EmailFetchError("无法解密邮箱密码(可能加密 KEY 已变更)")
 
-    last_uid, uid_validity = _read_cursor(account.id)
-    since = account.last_synced_at
-    if since is None and account.sync_start_date is not None:
-        since = datetime.combine(account.sync_start_date, time.min)
+    if rescan:
+        # 重新拉取只忽略本轮增量游标，不提前清除已保存游标；同步成功后再写入新进度。
+        last_uid, uid_validity = None, None
+        start_date = rescan_start_date or account.sync_start_date
+        since = (
+            datetime.combine(start_date, time.min)
+            if start_date is not None
+            else None
+        )
+    else:
+        last_uid, uid_validity = _read_cursor(account.id)
+        since = account.last_synced_at
+        if since is None and account.sync_start_date is not None:
+            since = datetime.combine(account.sync_start_date, time.min)
 
     fetch_result = await asyncio.to_thread(
         fetch_resume_attachments,
@@ -132,12 +150,18 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
     store = build_object_store()
     new_count = 0
     skipped = 0
+    updated_sources = 0
     fetched_messages = len(bundles)
 
-    # 该租户已有的简历 storage_key 的尾部 hash 作轻量去重(同样大小 + 同样 hash 视为重复)
-    existing_keys: set[str] = set(
-        db.scalars(
-            select(Resume.storage_key).where(Resume.tenant_id == account.tenant_id)
+    # 只读取去重及回填所需字段，避免历史重扫时把全部简历正文加载到内存。
+    existing_resumes = list(
+        db.execute(
+            select(
+                Resume.id,
+                Resume.storage_key,
+                Resume.source,
+                Resume.source_email,
+            ).where(Resume.tenant_id == account.tenant_id)
         ).all()
     )
 
@@ -146,7 +170,21 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
             # 内容哈希去重必须先于 PDF/DOCX 解析。邮箱查询按日期过滤时会重复拉取
             # 当天邮件，若先解析再去重，每次手动同步都会白白解析全部历史附件。
             digest = _content_hash(a.data)
-            if any(digest in k for k in existing_keys):
+            duplicate_resumes = [r for r in existing_resumes if digest in r[1]]
+            if duplicate_resumes:
+                # 重新拉取以当前收件箱为准修正邮件来源；手动上传记录不属于邮箱来源。
+                for resume_id, _, source, source_email in duplicate_resumes:
+                    if resume_id and source == "email" and source_email != account.email:
+                        result = db.execute(
+                            update(Resume)
+                            .where(
+                                Resume.id == resume_id,
+                                Resume.source == "email",
+                                Resume.source_email.is_distinct_from(account.email),
+                            )
+                            .values(source_email=account.email)
+                        )
+                        updated_sources += result.rowcount or 0
                 skipped += 1
                 continue
 
@@ -180,45 +218,42 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
                 # 邮箱轮询是系统行为，无当前操作人；岗位仍保留来源为自动创建。
                 actor_user_id=None,
             )
-            db.add(
-                Resume(
-                    tenant_id=account.tenant_id,
-                    candidate_id=candidate.id,
-                    file_name=a.file_name,
-                    file_size=len(a.data),
-                    file_mime=a.mime,
-                    storage_key=storage_key,
-                    source="email",
-                    received_at=b.received_at,
-                    source_email=account.email,
-                    parsed_text=parsed.raw_text,
-                    parsed_data={
-                        "email": parsed.email,
-                        "phone": parsed.phone,
-                        "skills": parsed.skills,
-                        "name_hint": parsed.name_hint,
-                        "email_subject": b.subject,
-                        "email_sender": b.sender,
-                    },
-                    # 文件名结构化画像及真实应聘岗位留档在简历行。
-                    job_title=parsed.meta.job_title if parsed.meta else None,
-                    # 无岗位名的新简历不能误继承候选人上一份简历的岗位。
-                    applied_job_id=(
-                        candidate.applied_job_id
-                        if parsed.meta and parsed.meta.job_title
-                        else None
-                    ),
-                    city=parsed.meta.city if parsed.meta else None,
-                    salary=parsed.meta.salary if parsed.meta else None,
-                    work_years=parsed.meta.work_years if parsed.meta else None,
-                    person_name=parsed.meta.person_name if parsed.meta else None,
-                    # 邮箱拉取走同步全量解析 (上面 parse_resume 已完成),
-                    # 直接落终态; 不写会停留默认 pending, UI 永远显示"已入队"。
-                    parse_status="done",
-                    parse_finished_at=datetime.utcnow(),
-                )
+            resume = Resume(
+                tenant_id=account.tenant_id,
+                candidate_id=candidate.id,
+                file_name=a.file_name,
+                file_size=len(a.data),
+                file_mime=a.mime,
+                storage_key=storage_key,
+                source="email",
+                received_at=b.received_at,
+                source_email=account.email,
+                parsed_text=parsed.raw_text,
+                parsed_data={
+                    "email": parsed.email,
+                    "phone": parsed.phone,
+                    "skills": parsed.skills,
+                    "name_hint": parsed.name_hint,
+                    "email_subject": b.subject,
+                    "email_sender": b.sender,
+                },
+                # 文件名结构化画像及真实应聘岗位留档在简历行。
+                job_title=parsed.meta.job_title if parsed.meta else None,
+                # 无岗位名的新简历不能误继承候选人上一份简历的岗位。
+                applied_job_id=(
+                    candidate.applied_job_id if parsed.meta and parsed.meta.job_title else None
+                ),
+                city=parsed.meta.city if parsed.meta else None,
+                salary=parsed.meta.salary if parsed.meta else None,
+                work_years=parsed.meta.work_years if parsed.meta else None,
+                person_name=parsed.meta.person_name if parsed.meta else None,
+                # 邮箱拉取走同步全量解析 (上面 parse_resume 已完成),
+                # 直接落终态; 不写会停留默认 pending, UI 永远显示"已入队"。
+                parse_status="done",
+                parse_finished_at=datetime.utcnow(),
             )
-            existing_keys.add(storage_key)
+            db.add(resume)
+            existing_resumes.append((None, storage_key, "email", account.email))
             new_count += 1
 
     account.last_synced_at = datetime.now(UTC).replace(tzinfo=None)
@@ -234,6 +269,7 @@ async def sync_account(db: Session, account: EmailAccount) -> SyncResult:
         fetched_messages=fetched_messages,
         new_resumes=new_count,
         skipped_duplicates=skipped,
+        updated_sources=updated_sources,
     )
 
 

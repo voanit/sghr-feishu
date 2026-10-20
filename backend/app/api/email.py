@@ -1,4 +1,5 @@
 """邮箱配置 CRUD + 测试 + 手动同步(管理员专用)。"""
+
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -199,16 +200,21 @@ class SyncResultOut(BaseModel):
     fetched_messages: int = 0
     new_resumes: int = 0
     skipped_duplicates: int = 0
+    updated_sources: int = 0
     message: str | None = None
 
 
 @router.post("/accounts/{account_id}/sync", response_model=SyncResultOut)
 async def sync_now(
     account_id: str,
+    rescan: bool = False,
+    start_date: date | None = None,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> SyncResultOut:
     _require_admin(current)
+    if start_date is not None and not rescan:
+        raise HTTPException(422, "开始日期仅用于重新拉取历史邮件")
     a = db.get(EmailAccount, account_id)
     if not a or a.tenant_id != current.tenant_id:
         raise HTTPException(404, "邮箱账号不存在")
@@ -218,7 +224,12 @@ async def sync_now(
         if token is None:
             raise HTTPException(409, "另一个同步任务正在进行,请稍后再试")
         try:
-            r = await sync_account(db, a)
+            r = await sync_account(
+                db,
+                a,
+                rescan=rescan,
+                rescan_start_date=start_date,
+            )
         except EmailFetchError as e:
             a.last_status = "error"
             a.last_error = str(e)[:500]
@@ -230,5 +241,6 @@ async def sync_now(
         fetched_messages=r.fetched_messages,
         new_resumes=r.new_resumes,
         skipped_duplicates=r.skipped_duplicates,
-        message=f"新增 {r.new_resumes} 份简历",
+        updated_sources=r.updated_sources,
+        message=f"新增 {r.new_resumes} 份简历，更新 {r.updated_sources} 份来源邮箱",
     )

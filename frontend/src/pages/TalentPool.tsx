@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Briefcase, Trash2, Users, X } from "lucide-react";
@@ -8,6 +8,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm";
 import { fetchJSON } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { cleanPersonName, formatRelative } from "@/lib/format";
 import {
   STAGE_LABEL,
@@ -44,12 +45,14 @@ type JobOption = {
 };
 
 export function TalentPool() {
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [blacklistOnly, setBlacklistOnly] = useState<string>("");
   const [jobFilter, setJobFilter] = useState<string>("");
   const [deliveryFrom, setDeliveryFrom] = useState<string>("");
   const [deliveryTo, setDeliveryTo] = useState<string>("");
   const [sourceEmail, setSourceEmail] = useState<string>("");
+  const sourceDefaultApplied = useRef(false);
   const [invalidOnly, setInvalidOnly] = useState(false);
   const stageFilter = searchParams.get("stage") ?? "";
   const setStageFilter = (stage: string) => {
@@ -127,6 +130,18 @@ export function TalentPool() {
     queryFn: () => fetchJSON<string[]>("/api/talents/source-emails"),
   });
 
+  useEffect(() => {
+    if (sourceDefaultApplied.current || !sourceEmails) return;
+    // 登录邮箱只有真实存在于简历来源列表中时才作为默认筛选，否则展示全部。
+    const ownSourceEmail = user?.email
+      ? sourceEmails.find(
+          (email) => email.toLowerCase() === user.email.toLowerCase(),
+        )
+      : undefined;
+    setSourceEmail(ownSourceEmail ?? "");
+    sourceDefaultApplied.current = true;
+  }, [sourceEmails, user?.email]);
+
   const items = data?.items ?? [];
 
   return (
@@ -189,7 +204,10 @@ export function TalentPool() {
           />
           <Select
             value={sourceEmail}
-            onChange={setSourceEmail}
+            onChange={(value) => {
+              sourceDefaultApplied.current = true;
+              setSourceEmail(value);
+            }}
             placeholder="来源邮箱"
             className="w-[210px]"
             options={[

@@ -413,10 +413,23 @@ def list_talents(
         stmt = stmt.where(member.exists())
 
     total = count_total(db, stmt)
-    # 排序:活跃时间倒序,空值排最后(用 created_at fallback 保证有顺序)
-    stmt = stmt.order_by(
-        Candidate.last_active_at.desc().nullslast(),
+    # 按最近一份简历的投递时间倒序，邮箱取收件时间、手动上传取创建时间；
+    # 必须在分页前排序，避免备注或面试活动将旧投递顶到前面。
+    latest_delivery = (
+        select(
+            Resume.candidate_id,
+            func.max(func.coalesce(Resume.received_at, Resume.created_at)).label("delivery_at"),
+        )
+        .where(Resume.tenant_id == current.tenant_id)
+        .group_by(Resume.candidate_id)
+        .subquery()
+    )
+    stmt = stmt.outerjoin(
+        latest_delivery, latest_delivery.c.candidate_id == Candidate.id
+    ).order_by(
+        latest_delivery.c.delivery_at.desc().nullslast(),
         Candidate.created_at.desc(),
+        Candidate.id.desc(),
     )
     rows = db.scalars(stmt.limit(limit).offset(offset)).all()
     # tag 过滤 — PG 上可以 SQL 端 jsonb 包含,跨方言通用做法是 Python 侧过滤(本页只有 limit 行)

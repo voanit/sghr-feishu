@@ -28,6 +28,7 @@ from sqlalchemy import select
 
 from app.api import audit as audit_api
 from app.api import auth as auth_api
+from app.api import demands as demands_api
 from app.api import email as email_api
 from app.api import healthz
 from app.api import interview_invite as interview_invite_api
@@ -269,6 +270,7 @@ def create_app() -> FastAPI:
     app.include_router(talents_api.groups_router, prefix="/api")
     app.include_router(license_api.router, prefix="/api")
     app.include_router(jobs_api.router, prefix="/api")
+    app.include_router(demands_api.router, prefix="/api")
     app.include_router(job_governance_api.router, prefix="/api")
     app.include_router(resumes_api.router, prefix="/api")
     app.include_router(interviews_api.router, prefix="/api")

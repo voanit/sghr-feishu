@@ -617,6 +617,15 @@ function ResumeDrawer({
                 }
                 inputType="tel"
               />
+              <EditableContact
+                icon={Mail}
+                label="来源邮箱"
+                value={
+                  data.source_email ??
+                  (data.source === "upload" ? "手动上传" : "历史数据未记录")
+                }
+                className="col-span-2"
+              />
             </div>
           </Section>
 
@@ -667,7 +676,7 @@ function ResumeDrawer({
           </Section>
 
           <div className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-            投递于 {formatRelative(data.delivery_at)} · 来源 {data.source_email ?? (data.source === "upload" ? "手动上传" : "历史数据未记录")}
+            投递于 {formatRelative(data.delivery_at)}
           </div>
         </div>
       )}

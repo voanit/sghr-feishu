@@ -35,12 +35,12 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4"
+      className="fixed inset-0 z-50 grid grid-cols-1 place-items-center bg-black/30 p-4"
       onClick={onClose}
     >
       <div
         className="bg-white rounded-2xl border border-[var(--color-border-subtle)] shadow-[0_10px_40px_rgba(15,17,21,0.12)] flex flex-col max-h-[90vh] overflow-hidden"
-        style={{ width }}
+        style={{ width, maxWidth: "100%" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between px-6 pt-6 pb-4 gap-4">

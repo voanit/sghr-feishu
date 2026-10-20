@@ -198,6 +198,15 @@ class Job(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     skills: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
 
+    # 招聘需求复用岗位主记录；空人数表示尚未填写，Offer 人数从发送记录实时统计。
+    required_headcount: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    salary_range: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="", server_default=""
+    )
+    demand_note: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
+
     # ---- EPIC-05 岗位治理 ----
     competency_model: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSON, nullable=True

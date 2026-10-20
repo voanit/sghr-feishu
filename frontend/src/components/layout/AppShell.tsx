@@ -8,6 +8,7 @@ const TITLE_BY_PATH: Record<string, string> = {
   "/resumes": "简历库",
   "/talents": "人才库",
   "/jobs": "岗位",
+  "/demands": "需求管理",
   "/interviews": "面试",
   "/question-sets": "面试题集",
   "/reports": "报告",
