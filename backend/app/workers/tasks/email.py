@@ -38,7 +38,6 @@ from app.infra.invite_tokens import hash_invite_token
 from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.integrations.email.smtp_sender import SMTPSendError, send_email
 from app.services.email_templates import recruitment_contact_values, render_template
-from app.services.offer_delivery import prepare_offer_document
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -279,7 +278,7 @@ def send_invite_email(
     max_retries=0,
 )
 def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
-    """生成 Offer PDF 并发送邮件；只有 SMTP 成功后才进入 sent。"""
+    """按 HR 已确认的邮件快照发送 Offer；只有 SMTP 成功后才进入 sent。"""
     db = SessionLocal()
     try:
         offer = db.get(Offer, offer_id)
@@ -303,6 +302,8 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
             db.commit()
             return {"ok": False, "reason": reason, "error": message}
 
+        if not offer.subject_snapshot or not offer.text_snapshot:
+            return fail("preview_missing", "Offer 邮件预览不存在，请重新预览后确认发送")
         smtp = get_active_account(db, offer.tenant_id, offer.created_by)
         if smtp is None:
             return fail("smtp_not_configured", "Offer 创建人未配置或未启用个人 SMTP")
@@ -310,9 +311,8 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
         if cfg is None:
             return fail("decrypt_failed", "SMTP 密码无法解密，请重新保存 SMTP 配置")
         try:
-            pdf = prepare_offer_document(db, offer, smtp=smtp)
-            db.commit()
-            attachments = [("Offer.pdf", pdf, "application/pdf")]
+            # 发送时严格使用 HR 预览并确认过的快照，不因 SMTP 配置或重试重新渲染内容。
+            attachments: list[tuple[str, bytes, str]] = []
             if offer.attachment_storage_key:
                 try:
                     attachment_data = asyncio.run(
@@ -332,8 +332,8 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
             send_email(
                 cfg,
                 to=offer.recipient_email or "",
-                subject=offer.subject_snapshot or "录用通知",
-                text=offer.text_snapshot or "",
+                subject=offer.subject_snapshot,
+                text=offer.text_snapshot,
                 html=offer.html_snapshot,
                 attachments=attachments,
             )

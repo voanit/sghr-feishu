@@ -56,6 +56,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
+from app.api.smtp import get_active_account
 from app.domain.models import (
     Candidate,
     InterviewRound,
@@ -70,7 +71,7 @@ from app.domain.models import (
 from app.infra.db import get_db
 from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.services.audit import write_audit
-from app.services.offer_delivery import prepare_offer_document
+from app.services.offer_delivery import prepare_offer_email
 from app.services.permissions import (
     PERM_VIEW_REPORTS,
     PERM_WRITE_RESUMES,
@@ -1209,7 +1210,7 @@ def prepare_offer(
     db: Session = Depends(get_db),
     current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
-    """生成 Offer 邮件快照和 PDF，供 HR 发送前预览。"""
+    """生成 Offer 邮件快照，供 HR 发送前预览。"""
     offer = db.get(Offer, offer_id)
     if not offer or offer.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
@@ -1220,7 +1221,12 @@ def prepare_offer(
     if candidate:
         ensure_can_see(get_org_scope(db, current), candidate.org_unit_id)
     try:
-        prepare_offer_document(db, offer, smtp=None)
+        prepare_offer_email(
+            db,
+            offer,
+            # 预览必须使用 Offer 发起人的发件账号，保证模板中的联系人与最终发信一致。
+            smtp=get_active_account(db, offer.tenant_id, offer.created_by),
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     db.commit()
@@ -1246,8 +1252,8 @@ def send_offer(
         raise HTTPException(409, "Offer 邮件正在发送")
     if offer.delivery_status == "sent":
         raise HTTPException(409, "Offer 邮件已经发送成功")
-    if not offer.subject_snapshot or not offer.text_snapshot or not offer.offer_letter_storage_key:
-        raise HTTPException(409, "请先生成并预览 Offer 后再确认发送")
+    if not offer.subject_snapshot or not offer.text_snapshot:
+        raise HTTPException(409, "请先生成并预览 Offer 邮件后再确认发送")
     offer.delivery_status = "queued"
     offer.delivery_error = None
     db.commit()

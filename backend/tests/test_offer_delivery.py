@@ -1,4 +1,4 @@
-"""Offer PDF、SMTP 发送和候选人响应闭环测试。
+"""Offer 邮件、专属附件和候选人响应闭环测试。
 
 测试运行在调用方提供的独立数据库，SMTP 始终 monkeypatch，不发送真实邮件。
 """
@@ -131,28 +131,49 @@ def _create_offer(client, token, candidate, job):
     return response.json()
 
 
-def test_offer_prepare_generates_pdf(client, context, db_session):
-    _tenant, _admin, candidate, job, token = context
+def test_offer_prepare_generates_email_snapshot_without_pdf(client, context, db_session):
+    tenant, _admin, candidate, job, token = context
     offer = _create_offer(client, token, candidate, job)
     prepared = client.post(
         f"/api/offers/{offer['id']}/prepare",
         headers={"Authorization": f"Bearer {token}"},
     )
     assert prepared.status_code == 200, prepared.text
-    assert prepared.json()["has_pdf"] is True
+    assert prepared.json()["has_pdf"] is False
     assert prepared.json()["delivery_status"] == "ready"
-
-    pdf = client.get(
+    assert prepared.json()["subject_snapshot"]
+    assert prepared.json()["text_snapshot"]
+    assert prepared.json()["html_snapshot"]
+    assert client.get(
         f"/api/offers/{offer['id']}/pdf",
         headers={"Authorization": f"Bearer {token}"},
-    )
-    assert pdf.status_code == 200
-    assert pdf.content.startswith(b"%PDF")
+    ).status_code == 404
     db_session.expire_all()
     row = db_session.get(Offer, offer["id"])
     assert row is not None
-    assert row.offer_letter_sha256
+    assert row.offer_letter_storage_key is None
+    assert row.offer_letter_sha256 is None
     assert decrypt(row.response_token_encrypted or "")
+
+    db_session.add(
+        EmailTemplate(
+            tenant_id=tenant.id,
+            kind="offer",
+            subject_template="专属录用通知 - {{candidate_name}}",
+            text_template="{{candidate_name}}，岗位：{{job_title}}，发件人：{{sender_name}}",
+            html_template="<p>{{candidate_name}}，岗位：<b>{{job_title}}</b></p>",
+        )
+    )
+    db_session.commit()
+    custom_preview = client.post(
+        f"/api/offers/{offer['id']}/prepare",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert custom_preview.status_code == 200, custom_preview.text
+    assert custom_preview.json()["subject_snapshot"] == "专属录用通知 - 候选人甲"
+    assert "发件人：测试招聘组" in custom_preview.json()["text_snapshot"]
+    assert custom_preview.json()["html_snapshot"] == "<p>候选人甲，岗位：<b>Python工程师</b></p>"
+    assert custom_preview.json()["has_pdf"] is False
 
 
 def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_session):
@@ -194,12 +215,16 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
     assert response.json()["delivery_status"] == "sent"
     assert len(sent) == 1
     assert sent[0]["to"] == "candidate@example.com"
-    assert sent[0]["attachments"][0][1].startswith(b"%PDF")
-    assert sent[0]["attachments"][1] == (
-        "候选人甲-入职材料.pdf",
-        b"candidate-specific",
-        "application/pdf",
-    )
+    assert sent[0]["attachments"] == [
+        (
+            "候选人甲-入职材料.pdf",
+            b"candidate-specific",
+            "application/pdf",
+        )
+    ]
+    assert sent[0]["subject"] == prepared.json()["subject_snapshot"]
+    assert sent[0]["text"] == prepared.json()["text_snapshot"]
+    assert sent[0]["html"] == prepared.json()["html_snapshot"]
     assert "联系人：陈老师" in sent[0]["text"]
     assert "联系电话：13800138003" in sent[0]["text"]
     assert "拾光文化是云鹏之道集团重点布局的子公司" in sent[0]["text"]

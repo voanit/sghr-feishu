@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { Briefcase, CalendarDays, CheckCircle2, MapPin, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,8 +21,9 @@ type PublicOffer = {
 
 export function OfferResponse() {
   const { token = "" } = useParams<{ token: string }>();
+  const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState("");
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ["public-offer", token],
     queryFn: () => fetchJSON<PublicOffer>(`/api/o/${token}`),
     retry: false,
@@ -33,7 +34,11 @@ export function OfferResponse() {
         method: "POST",
         body: JSON.stringify({ decision, note: feedback || null }),
       }),
-    onSuccess: () => refetch(),
+    onSuccess: (offer) => {
+      // 确认接口已返回最新状态，直接更新页面，避免依赖第二次请求才展示提交结果。
+      queryClient.setQueryData(["public-offer", token], offer);
+      setFeedback("");
+    },
   });
 
   return (
@@ -66,8 +71,8 @@ export function OfferResponse() {
                 <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={3} placeholder="可选：填写反馈或拒绝原因" className="rounded-lg border border-[var(--color-border-subtle)] px-3 py-2 text-sm" />
                 {decide.error && <div className="text-sm text-[var(--color-danger)]">{decide.error instanceof ApiError ? decide.error.message : "提交失败"}</div>}
                 <div className="flex justify-end gap-3">
-                  <Button variant="secondary" onClick={() => decide.mutate("rejected")} disabled={decide.isPending}><XCircle className="h-4 w-4" />拒绝</Button>
-                  <Button onClick={() => decide.mutate("accepted")} disabled={decide.isPending}><CheckCircle2 className="h-4 w-4" />接受 Offer</Button>
+                  <Button variant="secondary" onClick={() => decide.mutate("rejected")} disabled={decide.isPending}><XCircle className="h-4 w-4" />{decide.isPending && decide.variables === "rejected" ? "提交中…" : "拒绝"}</Button>
+                  <Button onClick={() => decide.mutate("accepted")} disabled={decide.isPending}><CheckCircle2 className="h-4 w-4" />{decide.isPending && decide.variables === "accepted" ? "提交中…" : "接受 Offer"}</Button>
                 </div>
               </>
             ) : (

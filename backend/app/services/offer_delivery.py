@@ -1,18 +1,14 @@
-"""Offer 内容快照、PDF 与候选人确认链接生成。"""
+"""Offer 邮件快照与候选人确认链接生成。"""
 from __future__ import annotations
 
-import asyncio
-import hashlib
 from datetime import UTC, datetime, timedelta
 
-import fitz
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.domain.models import Candidate, Job, Offer, SMTPAccount, Tenant
 from app.infra.crypto import decrypt, encrypt
 from app.infra.invite_tokens import generate_invite_token, hash_invite_token
-from app.infra.storage import build_object_store
 from app.services.email_templates import recruitment_contact_values, render_template
 
 
@@ -24,14 +20,14 @@ def public_origin() -> str:
     return "http://localhost"
 
 
-def prepare_offer_document(
+def prepare_offer_email(
     db: Session,
     offer: Offer,
     *,
     smtp: SMTPAccount | None,
     expires_in_days: int = 7,
-) -> bytes:
-    """生成确认凭据、邮件快照与 PDF，并把 PDF 原子写入对象存储。"""
+) -> None:
+    """生成确认凭据和邮件快照，供 HR 预览后原样发送。"""
     candidate = db.get(Candidate, offer.candidate_id)
     job = db.get(Job, offer.job_id)
     tenant = db.get(Tenant, offer.tenant_id)
@@ -74,15 +70,8 @@ def prepare_offer_document(
     offer.subject_snapshot = rendered.subject
     offer.text_snapshot = rendered.text
     offer.html_snapshot = rendered.html
-
-    pdf = _build_pdf(tenant.name, values)
-    key = f"offers/{offer.tenant_id}/{offer.id}.pdf"
-    asyncio.run(build_object_store().put(key, pdf, "application/pdf"))
-    offer.offer_letter_storage_key = key
-    offer.offer_letter_sha256 = hashlib.sha256(pdf).hexdigest()
     offer.delivery_status = "ready"
     offer.delivery_error = None
-    return pdf
 
 
 def current_response_token(offer: Offer) -> str | None:
@@ -90,44 +79,3 @@ def current_response_token(offer: Offer) -> str | None:
     if not token or hash_invite_token(token) != offer.response_token_hash:
         return None
     return token
-
-
-def _build_pdf(company_name: str, values: dict[str, object]) -> bytes:
-    """使用 PyMuPDF 内置简体中文字体生成单页 Offer PDF，不访问外网。"""
-    document = fitz.open()
-    page = document.new_page(width=595, height=842)
-    font = "china-s"
-    page.insert_text((54, 66), "录用通知书", fontsize=22, fontname=font, color=(0.06, 0.07, 0.08))
-    page.insert_text((54, 94), company_name, fontsize=11, fontname=font, color=(0.35, 0.38, 0.42))
-    lines = [
-        f"尊敬的 {values['candidate_name']}：",
-        "",
-        f"我们诚挚邀请你加入，担任「{values['job_title']}」。",
-        "",
-        f"薪酬：{values['salary']}",
-        f"入职日期：{values['start_date']}",
-        f"工作地点：{values['work_location']}",
-        f"试用期：{values['probation']}",
-        "",
-        str(values.get("note") or ""),
-        "",
-        f"请在 {values['expires_at']} 前通过邮件中的安全链接确认。",
-        "",
-        f"{values['sender_name']}",
-        datetime.now(UTC).strftime("%Y-%m-%d"),
-    ]
-    y = 135
-    for raw in lines:
-        for line in _wrap_text(raw, 34):
-            page.insert_text((54, y), line, fontsize=12, fontname=font, color=(0.12, 0.14, 0.16))
-            y += 25
-        if not raw:
-            y += 5
-    page.draw_line((54, 112), (541, 112), color=(0.85, 0.86, 0.88), width=0.8)
-    return document.tobytes(garbage=4, deflate=True)
-
-
-def _wrap_text(text: str, width: int) -> list[str]:
-    if not text:
-        return [""]
-    return [text[index : index + width] for index in range(0, len(text), width)]

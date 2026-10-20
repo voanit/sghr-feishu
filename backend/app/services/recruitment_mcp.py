@@ -29,7 +29,7 @@ from app.services.audit import write_audit
 from app.services.email_templates import recruitment_contact_values, render_template
 from app.services.offer_delivery import (
     current_response_token,
-    prepare_offer_document,
+    prepare_offer_email,
     public_origin,
 )
 from app.services.permissions import (
@@ -875,7 +875,12 @@ def preview_offer(db: Session, current: User, offer_id: str) -> dict[str, Any]:
     if offer.status != "draft" or offer.delivery_status in ("queued", "sending", "sent"):
         raise HTTPException(status.HTTP_409_CONFLICT, "Offer 已进入发送流程，不能重新预览")
     try:
-        prepare_offer_document(db, offer, smtp=None)
+        prepare_offer_email(
+            db,
+            offer,
+            # MCP 代操作时也沿用 Offer 创建人的 SMTP，避免预览和实际发送不一致。
+            smtp=get_active_account(db, offer.tenant_id, offer.created_by),
+        )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     db.commit()

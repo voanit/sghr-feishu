@@ -31,7 +31,6 @@ import {
   ApiError,
   fetchJSON,
   downloadResumeFile,
-  openProtectedPdf,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cleanPersonName, formatBytes, formatRelative } from "@/lib/format";
@@ -2151,7 +2150,9 @@ function OffersCard({
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [createdOfferId, setCreatedOfferId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [emailPreview, setEmailPreview] = useState<Offer | null>(null);
+  const [emailPreviewId, setEmailPreviewId] = useState<string | null>(null);
+  // 预览和列表共用同一份 Offer，轮询返回发送结果时不会被旧弹窗状态覆盖。
+  const emailPreview = offers.find((offer) => offer.id === emailPreviewId) ?? null;
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
@@ -2169,6 +2170,27 @@ function OffersCard({
     setCreatedOfferId(null);
     setError(null);
   };
+  const updateOfferCache = (updated: Offer) => {
+    qc.setQueryData(
+      ["talent-offers", candidateId],
+      (current: Offer[] | undefined) =>
+        current?.some((offer) => offer.id === updated.id)
+          ? current.map((offer) => (offer.id === updated.id ? updated : offer))
+          : [updated, ...(current ?? [])],
+    );
+  };
+  const prepareOffer = useMutation({
+    mutationFn: ({ id }: { id: string; afterCreate?: boolean }) =>
+      fetchJSON<Offer>(`/api/offers/${id}/prepare`, { method: "POST" }),
+    onSuccess: (offer, variables) => {
+      updateOfferCache(offer);
+      setEmailPreviewId(offer.id);
+      setError(null);
+      refresh();
+      if (variables.afterCreate) finishCreate();
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件预览生成失败"),
+  });
   const uploadAttachment = useMutation({
     mutationFn: ({ id, file }: { id: string; file: File; closeAfterSuccess?: boolean }) => {
       const body = new FormData();
@@ -2178,10 +2200,13 @@ function OffersCard({
         body,
       });
     },
-    onSuccess: (_offer, variables) => {
+    onSuccess: (offer, variables) => {
+      updateOfferCache(offer);
       refresh();
-      if (variables.closeAfterSuccess) finishCreate();
-      else setError(null);
+      if (variables.closeAfterSuccess) {
+        setAttachmentFile(null);
+        prepareOffer.mutate({ id: offer.id, afterCreate: true });
+      } else setError(null);
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : "上传邮件附件失败"),
   });
@@ -2201,24 +2226,15 @@ function OffersCard({
         }),
       }),
     onSuccess: (offer) => {
+      updateOfferCache(offer);
+      setCreatedOfferId(offer.id);
       if (attachmentFile) {
-        setCreatedOfferId(offer.id);
         uploadAttachment.mutate({ id: offer.id, file: attachmentFile, closeAfterSuccess: true });
       } else {
-        finishCreate();
+        prepareOffer.mutate({ id: offer.id, afterCreate: true });
       }
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : "创建 Offer 失败"),
-  });
-  const prepareOffer = useMutation({
-    mutationFn: (id: string) =>
-      fetchJSON<Offer>(`/api/offers/${id}/prepare`, { method: "POST" }),
-    onSuccess: (offer) => {
-      setEmailPreview(offer);
-      setError(null);
-      refresh();
-    },
-    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件预览生成失败"),
   });
   const sendOffer = useMutation({
     mutationFn: (id: string) =>
@@ -2226,14 +2242,18 @@ function OffersCard({
         method: "POST",
         body: JSON.stringify({ confirmation: "确认发送" }),
       }),
-    onSuccess: () => {
-      setEmailPreview(null);
+    onSuccess: (offer) => {
+      updateOfferCache(offer);
+      setEmailPreviewId(offer.id);
       setError(null);
       refresh();
     },
-    onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件发送失败"),
+    onError: (e) => {
+      setError(e instanceof ApiError ? e.message : "Offer 邮件发送失败");
+      refresh();
+    },
   });
-  const offerActionPending = createOffer.isPending || uploadAttachment.isPending;
+  const offerActionPending = createOffer.isPending || uploadAttachment.isPending || prepareOffer.isPending;
   const openOfferForm = () => {
     setJobId(jobs[0]?.id ?? "");
     setSalary("");
@@ -2259,7 +2279,7 @@ function OffersCard({
   return (
     <Section icon={ClipboardList} title="Offer">
       {offers.length === 0 ? (
-        <Empty icon={ClipboardList} title="还没有 Offer" description="填写内容、生成 PDF 并通过邮件真实发送" />
+        <Empty icon={ClipboardList} title="还没有 Offer" description="填写内容、预览邮件并通过邮件真实发送" />
       ) : (
         <ul className="flex flex-col gap-2">
           {offers.map((offer) => (
@@ -2273,22 +2293,9 @@ function OffersCard({
                   <span className="text-[12px] text-[var(--color-text-secondary)] font-body">邮件附件：{offer.attachment_file_name}{offer.attachment_size ? ` · ${formatBytes(offer.attachment_size)}` : ""}</span>
                 )}
                 <span className={`text-[12px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
-                  {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.delivery_status === "ready" ? "邮件已预览，待确认发送" : offer.has_pdf ? "PDF 已生成，待预览" : "草稿，尚未生成 PDF"}
+                  {offer.delivery_status === "sent" ? (offer.status === "sent" ? "邮件已发送，等待候选人确认" : `邮件已发送，${OFFER_STATUS_LABEL[offer.status] ?? offer.status}`) : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.delivery_status === "ready" ? "邮件已预览，待确认发送" : "草稿，尚未生成邮件预览"}
                 </span>
               </div>
-              {offer.has_pdf && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    openProtectedPdf(`/api/offers/${offer.id}/pdf`, "Offer PDF").catch(
-                      (e) => setError(e instanceof ApiError ? e.message : "打开 PDF 失败"),
-                    )
-                  }
-                  className="text-[12px] text-[var(--color-text-secondary)] hover:underline"
-                >
-                  查看 PDF
-                </button>
-              )}
               {canWrite && offer.status === "draft" && !["queued", "sending", "sent"].includes(offer.delivery_status) && (
                 <label className="cursor-pointer text-[12px] text-[var(--color-text-secondary)] hover:underline">
                   <input
@@ -2313,7 +2320,7 @@ function OffersCard({
               {canWrite && offer.status === "draft" && !["queued", "sending"].includes(offer.delivery_status) && (
                 <button
                   type="button"
-                  onClick={() => prepareOffer.mutate(offer.id)}
+                  onClick={() => prepareOffer.mutate({ id: offer.id })}
                   disabled={prepareOffer.isPending}
                   className="text-[12px] text-[var(--color-success)] hover:underline disabled:opacity-50"
                 >
@@ -2324,13 +2331,13 @@ function OffersCard({
           ))}
         </ul>
       )}
-      {error && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{error}</div>}
+      {error && !open && !emailPreview && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{error}</div>}
       {canWrite && (
         <Button variant="secondary" onClick={openOfferForm} className="self-start">
           <Plus className="w-4 h-4" />发起 Offer
         </Button>
       )}
-      <Modal open={open} onClose={closeOfferForm} title="发起 Offer" description="创建草稿后可生成 PDF 预览并发送邮件">
+      <Modal open={open} onClose={closeOfferForm} title="发起 Offer" description="创建草稿后将自动打开邮件模板预览">
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">岗位</span><select value={jobId} onChange={(e) => setJobId(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm">{jobs.map((job) => <option key={job.id} value={job.id}>{job.title ?? "未知岗位"}</option>)}</select></label>
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">薪酬</span><input value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="如：15K/月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
@@ -2340,15 +2347,31 @@ function OffersCard({
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">补充说明</span><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件（可选，单个不超过 20 MB）</span><input type="file" onChange={(e) => { const file = e.target.files?.[0] ?? null; if (file && file.size > OFFER_ATTACHMENT_MAX_BYTES) { e.currentTarget.value = ""; setAttachmentFile(null); setError("附件超过 20 MB 限制，请选择更小的文件"); return; } setError(null); setAttachmentFile(file); }} className="text-sm" />{attachmentFile && <span className="text-[12px] text-[var(--color-text-tertiary)]">已选择：{attachmentFile.name} · {formatBytes(attachmentFile.size)}</span>}{createdOfferId && <span className="text-[12px] text-[var(--color-warning-text)]">Offer 草稿已创建，附件上传失败时可重新选择后重试。</span>}</label>
-          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={closeOfferForm}>取消</Button><Button onClick={() => createdOfferId && attachmentFile ? uploadAttachment.mutate({ id: createdOfferId, file: attachmentFile }) : createOffer.mutate()} disabled={!jobId || !salary.trim() || !recipientEmail.trim() || offerActionPending}>{uploadAttachment.isPending ? "上传中…" : createOffer.isPending ? "创建中…" : createdOfferId ? "重新上传附件" : "创建草稿"}</Button></div>
+          {error && <div role="alert" className="col-span-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{error}</div>}
+          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={closeOfferForm} disabled={offerActionPending}>取消</Button><Button onClick={() => { if (createdOfferId && attachmentFile) { uploadAttachment.mutate({ id: createdOfferId, file: attachmentFile, closeAfterSuccess: true }); } else if (createdOfferId) { prepareOffer.mutate({ id: createdOfferId, afterCreate: true }); } else { createOffer.mutate(); } }} disabled={(!createdOfferId && (!jobId || !salary.trim() || !recipientEmail.trim())) || offerActionPending}>{uploadAttachment.isPending ? "上传中…" : prepareOffer.isPending ? "生成预览中…" : createOffer.isPending ? "创建中…" : createdOfferId && attachmentFile ? "重新上传附件" : createdOfferId ? "重新生成预览" : "创建草稿"}</Button></div>
         </div>
       </Modal>
       <Modal
         open={!!emailPreview}
-        onClose={() => setEmailPreview(null)}
-        title="确认发送 Offer 邮件"
-        description={emailPreview ? `请确认发送至 ${emailPreview.recipient_email ?? "未填写邮箱"}；只有点击“确认发送”才会提交邮件任务。` : undefined}
+        onClose={() => setEmailPreviewId(null)}
+        title="Offer 邮件"
         width={760}
+        footer={emailPreview && (
+          <>
+            <Button variant="secondary" onClick={() => setEmailPreviewId(null)}>
+              {["queued", "sending", "sent"].includes(emailPreview.delivery_status) ? "关闭" : "稍后发送"}
+            </Button>
+            {emailPreview.status === "draft" && emailPreview.delivery_status !== "sent" && (
+              <Button
+                onClick={() => { setError(null); sendOffer.mutate(emailPreview.id); }}
+                disabled={sendOffer.isPending || ["queued", "sending"].includes(emailPreview.delivery_status)}
+              >
+                <Send className="h-4 w-4" />
+                {sendOffer.isPending ? "提交中…" : emailPreview.delivery_status === "queued" ? "等待发送…" : emailPreview.delivery_status === "sending" ? "发送中…" : emailPreview.delivery_status === "failed" ? "重新发送" : "确认发送"}
+              </Button>
+            )}
+          </>
+        )}
       >
         {emailPreview && (
           <div className="flex flex-col gap-3 pb-4">
@@ -2361,29 +2384,28 @@ function OffersCard({
               <div className="rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.subject_snapshot ?? "—"}</div>
             </div>
             <div className="flex flex-col gap-1">
-              <span className="text-[12px] text-[var(--color-text-secondary)]">邮件正文</span>
-              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-6 font-body">{emailPreview.text_snapshot ?? "—"}</pre>
-            </div>
-            <div className="flex flex-col gap-1">
               <span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件</span>
-              <div className="rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.has_attachment && emailPreview.attachment_file_name ? `${emailPreview.attachment_file_name}${emailPreview.attachment_size ? ` · ${formatBytes(emailPreview.attachment_size)}` : ""}` : "无（仅发送 Offer.pdf）"}</div>
+              <div className="break-words rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.has_attachment && emailPreview.attachment_file_name ? `${emailPreview.attachment_file_name}${emailPreview.attachment_size ? ` · ${formatBytes(emailPreview.attachment_size)}` : ""}` : "无附件"}</div>
             </div>
-            {emailPreview.html_snapshot && (
-              <details className="rounded-md border border-[var(--color-border-subtle)] px-3 py-2">
-                <summary className="cursor-pointer text-[12px] text-[var(--color-text-secondary)]">查看 HTML 内容</summary>
-                <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] leading-5">{emailPreview.html_snapshot}</pre>
-              </details>
+            {emailPreview.html_snapshot ? (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--color-text-secondary)]">模板预览</span>
+                <iframe
+                  sandbox=""
+                  srcDoc={emailPreview.html_snapshot}
+                  title="Offer 邮件模板预览"
+                  className="h-[360px] w-full shrink-0 rounded-md border border-[var(--color-border-subtle)] bg-white"
+                />
+              </div>
+            ) : (
+              <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-6 font-body">{emailPreview.text_snapshot ?? "—"}</pre>
+            )}
+            {["queued", "sending", "sent", "failed"].includes(emailPreview.delivery_status) && (
+              <div role="status" className={`rounded-lg px-3 py-2 text-sm ${emailPreview.delivery_status === "failed" ? "bg-[var(--color-danger-soft)] text-[var(--color-danger)]" : "bg-[var(--color-success-soft)] text-[var(--color-success)]"}`}>
+                {emailPreview.delivery_status === "queued" ? "邮件已提交，等待发送任务处理。" : emailPreview.delivery_status === "sending" ? "邮件发送中，请稍候。" : emailPreview.delivery_status === "sent" ? (emailPreview.status === "sent" ? "邮件已发送，等待候选人确认。" : `邮件已发送，${OFFER_STATUS_LABEL[emailPreview.status] ?? emailPreview.status}。`) : emailPreview.delivery_status === "failed" ? `发送失败：${emailPreview.delivery_error ?? "未知错误"}` : ""}
+              </div>
             )}
             {error && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{error}</div>}
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setEmailPreview(null)}>稍后发送</Button>
-              <Button
-                onClick={() => sendOffer.mutate(emailPreview.id)}
-                disabled={sendOffer.isPending}
-              >
-                {sendOffer.isPending ? "提交中…" : "确认发送"}
-              </Button>
-            </div>
           </div>
         )}
       </Modal>

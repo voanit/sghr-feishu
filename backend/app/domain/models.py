@@ -1505,8 +1505,8 @@ class Offer(Base):
     - ''rejected''  候选人拒绝
     - ''expired''   过期
 
-    ``salary`` 存文本(如 "30-50K")。``offer_letter_storage_key`` 指向生成的
-    Offer 文件(对象存储)。AI 生成邮件由 P3 接 LLM,但状态机 / UI 先行。
+    ``salary`` 存文本(如 "30-50K")。旧版 ``offer_letter_storage_key`` 字段仅为
+    历史数据兼容保留；当前流程不自动生成 Offer PDF，邮件附件由 HR 按候选人上传。
     """
 
     __tablename__ = "offers"

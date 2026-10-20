@@ -347,7 +347,7 @@ def test_email_preview_requires_explicit_confirmation_and_is_idempotent(monkeypa
             offer.html_snapshot = f"<a href='http://localhost/o/{offer_token}'>查看</a>"
             offer.delivery_status = "ready"
 
-        monkeypatch.setattr("app.services.recruitment_mcp.prepare_offer_document", prepare_preview)
+        monkeypatch.setattr("app.services.recruitment_mcp.prepare_offer_email", prepare_preview)
         offer_preview = preview_offer(db, context.hr, context.offer.id)
         assert "<Offer确认链接>" in offer_preview["text"]
         assert offer_token not in offer_preview["html"]
