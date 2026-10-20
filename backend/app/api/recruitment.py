@@ -32,10 +32,24 @@
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -85,6 +99,8 @@ _ROUND_STATUSES = (
     "cancelled",
 )
 _OFFER_STATUSES = ("draft", "sent", "accepted", "rejected", "expired")
+_OFFER_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+_OFFER_ATTACHMENT_FILENAME_MAX_LENGTH = 512
 
 
 # ---------------------------- 工具 ----------------------------
@@ -963,6 +979,10 @@ class OfferOut(BaseModel):
     html_snapshot: str | None
     response_note: str | None
     has_pdf: bool
+    has_attachment: bool
+    attachment_file_name: str | None
+    attachment_content_type: str | None
+    attachment_size: int | None
     delivery_status: str
     delivery_error: str | None
     delivery_attempts: int
@@ -999,6 +1019,10 @@ def _offer_out(o: Offer) -> OfferOut:
         html_snapshot=o.html_snapshot,
         response_note=o.response_note,
         has_pdf=bool(o.offer_letter_storage_key),
+        has_attachment=bool(o.attachment_storage_key),
+        attachment_file_name=o.attachment_file_name,
+        attachment_content_type=o.attachment_content_type,
+        attachment_size=o.attachment_size,
         delivery_status=o.delivery_status,
         delivery_error=o.delivery_error,
         delivery_attempts=o.delivery_attempts,
@@ -1050,6 +1074,68 @@ def create_offer(
     db.commit()
     db.refresh(o)
     return _offer_out(o)
+
+
+def _clean_attachment_filename(filename: str | None) -> str:
+    """清理上传文件名，保留展示名称并阻断路径和控制字符。"""
+    name = Path(filename or "附件").name
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    return name[:_OFFER_ATTACHMENT_FILENAME_MAX_LENGTH] or "附件"
+
+
+def _attachment_storage_suffix(filename: str) -> str:
+    suffix = Path(filename).suffix.lower()
+    return suffix if re.fullmatch(r"\.[a-z0-9]{1,10}", suffix) else ""
+
+
+@router.post("/offers/{offer_id}/attachment", response_model=OfferOut)
+async def upload_offer_attachment(
+    offer_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
+) -> OfferOut:
+    """保存当前 Offer 的专属邮件附件；草稿阶段允许替换，发送后禁止修改。"""
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if offer.status != "draft" or offer.delivery_status in ("queued", "sending", "sent"):
+        raise HTTPException(409, "Offer 已进入发送流程，不能修改邮件附件")
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "附件文件为空")
+    if len(data) > _OFFER_ATTACHMENT_MAX_BYTES:
+        raise HTTPException(413, "附件超过 20 MB 限制")
+
+    file_name = _clean_attachment_filename(file.filename)
+    content_type = (file.content_type or "application/octet-stream")[:128]
+    storage_key = (
+        f"offers/{offer.tenant_id}/{offer.id}/attachments/"
+        f"{uuid.uuid4().hex}{_attachment_storage_suffix(file_name)}"
+    )
+    store = build_object_store()
+    await store.put(storage_key, data, content_type=content_type)
+    old_key = offer.attachment_storage_key
+    offer.attachment_storage_key = storage_key
+    offer.attachment_file_name = file_name
+    offer.attachment_content_type = content_type
+    offer.attachment_size = len(data)
+    offer.updated_at = _utcnow_naive()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        await store.delete(storage_key)
+        raise
+    if old_key and old_key != storage_key:
+        try:
+            await store.delete(old_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("删除旧 Offer 附件失败 offer=%s key=%s err=%s", offer.id, old_key, exc)
+    db.refresh(offer)
+    return _offer_out(offer)
 
 
 @router.get("/offers", response_model=list[OfferOut])
@@ -1217,6 +1303,34 @@ async def download_offer_pdf(
     )
 
 
+@router.get("/offers/{offer_id}/attachment")
+async def download_offer_attachment(
+    offer_id: str,
+    db: Session = Depends(get_db),
+    current: User = Depends(require_permission(PERM_VIEW_REPORTS)),
+) -> Response:
+    offer = db.get(Offer, offer_id)
+    if not offer or offer.tenant_id != current.tenant_id:
+        raise HTTPException(404, "Offer 不存在")
+    _ensure_offer_visible(db, current, offer)
+    if not offer.attachment_storage_key or not offer.attachment_file_name:
+        raise HTTPException(404, "Offer 附件尚未上传")
+    try:
+        data = await build_object_store().get(offer.attachment_storage_key)
+    except ObjectNotFoundError as exc:
+        raise HTTPException(404, "Offer 附件文件不存在") from exc
+    encoded_name = quote(offer.attachment_file_name, safe="")
+    return Response(
+        data,
+        media_type=offer.attachment_content_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="attachment"; filename*=UTF-8\'\'{encoded_name}'
+            )
+        },
+    )
+
+
 @router.get("/offers/{offer_id}", response_model=OfferOut)
 def get_offer(
     offer_id: str,
@@ -1231,7 +1345,7 @@ def get_offer(
 
 
 @router.delete("/offers/{offer_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_offer(
+async def delete_offer(
     offer_id: str,
     db: Session = Depends(get_db),
     current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
@@ -1242,8 +1356,15 @@ def delete_offer(
     _ensure_offer_visible(db, current, o)
     if o.status != "draft" or o.delivery_status in ("queued", "sending", "sent"):
         raise HTTPException(409, "Offer 已进入发送流程，不能删除")
+    # 删除草稿后清理该 Offer 专属附件，避免对象存储残留不可见文件。
+    attachment_key = o.attachment_storage_key
     db.delete(o)
     db.commit()
+    if attachment_key:
+        try:
+            await build_object_store().delete(attachment_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("删除 Offer 附件失败 offer=%s key=%s err=%s", offer_id, attachment_key, exc)
 
 
 # ---------------------------- 环节流水 + 看板 ----------------------------

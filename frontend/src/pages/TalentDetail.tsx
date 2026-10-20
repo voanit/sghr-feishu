@@ -34,7 +34,7 @@ import {
   openProtectedPdf,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { cleanPersonName, formatRelative } from "@/lib/format";
+import { cleanPersonName, formatBytes, formatRelative } from "@/lib/format";
 import { PERM } from "@/lib/roles";
 import { STAGE_OPTIONS, stageBadgeClass, stageDotClass } from "@/lib/stage";
 
@@ -211,6 +211,10 @@ type Offer = {
   text_snapshot: string | null;
   html_snapshot: string | null;
   has_pdf: boolean;
+  has_attachment: boolean;
+  attachment_file_name: string | null;
+  attachment_content_type: string | null;
+  attachment_size: number | null;
   delivery_status: string;
   delivery_error: string | null;
   delivery_attempts: number;
@@ -220,6 +224,8 @@ type Offer = {
   created_at: string;
   updated_at: string;
 };
+
+const OFFER_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 
 const ROUND_STAGE_LABEL: Record<string, string> = {
   initial: "初试",
@@ -2142,6 +2148,8 @@ function OffersCard({
   const [probation, setProbation] = useState("");
   const [recipientEmail, setRecipientEmail] = useState(candidateEmail ?? "");
   const [note, setNote] = useState("");
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [createdOfferId, setCreatedOfferId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [emailPreview, setEmailPreview] = useState<Offer | null>(null);
 
@@ -2149,6 +2157,34 @@ function OffersCard({
     qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
     qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
   };
+  const finishCreate = () => {
+    refresh();
+    setOpen(false);
+    setSalary("");
+    setStartDate("");
+    setWorkLocation("");
+    setProbation("");
+    setNote("");
+    setAttachmentFile(null);
+    setCreatedOfferId(null);
+    setError(null);
+  };
+  const uploadAttachment = useMutation({
+    mutationFn: ({ id, file }: { id: string; file: File; closeAfterSuccess?: boolean }) => {
+      const body = new FormData();
+      body.append("file", file);
+      return fetchJSON<Offer>(`/api/offers/${id}/attachment`, {
+        method: "POST",
+        body,
+      });
+    },
+    onSuccess: (_offer, variables) => {
+      refresh();
+      if (variables.closeAfterSuccess) finishCreate();
+      else setError(null);
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "上传邮件附件失败"),
+  });
   const createOffer = useMutation({
     mutationFn: () =>
       fetchJSON<Offer>("/api/offers", {
@@ -2164,15 +2200,13 @@ function OffersCard({
           note: note || null,
         }),
       }),
-    onSuccess: () => {
-      refresh();
-      setOpen(false);
-      setSalary("");
-      setStartDate("");
-      setWorkLocation("");
-      setProbation("");
-      setNote("");
-      setError(null);
+    onSuccess: (offer) => {
+      if (attachmentFile) {
+        setCreatedOfferId(offer.id);
+        uploadAttachment.mutate({ id: offer.id, file: attachmentFile, closeAfterSuccess: true });
+      } else {
+        finishCreate();
+      }
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : "创建 Offer 失败"),
   });
@@ -2199,6 +2233,28 @@ function OffersCard({
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : "Offer 邮件发送失败"),
   });
+  const offerActionPending = createOffer.isPending || uploadAttachment.isPending;
+  const openOfferForm = () => {
+    setJobId(jobs[0]?.id ?? "");
+    setSalary("");
+    setStartDate("");
+    setWorkLocation("");
+    setProbation("");
+    setRecipientEmail(candidateEmail ?? "");
+    setNote("");
+    setAttachmentFile(null);
+    setCreatedOfferId(null);
+    setError(null);
+    setOpen(true);
+  };
+  const closeOfferForm = () => {
+    if (offerActionPending) return;
+    if (createdOfferId) refresh();
+    setOpen(false);
+    setAttachmentFile(null);
+    setCreatedOfferId(null);
+    setError(null);
+  };
 
   return (
     <Section icon={ClipboardList} title="Offer">
@@ -2213,6 +2269,9 @@ function OffersCard({
               </span>
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
                 <span className="text-[13px] text-[var(--color-text-primary)] font-body">{offer.salary ?? "—"} · {offer.recipient_email ?? "未填写邮箱"}</span>
+                {offer.has_attachment && offer.attachment_file_name && (
+                  <span className="text-[12px] text-[var(--color-text-secondary)] font-body">邮件附件：{offer.attachment_file_name}{offer.attachment_size ? ` · ${formatBytes(offer.attachment_size)}` : ""}</span>
+                )}
                 <span className={`text-[12px] font-body ${offer.delivery_status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
                   {offer.delivery_status === "sent" ? "邮件已发送，等待候选人确认" : offer.delivery_status === "failed" ? `发送失败：${offer.delivery_error ?? "未知错误"}` : ["queued", "sending"].includes(offer.delivery_status) ? "邮件发送中" : offer.delivery_status === "ready" ? "邮件已预览，待确认发送" : offer.has_pdf ? "PDF 已生成，待预览" : "草稿，尚未生成 PDF"}
                 </span>
@@ -2230,6 +2289,27 @@ function OffersCard({
                   查看 PDF
                 </button>
               )}
+              {canWrite && offer.status === "draft" && !["queued", "sending", "sent"].includes(offer.delivery_status) && (
+                <label className="cursor-pointer text-[12px] text-[var(--color-text-secondary)] hover:underline">
+                  <input
+                    type="file"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.currentTarget.value = "";
+                      if (!file) return;
+                      if (file.size > OFFER_ATTACHMENT_MAX_BYTES) {
+                        setError("附件超过 20 MB 限制，请选择更小的文件");
+                        return;
+                      }
+                      setError(null);
+                      uploadAttachment.mutate({ id: offer.id, file });
+                    }}
+                    disabled={uploadAttachment.isPending}
+                  />
+                  {offer.has_attachment ? "替换附件" : "上传附件"}
+                </label>
+              )}
               {canWrite && offer.status === "draft" && !["queued", "sending"].includes(offer.delivery_status) && (
                 <button
                   type="button"
@@ -2246,11 +2326,11 @@ function OffersCard({
       )}
       {error && <div className="rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] text-[var(--color-danger)]">{error}</div>}
       {canWrite && (
-        <Button variant="secondary" onClick={() => { setRecipientEmail(candidateEmail ?? ""); setOpen(true); }} className="self-start">
+        <Button variant="secondary" onClick={openOfferForm} className="self-start">
           <Plus className="w-4 h-4" />发起 Offer
         </Button>
       )}
-      <Modal open={open} onClose={() => setOpen(false)} title="发起 Offer" description="创建草稿后可生成 PDF 预览并发送邮件">
+      <Modal open={open} onClose={closeOfferForm} title="发起 Offer" description="创建草稿后可生成 PDF 预览并发送邮件">
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">岗位</span><select value={jobId} onChange={(e) => setJobId(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm">{jobs.map((job) => <option key={job.id} value={job.id}>{job.title ?? "未知岗位"}</option>)}</select></label>
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">薪酬</span><input value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="如：15K/月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
@@ -2259,7 +2339,8 @@ function OffersCard({
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">试用期</span><input value={probation} onChange={(e) => setProbation(e.target.value)} placeholder="如：3个月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">补充说明</span><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={() => setOpen(false)}>取消</Button><Button onClick={() => createOffer.mutate()} disabled={!jobId || !salary.trim() || !recipientEmail.trim() || createOffer.isPending}>{createOffer.isPending ? "创建中…" : "创建草稿"}</Button></div>
+          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件（可选，单个不超过 20 MB）</span><input type="file" onChange={(e) => { const file = e.target.files?.[0] ?? null; if (file && file.size > OFFER_ATTACHMENT_MAX_BYTES) { e.currentTarget.value = ""; setAttachmentFile(null); setError("附件超过 20 MB 限制，请选择更小的文件"); return; } setError(null); setAttachmentFile(file); }} className="text-sm" />{attachmentFile && <span className="text-[12px] text-[var(--color-text-tertiary)]">已选择：{attachmentFile.name} · {formatBytes(attachmentFile.size)}</span>}{createdOfferId && <span className="text-[12px] text-[var(--color-warning-text)]">Offer 草稿已创建，附件上传失败时可重新选择后重试。</span>}</label>
+          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={closeOfferForm}>取消</Button><Button onClick={() => createdOfferId && attachmentFile ? uploadAttachment.mutate({ id: createdOfferId, file: attachmentFile }) : createOffer.mutate()} disabled={!jobId || !salary.trim() || !recipientEmail.trim() || offerActionPending}>{uploadAttachment.isPending ? "上传中…" : createOffer.isPending ? "创建中…" : createdOfferId ? "重新上传附件" : "创建草稿"}</Button></div>
         </div>
       </Modal>
       <Modal
@@ -2282,6 +2363,10 @@ function OffersCard({
             <div className="flex flex-col gap-1">
               <span className="text-[12px] text-[var(--color-text-secondary)]">邮件正文</span>
               <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-6 font-body">{emailPreview.text_snapshot ?? "—"}</pre>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件</span>
+              <div className="rounded-md bg-[var(--color-bg-muted)] px-3 py-2 text-sm font-body">{emailPreview.has_attachment && emailPreview.attachment_file_name ? `${emailPreview.attachment_file_name}${emailPreview.attachment_size ? ` · ${formatBytes(emailPreview.attachment_size)}` : ""}` : "无（仅发送 Offer.pdf）"}</div>
             </div>
             {emailPreview.html_snapshot && (
               <details className="rounded-md border border-[var(--color-border-subtle)] px-3 py-2">

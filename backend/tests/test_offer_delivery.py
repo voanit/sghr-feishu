@@ -164,6 +164,14 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
     )
     assert contact.status_code == 200, contact.text
     offer = _create_offer(client, token, candidate, job)
+    attachment = client.post(
+        f"/api/offers/{offer['id']}/attachment",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("候选人甲-入职材料.pdf", b"candidate-specific", "application/pdf")},
+    )
+    assert attachment.status_code == 200, attachment.text
+    assert attachment.json()["has_attachment"] is True
+    assert attachment.json()["attachment_file_name"] == "候选人甲-入职材料.pdf"
     sent: list[dict] = []
     from app.workers.tasks import email as email_task
 
@@ -187,6 +195,11 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
     assert len(sent) == 1
     assert sent[0]["to"] == "candidate@example.com"
     assert sent[0]["attachments"][0][1].startswith(b"%PDF")
+    assert sent[0]["attachments"][1] == (
+        "候选人甲-入职材料.pdf",
+        b"candidate-specific",
+        "application/pdf",
+    )
     assert "联系人：陈老师" in sent[0]["text"]
     assert "联系电话：13800138003" in sent[0]["text"]
     assert "拾光文化是云鹏之道集团重点布局的子公司" in sent[0]["text"]

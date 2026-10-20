@@ -24,6 +24,7 @@ License 校验:本任务由业务流入队,不重复校验 license — 若 licen
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -34,6 +35,7 @@ from app.domain.models import Candidate, Interview, Job, Offer
 from app.infra.crypto import decrypt
 from app.infra.db import SessionLocal
 from app.infra.invite_tokens import hash_invite_token
+from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.integrations.email.smtp_sender import SMTPSendError, send_email
 from app.services.email_templates import recruitment_contact_values, render_template
 from app.services.offer_delivery import prepare_offer_document
@@ -310,13 +312,30 @@ def send_offer_email(self: Any, offer_id: str) -> dict[str, Any]:
         try:
             pdf = prepare_offer_document(db, offer, smtp=smtp)
             db.commit()
+            attachments = [("Offer.pdf", pdf, "application/pdf")]
+            if offer.attachment_storage_key:
+                try:
+                    attachment_data = asyncio.run(
+                        build_object_store().get(offer.attachment_storage_key)
+                    )
+                except ObjectNotFoundError as exc:
+                    raise ValueError("Offer 附件文件不存在，请重新上传") from exc
+                if not offer.attachment_file_name:
+                    raise ValueError("Offer 附件元数据不完整，请重新上传")
+                attachments.append(
+                    (
+                        offer.attachment_file_name,
+                        attachment_data,
+                        offer.attachment_content_type or "application/octet-stream",
+                    )
+                )
             send_email(
                 cfg,
                 to=offer.recipient_email or "",
                 subject=offer.subject_snapshot or "录用通知",
                 text=offer.text_snapshot or "",
                 html=offer.html_snapshot,
-                attachments=[("Offer.pdf", pdf, "application/pdf")],
+                attachments=attachments,
             )
         except (SMTPSendError, ValueError) as exc:
             smtp.last_status = "error"

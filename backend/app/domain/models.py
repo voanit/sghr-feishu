@@ -1537,6 +1537,11 @@ class Offer(Base):
     response_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     offer_letter_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     offer_letter_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # HR 为每个候选人上传的专属邮件附件；key 按 Offer 隔离，元数据用于预览和发信。
+    attachment_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    attachment_file_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    attachment_content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    attachment_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     subject_snapshot: Mapped[str | None] = mapped_column(String(256), nullable=True)
     text_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
     html_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
