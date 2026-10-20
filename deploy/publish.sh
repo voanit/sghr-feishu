@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 本地一键发布：有改动时提交当前分支，无改动时确认后续部署当前 HEAD；
-# 随后推送 origin，并通过 SSH 更新服务器后重建服务。
+# 本地一键发布：代码只在本地提交并推送；服务器只接收已推送的提交并重建服务。
+# 服务器工作区必须干净，发现人工改动时立即停止，不在服务器 stash、提交、合并或编辑源码。
 #
 # 用法:
 #   ./deploy/publish.sh "feat: 发布招聘工作台"
@@ -132,9 +132,10 @@ PUSHED_HEAD="$(git ls-remote --heads origin "refs/heads/${BRANCH}" | awk '{print
 [ "${PUSHED_HEAD}" = "${LOCAL_HEAD}" ] || \
   fail "推送后远端 ${BRANCH} 未指向 ${LOCAL_HEAD}"
 
-# Git bundle 只携带本次已推送的提交，服务器无需保存 GitHub 私有仓库凭据。
+# 完整 bundle 只用于把本地已推送的 Git 对象送到服务器，服务器无需保存 GitHub 私有仓库凭据。
+# 使用 --all 兼容本地浅仓库和服务器缺少中间对象的情况；部署目标仍严格校验为 LOCAL_HEAD。
 BUNDLE_FILE="$(mktemp -t freeaihr-publish.XXXXXX)"
-git bundle create "${BUNDLE_FILE}" "${BRANCH}"
+git bundle create "${BUNDLE_FILE}" --all
 git bundle verify "${BUNDLE_FILE}" >/dev/null
 
 echo
@@ -143,7 +144,8 @@ REMOTE_BUNDLE_UPLOADED=1
 scp -o BatchMode=yes -o ConnectTimeout=10 \
   "${BUNDLE_FILE}" "${SSH_TARGET}:${REMOTE_BUNDLE}"
 
-# 服务器端严格检查工作区并只做 fast-forward，避免覆盖人工改动或部署到错误版本。
+# 服务器端只读检查工作区，然后 fetch 并 fast-forward 到本地已推送的精确 SHA。
+# 任何服务器本地改动都直接停止，避免把服务器当开发工作区或覆盖人工文件。
 REMOTE_ARGS="$(shell_quote "${REMOTE_DIR}") $(shell_quote "${REMOTE_BUNDLE}") $(shell_quote "${BRANCH}") $(shell_quote "${LOCAL_HEAD}") $(shell_quote "${HEALTH_URL}") $(shell_quote "${PIP_INDEX}")"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "${SSH_TARGET}" \
   "bash -s -- ${REMOTE_ARGS}" <<'REMOTE_SCRIPT'
@@ -157,8 +159,9 @@ HEALTH_URL="$5"
 PIP_INDEX="$6"
 
 cd "${REMOTE_DIR}"
-[ -z "$(git status --porcelain)" ] || {
+[ -z "$(git status --porcelain --untracked-files=all)" ] || {
   echo "服务器工作区有未提交或未跟踪改动，已停止，避免覆盖服务器文件。" >&2
+  git status --short >&2
   exit 20
 }
 
@@ -170,6 +173,8 @@ else
 fi
 git merge --ff-only "refs/remotes/deploy/${BRANCH}"
 test "$(git rev-parse HEAD)" = "${EXPECTED_HEAD}"
+test "$(git symbolic-ref --short HEAD)" = "${BRANCH}"
+test -z "$(git status --porcelain --untracked-files=all)"
 
 cd "${REMOTE_DIR}/deploy"
 if [ -n "${PIP_INDEX}" ]; then
