@@ -10,12 +10,13 @@
 #   DEPLOY_SSH_TARGET   默认 root@101.201.232.190
 #   DEPLOY_REMOTE_DIR   默认 /root/freeaihr
 #   DEPLOY_HEALTH_URL   默认 http://127.0.0.1:6688/api/healthz
+#   DEPLOY_PUBLIC_BASE_URL  候选人邮件链接根地址，默认 http://101.201.232.190:6688
 #   FREEHIRE_PIP_INDEX  Python 镜像源，默认使用阿里云镜像
 
 set -Eeuo pipefail
 
 usage() {
-  sed -n '2,14p' "$0"
+  sed -n '2,15p' "$0"
 }
 
 fail() {
@@ -44,6 +45,7 @@ COMMIT_MESSAGE="${1:-}"
 SSH_TARGET="${2:-${DEPLOY_SSH_TARGET:-root@101.201.232.190}}"
 REMOTE_DIR="${3:-${DEPLOY_REMOTE_DIR:-/root/freeaihr}}"
 HEALTH_URL="${DEPLOY_HEALTH_URL:-http://127.0.0.1:6688/api/healthz}"
+PUBLIC_BASE_URL="${DEPLOY_PUBLIC_BASE_URL:-http://101.201.232.190:6688}"
 PIP_INDEX="${FREEHIRE_PIP_INDEX:-https://mirrors.aliyun.com/pypi/simple}"
 REMOTE_BUNDLE="/tmp/freeaihr-publish-$$.bundle"
 BUNDLE_FILE=""
@@ -88,6 +90,7 @@ echo "当前仓库：${REPO_ROOT}"
 echo "当前分支：${BRANCH}"
 echo "推送远端：${REMOTE_URL}"
 echo "部署目标：${SSH_TARGET}:${REMOTE_DIR}"
+echo "候选人邮件链接根地址：${PUBLIC_BASE_URL}"
 echo
 if [ -n "${STATUS}" ]; then
   echo "待提交文件："
@@ -146,7 +149,7 @@ scp -o BatchMode=yes -o ConnectTimeout=10 \
 
 # 服务器端只读检查工作区，然后 fetch 并 fast-forward 到本地已推送的精确 SHA。
 # 任何服务器本地改动都直接停止，避免把服务器当开发工作区或覆盖人工文件。
-REMOTE_ARGS="$(shell_quote "${REMOTE_DIR}") $(shell_quote "${REMOTE_BUNDLE}") $(shell_quote "${BRANCH}") $(shell_quote "${LOCAL_HEAD}") $(shell_quote "${HEALTH_URL}") $(shell_quote "${PIP_INDEX}")"
+REMOTE_ARGS="$(shell_quote "${REMOTE_DIR}") $(shell_quote "${REMOTE_BUNDLE}") $(shell_quote "${BRANCH}") $(shell_quote "${LOCAL_HEAD}") $(shell_quote "${HEALTH_URL}") $(shell_quote "${PIP_INDEX}") $(shell_quote "${PUBLIC_BASE_URL}")"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "${SSH_TARGET}" \
   "bash -s -- ${REMOTE_ARGS}" <<'REMOTE_SCRIPT'
 set -Eeuo pipefail
@@ -157,6 +160,8 @@ BRANCH="$3"
 EXPECTED_HEAD="$4"
 HEALTH_URL="$5"
 PIP_INDEX="$6"
+# 发布入口统一指定公网地址，避免示例配置为空时向候选人发送 localhost 链接。
+export PUBLIC_BASE_URL="$7"
 
 cd "${REMOTE_DIR}"
 [ -z "$(git status --porcelain --untracked-files=all)" ] || {
