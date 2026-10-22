@@ -185,6 +185,69 @@ def test_cross_tenant_isolation(db_session):
         _cleanup(db_session, a, b)
 
 
+def test_resume_job_association_updates_only_selected_resume(db_session):
+    tenant = _make_tenant(db_session, "resume-job")
+    other_tenant = _make_tenant(db_session, "resume-job-other")
+    hr = _make_user(db_session, tenant)
+    candidate = _make_candidate(db_session, tenant)
+    original_job = Job(tenant_id=tenant.id, title="原岗位", level="intermediate")
+    target_job = Job(tenant_id=tenant.id, title="目标岗位", level="intermediate")
+    foreign_job = Job(
+        tenant_id=other_tenant.id, title="其他租户岗位", level="intermediate"
+    )
+    db_session.add_all([original_job, target_job, foreign_job])
+    db_session.commit()
+    candidate.applied_job_id = original_job.id
+    selected_resume = Resume(
+        tenant_id=tenant.id,
+        candidate_id=candidate.id,
+        file_name="manual.pdf",
+        file_size=10,
+        file_mime="application/pdf",
+        storage_key="manual-key",
+        source="upload",
+        parse_status="done",
+    )
+    other_resume = Resume(
+        tenant_id=tenant.id,
+        candidate_id=candidate.id,
+        file_name="other.pdf",
+        file_size=10,
+        file_mime="application/pdf",
+        storage_key="other-key",
+        source="upload",
+        applied_job_id=original_job.id,
+        parse_status="done",
+    )
+    db_session.add_all([selected_resume, other_resume])
+    db_session.commit()
+
+    try:
+        client = TestClient(app)
+        response = client.patch(
+            f"/api/resumes/{selected_resume.id}",
+            headers=_hdr(hr),
+            json={"applied_job_id": target_job.id},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["applied_job_id"] == target_job.id
+        db_session.refresh(candidate)
+        db_session.refresh(other_resume)
+        assert candidate.applied_job_id == original_job.id
+        assert other_resume.applied_job_id == original_job.id
+
+        rejected = client.patch(
+            f"/api/resumes/{selected_resume.id}",
+            headers=_hdr(hr),
+            json={"applied_job_id": foreign_job.id},
+        )
+        assert rejected.status_code == 404
+        db_session.refresh(selected_resume)
+        assert selected_resume.applied_job_id == target_job.id
+    finally:
+        _cleanup(db_session, tenant, other_tenant)
+
+
 # ============ 列表与聚合 ============
 
 

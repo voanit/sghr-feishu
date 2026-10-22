@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.api._pagination import PageOut, apply_q_ilike, count_total, paginate_params
 from app.api.auth import get_current_user
 from app.api.license import require_within_quota
-from app.domain.models import Candidate, Resume, User
+from app.domain.models import Candidate, Job, Resume, User
 from app.infra.db import get_db
 from app.infra.storage import ObjectNotFoundError, build_object_store
 from app.services.audit import write_audit
@@ -424,7 +424,7 @@ def get_resume(
 
 
 class ResumePatch(BaseModel):
-    """手动补充候选人字段。
+    """手动补充候选人字段或更正单份简历的岗位关联。
 
     解析失败 / 缺联系信息时,HR 可在简历详情抽屉里手动填。
     所有字段都 optional:``None`` = 不动,空串 = 清空(参见
@@ -434,6 +434,7 @@ class ResumePatch(BaseModel):
     name: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=256)
     phone: str | None = Field(default=None, max_length=64)
+    applied_job_id: str | None = Field(default=None, max_length=36)
 
 
 @router.patch(
@@ -448,7 +449,7 @@ def patch_resume(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> ResumeDetailOut:
-    """手动补全候选人信息(姓名 / 邮箱 / 手机)。
+    """手动补全候选人信息,或只更新当前简历的真实岗位关联。
 
     设计:简历记录本身只挂在 candidate 上,联系信息其实属于 candidate 表。
     PATCH 简历语义即"更正这份简历对应的候选人",同时把 parsed_data 里的
@@ -486,6 +487,17 @@ def patch_resume(
         pd["phone"] = c.display_phone
     r.parsed_data = pd
 
+    if "applied_job_id" in body.model_fields_set:
+        if body.applied_job_id is None:
+            r.applied_job_id = None
+        else:
+            job = db.get(Job, body.applied_job_id)
+            if job is None or job.tenant_id != current.tenant_id:
+                raise HTTPException(404, "岗位不存在")
+            ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+            # 岗位归属保存在单份简历上,不覆盖候选人或其他简历的历史岗位。
+            r.applied_job_id = job.id
+
     write_audit(
         db,
         actor=current,
@@ -494,7 +506,14 @@ def patch_resume(
         action="update",
         detail={
             "candidate_id": c.id,
-            "fields": [k for k in ("name", "email", "phone") if getattr(body, k) is not None],
+            "fields": [
+                *[
+                    k
+                    for k in ("name", "email", "phone")
+                    if getattr(body, k) is not None
+                ],
+                *(["applied_job_id"] if "applied_job_id" in body.model_fields_set else []),
+            ],
         },
         request=request,
     )

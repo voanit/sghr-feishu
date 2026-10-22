@@ -81,6 +81,11 @@ type ResumeRow = {
   skills: string[];
 };
 
+type JobAssociationOption = {
+  id: string;
+  title: string;
+};
+
 type InterviewRow = {
   id: string;
   job_id: string;
@@ -319,6 +324,17 @@ export function TalentDetail() {
   const { data, isLoading, error } = useQuery<TalentDetail>({
     queryKey: ["talent", id],
     queryFn: () => fetchJSON<TalentDetail>(`/api/talents/${id}`),
+  });
+  const {
+    data: associationJobPage,
+    isLoading: associationJobsLoading,
+    isError: associationJobsError,
+  } = useQuery<{ items: JobAssociationOption[] }>({
+    queryKey: ["jobs", "resume-association"],
+    queryFn: () =>
+      fetchJSON<{ items: JobAssociationOption[] }>(
+        "/api/jobs/?limit=200&offset=0",
+      ),
   });
   const { data: timeline } = useQuery<TimelineEvent[]>({
     queryKey: ["talent-timeline", id],
@@ -724,6 +740,11 @@ export function TalentDetail() {
           </div>
           <ResumeVersionsContent
             resumes={c.resumes}
+            candidateId={c.id}
+            canSetStage={canSetStage}
+            jobs={associationJobPage?.items ?? []}
+            jobsLoading={associationJobsLoading}
+            jobsError={associationJobsError}
             dlId={dlId}
             dlErr={dlErr}
             onPreview={handlePreview}
@@ -785,17 +806,47 @@ export function TalentDetail() {
 
 function ResumeVersionsContent({
   resumes,
+  candidateId,
+  canSetStage,
+  jobs,
+  jobsLoading,
+  jobsError,
   dlId,
   dlErr,
   onPreview,
   onDownload,
 }: {
   resumes: ResumeRow[];
+  candidateId: string;
+  canSetStage: boolean;
+  jobs: JobAssociationOption[];
+  jobsLoading: boolean;
+  jobsError: boolean;
   dlId: string | null;
   dlErr: Record<string, string>;
   onPreview: (resume: ResumeRow) => Promise<void>;
   onDownload: (resume: ResumeRow) => Promise<void>;
 }) {
+  const qc = useQueryClient();
+  const [associationError, setAssociationError] = useState<string | null>(null);
+  const updateAssociation = useMutation({
+    mutationFn: ({ resumeId, jobId }: { resumeId: string; jobId: string | null }) =>
+      fetchJSON<ResumeRow>(`/api/resumes/${resumeId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ applied_job_id: jobId }),
+      }),
+    onMutate: () => setAssociationError(null),
+    onError: (error: unknown) =>
+      setAssociationError(
+        error instanceof ApiError ? error.message : "岗位关联更新失败",
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["talent", candidateId] });
+      void qc.invalidateQueries({ queryKey: ["talents"] });
+      void qc.invalidateQueries({ queryKey: ["resumes"] });
+    },
+  });
+
   if (resumes.length === 0) {
     return (
       <Empty
@@ -834,20 +885,66 @@ function ResumeVersionsContent({
             <span className="text-[12px] text-[var(--color-text-tertiary)]">
               投递 {formatRelative(r.delivery_at)} · 来源 {r.source_email ?? (r.source === "upload" ? "手动上传" : "历史数据未记录")} · {r.parse_status}
             </span>
-            {(r.applied_job_title || r.job_title) && (
-              <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
-                应聘岗位：
-                {r.applied_job_id ? (
-                  <Link
-                    to={`/jobs/${r.applied_job_id}`}
-                    className="font-medium text-[var(--color-text-primary)] hover:underline"
-                  >
-                    {r.applied_job_title ?? r.job_title}
-                  </Link>
-                ) : (
-                  r.job_title
-                )}
+            <span className="text-[12px] text-[var(--color-text-secondary)] inline-flex items-center gap-1">
+              应聘岗位：
+              {r.applied_job_id ? (
+                <Link
+                  to={`/jobs/${r.applied_job_id}`}
+                  className="font-medium text-[var(--color-text-primary)] hover:underline"
+                >
+                  {r.applied_job_title ?? r.job_title ?? "已关联岗位"}
+                </Link>
+              ) : (
+                <span>未关联岗位</span>
+              )}
+            </span>
+            {r.job_title && (
+              <span className="text-[12px] text-[var(--color-text-tertiary)]">
+                简历识别岗位：{r.job_title}
               </span>
+            )}
+            {canSetStage && (
+              <div className="mt-1 max-w-md">
+                <Select
+                  value={r.applied_job_id ?? ""}
+                  onChange={(jobId) =>
+                    updateAssociation.mutate({
+                      resumeId: r.id,
+                      jobId: jobId || null,
+                    })
+                  }
+                  options={[
+                    { value: "", label: "未关联岗位" },
+                    ...jobs.map((job) => ({ value: job.id, label: job.title })),
+                    ...(r.applied_job_id &&
+                    !jobs.some((job) => job.id === r.applied_job_id)
+                      ? [
+                          {
+                            value: r.applied_job_id,
+                            label: r.applied_job_title ?? r.job_title ?? "已关联岗位",
+                          },
+                        ]
+                      : []),
+                  ]}
+                  placeholder={
+                    jobsError
+                      ? "岗位列表加载失败"
+                      : jobsLoading
+                        ? "岗位列表加载中…"
+                        : "选择真实岗位"
+                  }
+                  disabled={jobsLoading || jobsError || updateAssociation.isPending}
+                  className="[&>button]:h-8 [&>button]:rounded-md [&>button]:px-2.5 [&>button]:text-[12px]"
+                />
+              </div>
+            )}
+            {jobsError && canSetStage && (
+              <span className="text-[12px] text-red-500">
+                岗位列表加载失败，请刷新页面后重试
+              </span>
+            )}
+            {associationError && (
+              <span className="text-[12px] text-red-500">{associationError}</span>
             )}
             {dlErr[r.id] && (
               <span className="text-[12px] text-red-500">{dlErr[r.id]}</span>
