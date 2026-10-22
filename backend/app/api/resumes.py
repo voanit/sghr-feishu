@@ -241,6 +241,8 @@ async def upload(
         file_mime=file.content_type or "application/octet-stream",
         storage_key=storage_key,
         source="upload",
+        # 人才库按来源邮箱筛选，手动上传记录上传者的登录邮箱。
+        source_email=current.email,
         # 不写 parsed_text — worker 会写。skills 给个空 list 占位,UI 友好。
         parsed_data={
             "email": quick.email if quick else None,
