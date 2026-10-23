@@ -500,6 +500,19 @@ def patch_resume(
             # 岗位归属保存在单份简历上,不覆盖候选人或其他简历的历史岗位。
             r.applied_job_id = job.id
 
+        latest_resume_id = db.scalar(
+            select(Resume.id)
+            .where(Resume.candidate_id == c.id)
+            .order_by(
+                func.coalesce(Resume.received_at, Resume.created_at).desc(),
+                Resume.id.desc(),
+            )
+            .limit(1)
+        )
+        if latest_resume_id == r.id:
+            # 候选人主页的岗位摘要跟随最近一份简历，较早简历的历史岗位不覆盖它。
+            c.applied_job_id = r.applied_job_id
+
     write_audit(
         db,
         actor=current,

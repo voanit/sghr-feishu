@@ -198,6 +198,8 @@ def test_resume_job_association_updates_only_selected_resume(db_session):
     db_session.add_all([original_job, target_job, foreign_job])
     db_session.commit()
     candidate.applied_job_id = original_job.id
+    old_received_at = datetime(2026, 9, 1, 8)
+    latest_received_at = datetime(2026, 9, 20, 9, 30)
     selected_resume = Resume(
         tenant_id=tenant.id,
         candidate_id=candidate.id,
@@ -206,6 +208,8 @@ def test_resume_job_association_updates_only_selected_resume(db_session):
         file_mime="application/pdf",
         storage_key="manual-key",
         source="upload",
+        received_at=latest_received_at,
+        applied_job_id=original_job.id,
         parse_status="done",
     )
     other_resume = Resume(
@@ -216,6 +220,7 @@ def test_resume_job_association_updates_only_selected_resume(db_session):
         file_mime="application/pdf",
         storage_key="other-key",
         source="upload",
+        received_at=old_received_at,
         applied_job_id=original_job.id,
         parse_status="done",
     )
@@ -233,8 +238,43 @@ def test_resume_job_association_updates_only_selected_resume(db_session):
         assert response.json()["applied_job_id"] == target_job.id
         db_session.refresh(candidate)
         db_session.refresh(other_resume)
-        assert candidate.applied_job_id == original_job.id
+        assert candidate.applied_job_id == target_job.id
         assert other_resume.applied_job_id == original_job.id
+
+        list_response = client.get("/api/talents", headers=_hdr(hr))
+        item = next(row for row in list_response.json()["items"] if row["id"] == candidate.id)
+        assert item["applied_job_id"] == target_job.id
+        assert item["applied_job_title"] == target_job.title
+
+        detail_response = client.get(
+            f"/api/talents/{candidate.id}", headers=_hdr(hr)
+        )
+        assert detail_response.json()["applied_job_id"] == target_job.id
+        assert detail_response.json()["applied_job_title"] == target_job.title
+
+        # 兼容历史数据：简历岗位已经保存，但候选人摘要字段仍为空。
+        candidate.applied_job_id = None
+        db_session.commit()
+        list_response = client.get("/api/talents", headers=_hdr(hr))
+        item = next(row for row in list_response.json()["items"] if row["id"] == candidate.id)
+        assert item["applied_job_id"] == target_job.id
+        by_job = client.get(
+            f"/api/talents?job_id={target_job.id}", headers=_hdr(hr)
+        )
+        assert any(row["id"] == candidate.id for row in by_job.json()["items"])
+        detail_response = client.get(
+            f"/api/talents/{candidate.id}", headers=_hdr(hr)
+        )
+        assert detail_response.json()["applied_job_id"] == target_job.id
+
+        older_update = client.patch(
+            f"/api/resumes/{other_resume.id}",
+            headers=_hdr(hr),
+            json={"applied_job_id": original_job.id},
+        )
+        assert older_update.status_code == 200
+        db_session.refresh(candidate)
+        assert candidate.applied_job_id is None
 
         rejected = client.patch(
             f"/api/resumes/{selected_resume.id}",

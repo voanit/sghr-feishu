@@ -347,6 +347,19 @@ def list_talents(
     scope = get_org_scope(db, current)
 
     stmt = select(Candidate).where(Candidate.tenant_id == current.tenant_id)
+    latest_resume_applied_job_id = (
+        select(Resume.applied_job_id)
+        .where(Resume.candidate_id == Candidate.id)
+        .order_by(
+            func.coalesce(Resume.received_at, Resume.created_at).desc(),
+            Resume.id.desc(),
+        )
+        .limit(1)
+        .scalar_subquery()
+    )
+    applied_job_id = func.coalesce(
+        latest_resume_applied_job_id, Candidate.applied_job_id
+    )
     stmt = apply_org_filter(stmt, org_column=Candidate.org_unit_id, scope=scope)
     if delivery_from or delivery_to or source_email:
         # 人才可能有多份简历；筛选命中任一份真实投递记录，并要求邮箱与日期
@@ -383,7 +396,7 @@ def list_talents(
                     Candidate.display_phone.is_(None),
                     func.trim(Candidate.display_phone) == "",
                 ),
-                Candidate.applied_job_id.is_(None),
+                applied_job_id.is_(None),
                 or_(
                     Candidate.job_title.is_(None),
                     func.trim(Candidate.job_title) == "",
@@ -403,7 +416,7 @@ def list_talents(
             raise HTTPException(400, f"未知招聘阶段: {stage}")
         stmt = stmt.where(Candidate.stage == stage)
     if job_id:
-        stmt = stmt.where(Candidate.applied_job_id == job_id)
+        stmt = stmt.where(applied_job_id == job_id)
     if group_id:
         # 旧人才分组只做接口兼容；新页面已统一按真实应聘岗位筛选。
         member = select(CandidateGroupMember.candidate_id).where(
@@ -460,6 +473,15 @@ def list_talents(
     latest_resume_map: dict[str, Resume] = {}
     for resume in latest_resume_rows:
         latest_resume_map.setdefault(resume.candidate_id, resume)
+    # 旧记录可能只保存了简历岗位，主页仍应展示最近一份简历的真实关联。
+    applied_job_id_map = {
+        candidate.id: (
+            latest_resume_map[candidate.id].applied_job_id or candidate.applied_job_id
+            if candidate.id in latest_resume_map
+            else candidate.applied_job_id
+        )
+        for candidate in rows
+    }
     interview_rows = db.execute(
         select(
             Interview.candidate_id,
@@ -515,7 +537,7 @@ def list_talents(
         top_match_map[cid] = (jid, int(score))
     job_titles = _bulk_job_titles(db, {jid for jid, _ in top_match_map.values()})
     applied_job_titles = _bulk_job_titles(
-        db, {r.applied_job_id for r in rows if r.applied_job_id}
+        db, {job_id for job_id in applied_job_id_map.values() if job_id}
     )
 
     # 旧人才分组仅为兼容历史接口保留，列表主归属改用真实应聘岗位。
@@ -537,8 +559,8 @@ def list_talents(
             display_phone=r.display_phone,
             org_unit_id=r.org_unit_id,
             job_title=r.job_title,
-            applied_job_id=r.applied_job_id,
-            applied_job_title=applied_job_titles.get(r.applied_job_id),
+            applied_job_id=applied_job_id_map[r.id],
+            applied_job_title=applied_job_titles.get(applied_job_id_map[r.id]),
             city=r.city,
             salary=r.salary,
             work_years=r.work_years,
@@ -632,6 +654,12 @@ def get_talent(
         )
         .limit(20)
     ).all()
+    latest_resume = resumes[0] if resumes else None
+    applied_job_id = (
+        latest_resume.applied_job_id or c.applied_job_id
+        if latest_resume is not None
+        else c.applied_job_id
+    )
     interviews = db.scalars(
         select(Interview)
         .where(
@@ -692,8 +720,8 @@ def get_talent(
         display_phone=c.display_phone,
         org_unit_id=c.org_unit_id,
         job_title=c.job_title,
-        applied_job_id=c.applied_job_id,
-        applied_job_title=titles.get(c.applied_job_id),
+        applied_job_id=applied_job_id,
+        applied_job_title=titles.get(applied_job_id),
         city=c.city,
         salary=c.salary,
         work_years=c.work_years,
