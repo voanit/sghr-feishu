@@ -5,8 +5,8 @@ import { useAuth } from "@/lib/auth";
 
 const TITLE_BY_PATH: Record<string, string> = {
   "/": "概览",
-  "/resumes": "简历库",
-  "/talents": "人才库",
+  "/resumes": "人才库",
+  "/talents": "待跟进简历",
   "/jobs": "岗位",
   "/demands": "需求管理",
   "/interviews": "面试",

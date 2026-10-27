@@ -72,6 +72,8 @@ const PREVIEW_VALUES: Record<string, string> = {
   interviewer_title: "教研总监、学科负责人",
   salary: "20K/月",
   start_date: "2026-10-01",
+  start_date_cn: "2026年10月1日",
+  issue_date: "2026年9月15日",
   work_location: "北京市朝阳区 / 远程",
   probation: "3 个月",
   response_url: "https://hr.example.com/o/demo",

@@ -225,9 +225,9 @@ def test_offer_send_and_candidate_accept(client, context, monkeypatch, db_sessio
     assert sent[0]["subject"] == prepared.json()["subject_snapshot"]
     assert sent[0]["text"] == prepared.json()["text_snapshot"]
     assert sent[0]["html"] == prepared.json()["html_snapshot"]
-    assert "联系人：陈老师" in sent[0]["text"]
-    assert "联系电话：13800138003" in sent[0]["text"]
-    assert "拾光文化是云鹏之道集团重点布局的子公司" in sent[0]["text"]
+    assert "候选人甲老师，您好：" in sent[0]["text"]
+    assert "入职安排：2026年10月8日9：00" in sent[0]["text"]
+    assert "请邮件回复确认" in sent[0]["text"]
 
     db_session.expire_all()
     row = db_session.get(Offer, offer["id"])

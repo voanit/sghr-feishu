@@ -460,14 +460,14 @@ export function TalentDetail() {
           icon={Users}
           title="候选人不存在或无权访问"
           description={
-            error instanceof ApiError ? error.message : "请返回人才库列表"
+            error instanceof ApiError ? error.message : "请返回待跟进简历列表"
           }
         />
         <Link
           to="/talents"
           className="text-sm text-[var(--color-text-primary)] hover:underline mt-3 inline-block"
         >
-          ← 返回人才库
+          ← 返回待跟进简历
         </Link>
       </main>
     );
@@ -507,7 +507,7 @@ export function TalentDetail() {
         className="self-start text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] flex items-center gap-1"
       >
         <ChevronLeft className="w-3.5 h-3.5" />
-        返回人才库
+        返回待跟进简历
       </Link>
 
       <div className="flex flex-col xl:flex-row items-start justify-between gap-6">
@@ -734,7 +734,7 @@ export function TalentDetail() {
               to={c.resumes[0] ? `/resumes?resumeId=${encodeURIComponent(c.resumes[0].id)}` : "/resumes"}
               className="inline-flex items-center gap-1 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
             >
-              查看简历库
+              查看人才库
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -981,8 +981,8 @@ function ResumeVersionsContent({
           </button>
           <Link
             to={`/resumes?resumeId=${encodeURIComponent(r.id)}`}
-            title="在简历库查看并修改简历信息"
-            aria-label={`在简历库修改${r.file_name}`}
+            title="在人才库查看并修改简历信息"
+            aria-label={`在人才库修改${r.file_name}`}
             className="shrink-0 mt-0.5 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)]"
           >
             <Pencil className="h-4 w-4" />

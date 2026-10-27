@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
@@ -53,11 +54,18 @@ def prepare_offer_email(
         created_by=offer.created_by,
         fallback_name=sender_name,
     )
+    # 入职日取当前 Offer，落款取预览生成时的北京时间；保留旧日期变量供自定义模板使用。
+    issue_date = datetime.now(ZoneInfo("Asia/Shanghai"))
     values = {
         "candidate_name": candidate.name,
         "job_title": job.title,
         "salary": offer.salary or "面议",
         "start_date": offer.pay_date.strftime("%Y-%m-%d") if offer.pay_date else "待协商",
+        "start_date_cn": (
+            f"{offer.pay_date.year}年{offer.pay_date.month}月{offer.pay_date.day}日"
+            if offer.pay_date else "待协商"
+        ),
+        "issue_date": f"{issue_date.year}年{issue_date.month}月{issue_date.day}日",
         "work_location": offer.work_location or "待协商",
         "probation": offer.probation or "按公司制度执行",
         "response_url": f"{public_origin()}/o/{token}",

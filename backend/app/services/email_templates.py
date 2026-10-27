@@ -62,6 +62,8 @@ _ALLOWED_VARIABLES: dict[str, tuple[str, ...]] = {
         "job_title",
         "salary",
         "start_date",
+        "start_date_cn",
+        "issue_date",
         "work_location",
         "probation",
         "response_url",
@@ -181,34 +183,52 @@ _DEFAULTS: dict[str, dict[str, str]] = {
     "offer": {
         "subject_template": "录用通知 -拾光伴学-{{candidate_name}}",
         "text_template": (
-            "您好{{candidate_name}}：\n\n"
-            "很高兴通知您，您已通过拾光伴学的面试。我们诚挚邀请您加入，担任「{{job_title}}」。\n\n"
-            "录用信息\n"
-            "薪酬：{{salary}}\n入职日期：{{start_date}}\n工作地点：{{work_location}}\n"
-            "试用期：{{probation}}\n\n{{note}}\n\n"
-            "请在 {{expires_at}} 前通过以下链接查看 Offer 并接受或拒绝：\n"
-            "{{response_url}}\n\n"
-            + _COMPANY_INTRO_TEXT
-            + "\n\n如有疑问请及时联系。\n联系人：{{contact_name}}\n"
-            "联系电话：{{contact_phone}}\n\n期待与您并肩前行！\n\n{{sender_name}}\n"
+            "{{candidate_name}}老师，您好：\n\n"
+            "欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！\n"
+            "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。\n"
+            "入职当天，请携带相关入职资料。\n\n"
+            "如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。\n\n"
+            "公司地址：北京市海淀区海龙大厦H座1426（现临时办公地点海龙大厦8层）\n\n"
+            "入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）\n\n"
+            "报到所需证件：\n\n"
+            "1、身份证（原件及复印件 1 张）；\n"
+            "2、学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；\n"
+            "3、学信网证明（复印件 1 张）；\n"
+            "4、招商银行储蓄卡（原件及复印件 1 张）；\n"
+            "5、上一家公司的离职证明原件；\n"
+            "6、体检报告，即 3 个月以内由市级以上医院或体检中心提供的体检合格证明"
+            "（验血、验尿、胸透、心电图）；\n\n"
+            "温馨提示：\n\n"
+            "1. 如入职时间需要调整，请至少在约定日期前1天与我们联系；\n"
+            "2. 公司实行薪资保密制度，请勿向他人透露您的薪资情况。\n\n"
+            "北京拾光书房文化传媒有限公司 人力资源部\n\n{{issue_date}}\n"
         ),
         "html_template": (
             "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
             "color:#0F1115;line-height:1.75;max-width:680px;font-size:15px'>"
-            "<p>您好{{candidate_name}}：</p><p>很高兴通知您，您已通过拾光伴学的面试。"
-            "我们诚挚邀请您加入，担任「<b>{{job_title}}</b>」。</p>"
-            "<h3 style='font-size:16px;margin:24px 0 8px'>录用信息</h3>"
-            "<table style='border-collapse:collapse'><tr><td>薪酬</td><td>{{salary}}</td></tr>"
-            "<tr><td>入职日期</td><td>{{start_date}}</td></tr>"
-            "<tr><td>工作地点</td><td>{{work_location}}</td></tr>"
-            "<tr><td>试用期</td><td>{{probation}}</td></tr></table>"
-            "<p>{{note}}</p><p>请在 <b>{{expires_at}}</b> 前确认：</p>"
-            "<p><a href='{{response_url}}' style='display:inline-block;background:#0F1115;"
-            "color:#fff;padding:10px 20px;border-radius:6px;text-decoration:none'>查看 Offer</a></p>"
-            + _COMPANY_INTRO_HTML
-            + "<p>如有疑问请及时联系。<br>联系人：{{contact_name}}<br>"
-            "联系电话：{{contact_phone}}</p><p>期待与您并肩前行！</p>"
-            "<p style='color:#6B7280'>{{sender_name}}</p></div>"
+            "<p>{{candidate_name}}老师，您好：</p>"
+            "<p>欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！<br>"
+            "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。<br>"
+            "入职当天，请携带相关入职资料。</p>"
+            "<p>如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。</p>"
+            "<p>公司地址：北京市海淀区海龙大厦H座1426（现临时办公地点海龙大厦8层）</p>"
+            "<p>入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）</p>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>报到所需证件：</h3>"
+            "<ol style='padding-left:24px'>"
+            "<li>身份证（原件及复印件 1 张）；</li>"
+            "<li>学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；</li>"
+            "<li>学信网证明（复印件 1 张）；</li>"
+            "<li>招商银行储蓄卡（原件及复印件 1 张）；</li>"
+            "<li>上一家公司的离职证明原件；</li>"
+            "<li>体检报告，即 3 个月以内由市级以上医院或体检中心提供的体检合格证明"
+            "（验血、验尿、胸透、心电图）；</li></ol>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>温馨提示：</h3>"
+            "<ol style='padding-left:24px'>"
+            "<li>如入职时间需要调整，请至少在约定日期前1天与我们联系；</li>"
+            "<li>公司实行薪资保密制度，请勿向他人透露您的薪资情况。</li></ol>"
+            "<p>北京拾光书房文化传媒有限公司 人力资源部</p><p>{{issue_date}}</p></div>"
         ),
     },
 }

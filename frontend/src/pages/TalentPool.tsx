@@ -149,7 +149,7 @@ export function TalentPool() {
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1.5">
           <h2 className="font-heading font-semibold text-2xl text-[var(--color-text-primary)]">
-            人才库
+            待跟进简历
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] font-body">
             按应聘岗位管理候选人，聚合简历版本与面试进度。
@@ -278,7 +278,7 @@ export function TalentPool() {
           <Empty
             icon={Users}
             title="还没有候选人"
-            description="先在简历库上传简历,候选人会自动沉淀到这里。"
+            description="先在人才库上传简历,候选人会自动沉淀到这里。"
           />
         ) : (
           <>

@@ -160,7 +160,7 @@ export function ResumeLibrary() {
       <div className="flex items-start justify-between gap-4">
         <div className="flex flex-col gap-1.5">
           <h2 className="font-heading font-semibold text-2xl text-[var(--color-text-primary)]">
-            简历库
+            人才库
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] font-body">
             上传 PDF / DOCX / TXT 简历, 自动解析候选人信息并去重(不支持旧版 .doc)

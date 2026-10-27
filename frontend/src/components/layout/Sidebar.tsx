@@ -38,8 +38,8 @@ type NavDef = {
 
 const mainNav: NavDef[] = [
   { to: "/", label: "概览", icon: LayoutDashboard },
-  { to: "/resumes", label: "简历库", icon: FileText },
-  { to: "/talents", label: "人才库", icon: Users },
+  { to: "/resumes", label: "人才库", icon: FileText },
+  { to: "/talents", label: "待跟进简历", icon: Users },
   { to: "/jobs", label: "岗位", icon: Briefcase },
   { to: "/demands", label: "需求管理", icon: ClipboardList },
   { to: "/question-sets", label: "面试题集", icon: Sparkles },

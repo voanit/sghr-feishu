@@ -211,7 +211,7 @@ def test_email_template_crud_and_validation(client, admin_and_token):
     offer = client.get("/api/smtp/templates/offer", headers=headers)
     assert offer.status_code == 200
     assert "contact_name" in offer.json()["allowed_variables"]
-    assert "拾光文化是云鹏之道集团重点布局的子公司" in offer.json()["text_template"]
+    assert "北京拾光书房文化传媒有限公司 人力资源部" in offer.json()["text_template"]
 
     saved = client.put(
         "/api/smtp/templates/interview_invite",

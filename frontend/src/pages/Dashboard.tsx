@@ -279,7 +279,7 @@ function RecruitmentFunnel({ data }: { data?: RecruitmentDashboard }) {
       <div className="flex items-center justify-between px-1">
         <h3 className="font-heading font-semibold text-base">招聘流程环节</h3>
         <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
-          与人才库面试状态实时同步
+          与待跟进简历面试状态实时同步
         </span>
       </div>
       <div className="grid grid-cols-8 gap-2">
