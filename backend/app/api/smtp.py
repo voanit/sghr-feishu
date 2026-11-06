@@ -281,7 +281,7 @@ def get_email_template(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> EmailTemplateOut:
-    _require_admin(current)
+    # 模板读取供日常招聘预览使用；修改租户共用模板仍由管理员负责。
     if kind not in template_kinds():
         raise HTTPException(404, "邮件模板类型不存在")
     return _template_out(kind, get_template(db, current.tenant_id, kind))

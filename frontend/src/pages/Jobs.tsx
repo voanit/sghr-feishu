@@ -11,6 +11,10 @@ import { Pagination } from "@/components/ui/pagination";
 import { fetchJSON, ApiError } from "@/lib/api";
 import { usePagedQuery, PAGE_SIZE } from "@/lib/usePagedQuery";
 import { formatRelative, levelLabel } from "@/lib/format";
+import { JobSelect } from "@/components/JobSelect";
+import { useAuth } from "@/lib/auth";
+import { PERM } from "@/lib/roles";
+import { useConfirm } from "@/components/ui/confirm";
 
 type Job = {
   id: string;
@@ -21,6 +25,9 @@ type Job = {
   skills: string[];
   created_at: string;
   updated_at: string;
+  is_standard: boolean;
+  aliases: string[];
+  merged_into_job_id: string | null;
 };
 
 const LEVEL_OPTS: { value: string; label: string }[] = [
@@ -30,6 +37,26 @@ const LEVEL_OPTS: { value: string; label: string }[] = [
 ];
 
 export function Jobs() {
+  const { hasPermission } = useAuth();
+  const canWrite = hasPermission(PERM.WRITE_JOBS);
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const [classifyJob, setClassifyJob] = useState<Job | null>(null);
+  const [targetId, setTargetId] = useState("");
+  const [aliases, setAliases] = useState("");
+  const classify = useMutation({
+    mutationFn: async (merge: boolean) => {
+      if (!classifyJob) throw new Error("请选择岗位");
+      return fetchJSON<Job>(`/api/jobs/${classifyJob.id}/${merge ? "merge" : "classification"}`, {
+        method: merge ? "POST" : "PUT",
+        body: JSON.stringify(merge ? { target_job_id: targetId } : { aliases: aliases.split(/[，,\n]/).map((value) => value.trim()).filter(Boolean) }),
+      });
+    },
+    onSuccess: () => {
+      for (const key of ["jobs", "job", "resumes", "talents", "talent", "recruitment", "demands"]) qc.invalidateQueries({ queryKey: [key] });
+      setClassifyJob(null);
+    },
+  });
   const [formMode, setFormMode] = useState<
     { kind: "create" } | { kind: "edit"; job: Job } | null
   >(null);
@@ -132,6 +159,7 @@ export function Jobs() {
                     </span>
                     <LevelTag level={j.level} />
                     <StatusTag status={j.status} />
+                    {!j.is_standard && <span className="text-xs text-[var(--color-text-tertiary)]">待归类</span>}
                   </div>
                   {j.skills.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
@@ -151,6 +179,7 @@ export function Jobs() {
                     </div>
                   )}
                 </Link>
+                {canWrite && <Button variant="secondary" onClick={() => { setClassifyJob(j); setAliases(j.aliases.join("，")); setTargetId(""); classify.reset(); }}>归类 / 别名</Button>}
                 <Link
                   to={`/jobs/${j.id}/matches`}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-subtle)] transition-colors shrink-0"
@@ -178,6 +207,21 @@ export function Jobs() {
       </div>
 
       <JobFormModal mode={formMode} onClose={() => setFormMode(null)} />
+      <Modal open={Boolean(classifyJob)} title={`岗位归类 · ${classifyJob?.title ?? ""}`} onClose={() => { if (!classify.isPending) setClassifyJob(null); }}>
+        <div className="flex flex-col gap-4 pb-4">
+          <p className="text-sm text-[var(--color-text-secondary)]">可将当前岗位确认为标准岗位并维护别名，或归并到已有标准岗位。归并保留简历、面试、Offer及历史评分。</p>
+          <Input label="自动识别别名（逗号分隔）" value={aliases} onChange={(event) => setAliases(event.target.value)} />
+          <Button disabled={classify.isPending} onClick={() => classify.mutate(false)}>保存为标准岗位及别名</Button>
+          <div className="border-t border-[var(--color-border-subtle)] pt-4 flex flex-col gap-3">
+            <span className="text-sm font-medium">归并到标准岗位</span>
+            <JobSelect value={targetId} selectedTitle={null} onChange={setTargetId} standardOnly disabled={classify.isPending} />
+            <Button variant="secondary" disabled={!targetId || targetId === classifyJob?.id || classify.isPending} onClick={async () => {
+              if (await confirm({ title: "确认岗位归并？", description: "当前岗位及历史关联将归入所选岗位。源JD和历史评分保留；有进行中的任务时需先结束。", confirmLabel: "确认归并" })) classify.mutate(true);
+            }}>确认归并</Button>
+          </div>
+          {classify.isError && <p role="alert" className="text-sm text-red-600">{classify.error instanceof Error ? classify.error.message : "归类失败"}</p>}
+        </div>
+      </Modal>
     </main>
   );
 }

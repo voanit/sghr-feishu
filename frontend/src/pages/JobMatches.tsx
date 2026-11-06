@@ -25,6 +25,7 @@ type Job = {
   level: string;
   status: string;
   skills: string[];
+  merged_into_job_id: string | null;
 };
 
 type Match = {
@@ -41,6 +42,8 @@ type Match = {
   resume_file_name: string | null;
   candidate_id: string | null;
   candidate_name: string | null;
+  job_title: string | null;
+  job_level: string | null;
 };
 
 type TriggerResponse = {
@@ -121,7 +124,7 @@ export function JobMatches() {
             setFeedback(null);
             trigger.mutate();
           }}
-          disabled={trigger.isPending}
+          disabled={trigger.isPending || Boolean(job?.merged_into_job_id)}
         >
           <RefreshCw
             className={`w-4 h-4 ${trigger.isPending ? "animate-spin" : ""}`}
@@ -177,12 +180,12 @@ export function JobMatches() {
             <MatchRow
               key={m.id}
               match={m}
-              level={job?.level ?? ""}
+              level={m.job_level ?? ""}
               isLast={i === matches.length - 1}
               onStartInterview={() => {
                 if (m.candidate_id) {
                   navigate(
-                    `/interviews?candidate=${m.candidate_id}&job=${m.job_id}`,
+                    `/interviews?candidate=${m.candidate_id}&job=${job?.merged_into_job_id ?? id}`,
                   );
                 }
               }}
@@ -231,6 +234,7 @@ function MatchRow({
             {match.finished_at ? formatRelative(match.finished_at) : ""}
           </span>
         </div>
+        {match.job_title && <p className="text-[12px] text-[var(--color-text-tertiary)]">原评分岗位：{match.job_title}</p>}
         {match.comment && (
           <p className="text-[13px] text-[var(--color-text-secondary)] font-body">
             {match.comment}

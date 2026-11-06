@@ -27,6 +27,7 @@ from app.api.auth import get_current_user
 from app.api.license import require_feature
 from app.domain.models import Candidate, Job, Resume, ResumeJobMatch, User
 from app.infra.db import get_db
+from app.services.job_merge import job_family_ids
 
 router = APIRouter(prefix="/matches", tags=["matches"])
 logger = logging.getLogger(__name__)
@@ -162,6 +163,7 @@ def trigger_resume_eval_all(
         select(Job).where(
             Job.tenant_id == current.tenant_id,
             Job.status == "open",
+            Job.merged_into_job_id.is_(None),
         )
     ).all()
 
@@ -184,6 +186,8 @@ def trigger_job_eval_all(
 ) -> TriggerResponse:
     """HR 手动触发:把这个岗位对最近 done 简历排队。"""
     job = _check_job(db, job_id, current)
+    if job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请在标准岗位下发起评估")
 
     from app.workers.tasks.match import evaluate_matches_for_job
 
@@ -213,6 +217,10 @@ def regen_match(
 ) -> MatchOut:
     """HR 显式重评:把状态打回 pending 重新入队。"""
     m = _check_match(db, match_id, current)
+    # 重评也与归并共用岗位锁，避免归并完成后重置历史评分为pending。
+    job = db.scalar(select(Job).where(Job.id == m.job_id).with_for_update().execution_options(populate_existing=True))
+    if job and job.merged_into_job_id:
+        raise HTTPException(409, "这是归并前的历史评分，请在标准岗位下重新发起匹配")
     m.status = "pending"
     m.error = None
     m.started_at = None
@@ -271,7 +279,7 @@ def list_for_job(
     stmt = (
         select(ResumeJobMatch)
         .where(
-            ResumeJobMatch.job_id == job.id,
+            ResumeJobMatch.job_id.in_(job_family_ids(db, job)),
             ResumeJobMatch.status == "done",
             ResumeJobMatch.score >= min_score,
         )
@@ -279,7 +287,7 @@ def list_for_job(
         .limit(limit)
     )
     rows = db.scalars(stmt).all()
-    return [_to_out(db, m, job=job) for m in rows]
+    return [_to_out(db, m) for m in rows]
 
 
 @router.get("/{match_id}", response_model=MatchOut)

@@ -46,11 +46,11 @@ def context(monkeypatch):
         )
         job = Job(
             tenant_id=tenant.id, org_unit_id=department.id,
-            title="Java开发", publish_status="published", current_version=3,
+            title="Java开发", publish_status="published", current_version=3, demand_enabled=True,
         )
-        shared_job = Job(tenant_id=tenant.id, title="共享岗位")
+        shared_job = Job(tenant_id=tenant.id, title="共享岗位", demand_enabled=True)
         hidden_job = Job(
-            tenant_id=tenant.id, org_unit_id=hidden_department.id, title="财务经理"
+            tenant_id=tenant.id, org_unit_id=hidden_department.id, title="财务经理", demand_enabled=True
         )
         foreign_job = Job(tenant_id=other_tenant.id, title="其他租户岗位")
         db.add_all([hr, job, shared_job, hidden_job, foreign_job])
@@ -145,11 +145,12 @@ def test_metadata_update_preserves_job_governance_and_writes_audit(context):
     payload = {
         "org_unit_id": context["department"].id, "required_headcount": 5,
         "salary_range": " 20-30K ", "demand_note": " 紧急需求 ",
-        "offer_count": 99,
+        "offer_count": 99, "month": "2026-11", "monthly_target": 2,
     }
     response = client.put(f"/api/demands/{job.id}", json=payload)
     assert response.status_code == 200, response.text
     assert response.json()["offer_count"] == 0
+    assert response.json()["monthly_target"] == 2
     db.expire_all()
     assert job.required_headcount == 5
     assert job.salary_range == "20-30K"
@@ -181,6 +182,9 @@ def test_create_demand_reuses_job_create_and_keeps_legacy_defaults(context):
     assert job.required_headcount == 2
     assert job.salary_range == "15-20K"
     assert job.publish_status == "draft"
+    # 建岗不会自动回填需求台账，HR明确添加并保存该月目标后才展示。
+    assert not job.demand_enabled
+    assert client.put(f"/api/demands/{job.id}", json={"org_unit_id": context["department"].id, "month": "2026-11", "monthly_target": 2}).status_code == 200
     assert db.scalar(select(func.count()).select_from(JobVersion).where(JobVersion.job_id == job.id)) == 1
     assert context["enqueue_calls"] == [(job.id, context["hr"].id)]
     legacy = client.post("/api/jobs/", json={"title": "旧表单创建"})
@@ -195,15 +199,15 @@ def test_write_permissions_org_validation_and_invalid_headcount(context):
     client = context["client"]
     url = f"/api/demands/{context['job'].id}"
     for key in ("hidden_job", "foreign_job"):
-        assert client.put(f"/api/demands/{context[key].id}", json={}).status_code == 404
+        assert client.put(f"/api/demands/{context[key].id}", json={"month": "2026-11"}).status_code == 404
     for key in ("hidden_department", "foreign_department"):
-        body = {"org_unit_id": context[key].id}
+        body = {"org_unit_id": context[key].id, "month": "2026-11"}
         assert client.put(url, json=body).status_code == 404
         assert client.post("/api/jobs/", json={"title": "不允许", **body}).status_code == 404
     for count in (-1, 1.5, True, 2147483648):
-        assert client.put(url, json={"required_headcount": count}).status_code == 422
+        assert client.put(url, json={"required_headcount": count, "month": "2026-11"}).status_code == 422
     context["hr"].role = "viewer"
     context["db"].commit()
     assert client.get("/api/demands/").status_code == 200
-    assert client.put(url, json={}).status_code == 403
+    assert client.put(url, json={"month": "2026-11"}).status_code == 403
     assert client.post("/api/jobs/", json={"title": "不允许"}).status_code == 403

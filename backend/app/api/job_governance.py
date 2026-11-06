@@ -32,7 +32,6 @@ from app.services.job_governance import (
     JobGovernanceError,
     assert_transition,
     generate_competency_model,
-    list_versions,
     optimize_jd,
     snapshot_version,
 )
@@ -117,11 +116,17 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _get_job(db: Session, *, job_id: str, current: User) -> Job:
-    job = db.get(Job, job_id)
+def _get_job(db: Session, *, job_id: str, current: User, writable: bool = False) -> Job:
+    stmt = select(Job).where(Job.id == job_id)
+    # 历史岗位只读；写入口与人工归并持同一行锁，避免归并后重启源岗位。
+    if writable:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    job = db.scalar(stmt)
     if not job or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "岗位不存在")
     ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    if writable and job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请操作标准岗位")
     return job
 
 
@@ -182,7 +187,7 @@ def save_competency_model(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     before = list(job.competency_model or [])
     new_items = [item.model_dump() for item in body.items]
     job.competency_model = new_items
@@ -222,7 +227,7 @@ def generate_competency(
     不直接落库 — 返回给前端,HR 调整后再 PUT 写回。这样不会把 LLM 临时输出
     污染版本记录。
     """
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         items = generate_competency_model(
             db,
@@ -259,7 +264,7 @@ def jd_optimize(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> JDOptimizeOut:
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         result = optimize_jd(
             db,
@@ -302,7 +307,8 @@ def get_versions(
     current: User = Depends(get_current_user),
 ) -> list[VersionOut]:
     job = _get_job(db, job_id=job_id, current=current)
-    rows = list_versions(db, job_id=job.id)
+    from app.services.job_merge import job_family_ids
+    rows = db.scalars(select(JobVersion).where(JobVersion.job_id.in_(job_family_ids(db, job))).order_by(JobVersion.created_at.desc())).all()
     return [_serialize_version(v) for v in rows]
 
 
@@ -319,7 +325,8 @@ def get_version(
 ) -> VersionOut:
     job = _get_job(db, job_id=job_id, current=current)
     v = db.get(JobVersion, version_id)
-    if not v or v.job_id != job.id:
+    from app.services.job_merge import job_family_ids
+    if not v or v.job_id not in job_family_ids(db, job):
         raise HTTPException(404, "版本不存在")
     return _serialize_version(v)
 
@@ -342,7 +349,7 @@ def submit_approval(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> GovernanceStatus:
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         assert_transition(job.publish_status, "pending_approval")
     except JobGovernanceError as e:
@@ -384,7 +391,7 @@ def approve(
 ) -> GovernanceStatus:
     if not _can_approve(current):
         raise HTTPException(403, "仅管理员或用人经理可审批")
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         assert_transition(job.publish_status, "published")
     except JobGovernanceError as e:
@@ -428,7 +435,7 @@ def reject(
 ) -> GovernanceStatus:
     if not _can_approve(current):
         raise HTTPException(403, "仅管理员或用人经理可审批")
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         assert_transition(job.publish_status, "draft")
     except JobGovernanceError as e:
@@ -471,7 +478,7 @@ def close_job(
     current: User = Depends(get_current_user),
 ) -> GovernanceStatus:
     """关闭岗位(治理流)。与现有 ``status='closed'`` 解耦,这里只动 publish_status。"""
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         assert_transition(job.publish_status, "closed")
     except JobGovernanceError as e:
@@ -511,7 +518,7 @@ def reopen_job(
     current: User = Depends(get_current_user),
 ) -> GovernanceStatus:
     """从 closed 回到 draft,需要重新提交审批。"""
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     try:
         assert_transition(job.publish_status, "draft")
     except JobGovernanceError as e:
@@ -553,9 +560,10 @@ def list_comments(
     current: User = Depends(get_current_user),
 ) -> list[CommentOut]:
     job = _get_job(db, job_id=job_id, current=current)
+    from app.services.job_merge import job_family_ids
     rows = db.scalars(
         select(JobComment)
-        .where(JobComment.job_id == job.id)
+        .where(JobComment.job_id.in_(job_family_ids(db, job)))
         .order_by(JobComment.created_at.desc())
         .limit(200)
     ).all()
@@ -585,7 +593,7 @@ def add_comment(
     current: User = Depends(get_current_user),
 ) -> CommentOut:
     """协作备注开放给所有可见岗位的角色 — 用人经理也能留言。"""
-    job = _get_job(db, job_id=job_id, current=current)
+    job = _get_job(db, job_id=job_id, current=current, writable=True)
     comment = JobComment(
         tenant_id=job.tenant_id,
         job_id=job.id,

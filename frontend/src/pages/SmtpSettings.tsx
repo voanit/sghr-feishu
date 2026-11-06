@@ -7,6 +7,7 @@ import { Modal } from "@/components/ui/modal";
 import { useConfirm } from "@/components/ui/confirm";
 import { ApiError, fetchJSON } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
+import { useAuth } from "@/lib/auth";
 
 /**
  * 当前登录用户的个人发件 SMTP 配置。
@@ -42,7 +43,11 @@ type EmailTemplate = {
     | "interview_schedule_initial"
     | "interview_schedule_second"
     | "interview_schedule_final"
-    | "offer";
+    | "interview_schedule_offline"
+    | "offer"
+    | "offer_social"
+    | "offer_fresh_graduate"
+    | "offer_intern";
   subject_template: string;
   text_template: string;
   html_template: string | null;
@@ -80,10 +85,16 @@ const PREVIEW_VALUES: Record<string, string> = {
   note: "欢迎加入团队。",
 };
 
-function renderPreview(template: string): string {
+function renderPreview(template: string, kind: EmailTemplate["kind"]): string {
+  const values = kind === "interview_schedule_offline" ? {
+    ...PREVIEW_VALUES,
+    interview_method: "线下",
+    location: "北京海淀区海龙大厦H座1426",
+    duration: "45分钟",
+  } : PREVIEW_VALUES;
   return template.replace(
     /{{\s*([a-z_][a-z0-9_]*)\s*}}/g,
-    (_match, variable: string) => PREVIEW_VALUES[variable] ?? `{{${variable}}}`,
+    (_match, variable: string) => values[variable] ?? `{{${variable}}}`,
   );
 }
 
@@ -475,10 +486,13 @@ export function SmtpSettings() {
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <EmailTemplateEditor kind="interview_invite" title="远程 AI 面试邀请模板" />
-        <EmailTemplateEditor kind="interview_schedule_initial" title="初试邀请模板" />
-        <EmailTemplateEditor kind="interview_schedule_second" title="复试邀请模板" />
-        <EmailTemplateEditor kind="interview_schedule_final" title="终试邀请模板" />
-        <EmailTemplateEditor kind="offer" title="Offer 邮件模板" />
+        <EmailTemplateEditor kind="interview_schedule_initial" title="线上初试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule_second" title="线上复试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule_final" title="线上终试邀请模板" />
+        <EmailTemplateEditor kind="interview_schedule_offline" title="线下面试邀请模板" />
+        <EmailTemplateEditor kind="offer_fresh_graduate" title="应届生 Offer 邮件模板" />
+        <EmailTemplateEditor kind="offer_social" title="社招 Offer 邮件模板" />
+        <EmailTemplateEditor kind="offer_intern" title="实习生 Offer 邮件模板" />
       </div>
     </main>
   );
@@ -493,7 +507,9 @@ function EmailTemplateEditor({
 }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { data, isLoading } = useQuery({
+  const { user } = useAuth();
+  const canManage = user?.role === "admin";
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["email-template", kind],
     queryFn: () => fetchJSON<EmailTemplate>(`/api/smtp/templates/${kind}`),
   });
@@ -546,7 +562,12 @@ function EmailTemplateEditor({
           支持受控变量；邮件发送时替换，不执行脚本或表达式。
         </p>
       </div>
-      {isLoading || !data ? (
+      {error ? (
+        <div role="alert" className="text-sm text-red-600">
+          {error instanceof Error ? error.message : "模板加载失败"}
+          <button type="button" onClick={() => void refetch()} className="ml-2 underline">重试</button>
+        </div>
+      ) : isLoading || !data ? (
         <div className="text-sm text-[var(--color-text-tertiary)]">加载中…</div>
       ) : (
         <>
@@ -562,6 +583,7 @@ function EmailTemplateEditor({
           </div>
           <Input
             label="邮件主题"
+            readOnly={!canManage}
             value={subject}
             onChange={(event) => setSubject(event.target.value)}
           />
@@ -569,6 +591,7 @@ function EmailTemplateEditor({
             <span className="text-[13px] font-medium text-[#374151] font-body">纯文本正文</span>
             <textarea
               value={text}
+              readOnly={!canManage}
               onChange={(event) => setText(event.target.value)}
               rows={10}
               className="rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 py-2 text-[12px] font-mono focus:outline-none focus:border-[var(--color-text-primary)]"
@@ -578,6 +601,7 @@ function EmailTemplateEditor({
             <span className="text-[13px] font-medium text-[#374151] font-body">HTML 正文（可选）</span>
             <textarea
               value={html}
+              readOnly={!canManage}
               onChange={(event) => setHtml(event.target.value)}
               rows={10}
               className="rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 py-2 text-[12px] font-mono focus:outline-none focus:border-[var(--color-text-primary)]"
@@ -587,7 +611,7 @@ function EmailTemplateEditor({
             <div className="text-[12px] text-[var(--color-text-secondary)]">{feedback}</div>
           )}
           <div className="flex justify-end gap-2">
-            {data.is_custom && (
+            {canManage && data.is_custom && (
               <Button
                 type="button"
                 variant="secondary"
@@ -617,13 +641,13 @@ function EmailTemplateEditor({
               <Eye className="w-4 h-4" />
               预览
             </Button>
-            <Button
+            {canManage && <Button
               type="button"
               onClick={() => save.mutate()}
               disabled={!subject.trim() || !text.trim() || save.isPending}
             >
               {save.isPending ? "保存中…" : "保存模板"}
-            </Button>
+            </Button>}
           </div>
           <Modal
             open={previewOpen}
@@ -635,7 +659,7 @@ function EmailTemplateEditor({
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">邮件主题</span>
                 <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-muted)] px-3 py-2 text-[13px] text-[var(--color-text-primary)]">
-                  {renderPreview(subject) || "（空）"}
+                  {renderPreview(subject, kind) || "（空）"}
                 </div>
               </div>
               {html.trim() && (
@@ -643,7 +667,7 @@ function EmailTemplateEditor({
                   <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">HTML 正文</span>
                   <iframe
                     sandbox=""
-                    srcDoc={renderPreview(html)}
+                    srcDoc={renderPreview(html, kind)}
                     title={`${title} HTML 预览`}
                     className="w-full h-[360px] rounded-lg border border-[var(--color-border-subtle)] bg-white"
                   />
@@ -652,7 +676,7 @@ function EmailTemplateEditor({
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">纯文本正文</span>
                 <pre className="max-h-[360px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-muted)] px-3 py-2 text-[12px] leading-relaxed text-[var(--color-text-secondary)]">
-                  {renderPreview(text) || "（空）"}
+                  {renderPreview(text, kind) || "（空）"}
                 </pre>
               </div>
             </div>

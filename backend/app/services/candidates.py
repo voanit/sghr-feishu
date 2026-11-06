@@ -11,7 +11,7 @@
 - ``job_title`` / ``city`` / ``salary`` / ``work_years`` 来自简历文件名解析
   (见 ``resume_parser.parse_filename_meta``);候选人行存「最近一次上传」的画像,
   每份简历自己的画像落在 ``resumes`` 行上,互不覆盖证据。
-- ``job_title`` 同时解析为真实 ``Job``；同名岗位不存在时创建招聘中的待完善岗位，
+- ``job_title`` 同时解析为真实 ``Job``；仅复用HR维护的标准岗位，无法识别时待人工关联，
   候选人记录最近一份简历对应的 ``applied_job_id``。
 """
 from __future__ import annotations
@@ -44,6 +44,7 @@ def upsert_candidate(
     salary: str | None = None,
     work_years: str | None = None,
     actor_user_id: str | None = None,
+    applied_job_id: str | None = None,
 ) -> Candidate:
     e_hash = _hash(email, tenant_id)
     p_hash = _hash(phone, tenant_id)
@@ -64,7 +65,8 @@ def upsert_candidate(
         job_title=job_title,
         org_unit_id=candidate.org_unit_id if candidate is not None else org_unit_id,
         actor_user_id=actor_user_id,
-    )
+    ) if applied_job_id is None else None
+    resolved_job_id = applied_job_id or (application_job.id if application_job else None)
 
     if candidate is None:
         candidate = Candidate(
@@ -72,7 +74,7 @@ def upsert_candidate(
             org_unit_id=org_unit_id,
             name=name,
             job_title=job_title,
-            applied_job_id=application_job.id if application_job else None,
+            applied_job_id=resolved_job_id,
             city=city,
             salary=salary,
             work_years=work_years,
@@ -99,7 +101,9 @@ def upsert_candidate(
     # 画像字段:新一轮上传带出非空值才覆盖(空解析不抹掉旧画像)
     if job_title:
         candidate.job_title = job_title
-        candidate.applied_job_id = application_job.id if application_job else None
+        candidate.applied_job_id = resolved_job_id
+    if applied_job_id is not None:
+        candidate.applied_job_id = applied_job_id
     if city:
         candidate.city = city
     if salary:

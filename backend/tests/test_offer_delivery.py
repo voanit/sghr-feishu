@@ -121,7 +121,7 @@ def _create_offer(client, token, candidate, job):
             "job_id": job.id,
             "salary": "15K/月",
             "pay_date": "2026-10-08T00:00:00",
-            "work_location": "邯郸",
+            "work_location": "北京市海淀区海龙大厦H座1426",
             "probation": "3个月",
             "recipient_email": "candidate@example.com",
             "note": "请携带身份证件办理入职。",
@@ -129,6 +129,78 @@ def _create_offer(client, token, candidate, job):
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def test_offer_templates_are_selected_by_offer_type(client, context):
+    _tenant, _admin, candidate, job, token = context
+    for offer_type, expected, forbidden in (
+        ("fresh_graduate", "招商银行储蓄卡（原件及复印件 1 张）", "试用期"),
+        ("social", "上一家公司的离职证明原件", "试用期"),
+        ("intern", "薪资300元/天", "上一家公司的离职证明"),
+    ):
+        payload = {
+            "candidate_id": candidate.id,
+            "job_id": job.id,
+            "offer_type": offer_type,
+            "pay_date": "2026-10-08T00:00:00",
+            "work_location": "北京海淀区万泉商务花园602",
+            "recipient_email": "candidate@example.com",
+        }
+        if offer_type == "intern":
+            payload["salary"] = "300"
+        response = client.post(
+            "/api/offers", headers={"Authorization": f"Bearer {token}"}, json=payload
+        )
+        assert response.status_code == 201, response.text
+        prepared = client.post(
+            f"/api/offers/{response.json()['id']}/prepare",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert prepared.status_code == 200, prepared.text
+        body = prepared.json()["text_snapshot"]
+        assert prepared.json()["subject_snapshot"] == "拾光伴学-录用通知书"
+        assert expected in body
+        assert forbidden not in body
+
+
+def test_intern_offer_requires_salary_and_rejects_attachment(client, context):
+    _tenant, _admin, candidate, job, token = context
+    response = client.post(
+        "/api/offers",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "candidate_id": candidate.id,
+            "job_id": job.id,
+            "offer_type": "intern",
+            "pay_date": "2026-10-08T00:00:00",
+            "work_location": "北京市海淀区海龙大厦H座1426",
+            "recipient_email": "candidate@example.com",
+        },
+    )
+    assert response.status_code == 400
+    assert "薪资" in response.text
+
+    response = client.post(
+        "/api/offers",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "candidate_id": candidate.id,
+            "job_id": job.id,
+            "offer_type": "intern",
+            "salary": "300",
+            "pay_date": "2026-10-08T00:00:00",
+            "work_location": "北京市海淀区海龙大厦H座1426",
+            "recipient_email": "candidate@example.com",
+        },
+    )
+    assert response.status_code == 201, response.text
+    attachment = client.post(
+        f"/api/offers/{response.json()['id']}/attachment",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("通知书.pdf", b"attachment", "application/pdf")},
+    )
+    assert attachment.status_code == 400
+    assert "实习生" in attachment.text
 
 
 def test_offer_prepare_generates_email_snapshot_without_pdf(client, context, db_session):
@@ -170,7 +242,7 @@ def test_offer_prepare_generates_email_snapshot_without_pdf(client, context, db_
         headers={"Authorization": f"Bearer {token}"},
     )
     assert custom_preview.status_code == 200, custom_preview.text
-    assert custom_preview.json()["subject_snapshot"] == "专属录用通知 - 候选人甲"
+    assert custom_preview.json()["subject_snapshot"] == "拾光伴学-录用通知书"
     assert "发件人：测试招聘组" in custom_preview.json()["text_snapshot"]
     assert custom_preview.json()["html_snapshot"] == "<p>候选人甲，岗位：<b>Python工程师</b></p>"
     assert custom_preview.json()["has_pdf"] is False

@@ -217,6 +217,7 @@ export function JobDetail() {
           <Button
             variant="secondary"
             onClick={() => setEditMode({ kind: "edit", job: data })}
+            disabled={Boolean(data.merged_into_job_id)}
           >
             <Pencil className="w-4 h-4" />
             编辑
@@ -227,7 +228,7 @@ export function JobDetail() {
               if (
                 await confirm({
                   title: "删除岗位?",
-                  description: `将永久删除「${data.title}」,该岗位下的简历匹配评分会一并清除,关联的面试记录保留 job_id 但岗位标题不再可见。操作不可恢复。`,
+                  description: `将永久删除「${data.title}」及关联面试、Offer与匹配评分。建议通过岗位归类合并重复岗位，或关闭岗位保留历史。删除不可恢复。`,
                   tone: "danger",
                   confirmLabel: "删除",
                 })
@@ -239,7 +240,7 @@ export function JobDetail() {
                 }
               }
             }}
-            disabled={del.isPending}
+            disabled={del.isPending || Boolean(data.merged_into_job_id)}
           >
             <Trash2 className="w-4 h-4" />
             {del.isPending ? "删除中…" : "删除"}
@@ -248,6 +249,7 @@ export function JobDetail() {
       </div>
 
       {/* 标题块 */}
+      {data.merged_into_job_id && <p className="text-sm text-[var(--color-text-secondary)]">此岗位已归并，原JD与历史记录保留。<Link to={`/jobs/${data.merged_into_job_id}`} className="underline ml-2">查看标准岗位</Link></p>}
       <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl p-6 flex flex-col gap-4">
         <div className="flex items-start gap-4">
           <div className="shrink-0 w-12 h-12 rounded-xl bg-[var(--color-bg-subtle)] grid place-items-center text-[var(--color-text-secondary)]">

@@ -19,7 +19,11 @@ _TEMPLATE_KINDS = (
     "interview_invite",
     "interview_schedule",
     *_INTERVIEW_SCHEDULE_KINDS.values(),
+    "interview_schedule_offline",
     "offer",
+    "offer_social",
+    "offer_fresh_graduate",
+    "offer_intern",
 )
 _VARIABLE_RE = re.compile(r"{{\s*([a-z_][a-z0-9_]*)\s*}}")
 
@@ -57,7 +61,13 @@ _ALLOWED_VARIABLES: dict[str, tuple[str, ...]] = {
     "interview_schedule_initial": _SCHEDULE_VARIABLES,
     "interview_schedule_second": _SCHEDULE_VARIABLES,
     "interview_schedule_final": _SCHEDULE_VARIABLES,
+    "interview_schedule_offline": _SCHEDULE_VARIABLES,
     "offer": (
+        "candidate_name", "job_title", "salary", "start_date", "start_date_cn",
+        "issue_date", "work_location", "probation", "response_url", "expires_at",
+        "sender_name", "note", "contact_name", "contact_phone",
+    ),
+    "offer_social": (
         "candidate_name",
         "job_title",
         "salary",
@@ -72,6 +82,16 @@ _ALLOWED_VARIABLES: dict[str, tuple[str, ...]] = {
         "note",
         "contact_name",
         "contact_phone",
+    ),
+    "offer_fresh_graduate": (
+        "candidate_name", "job_title", "salary", "start_date", "start_date_cn",
+        "issue_date", "work_location", "probation", "response_url", "expires_at",
+        "sender_name", "note", "contact_name", "contact_phone",
+    ),
+    "offer_intern": (
+        "candidate_name", "job_title", "salary", "start_date", "start_date_cn",
+        "issue_date", "work_location", "probation", "response_url", "expires_at",
+        "sender_name", "note", "contact_name", "contact_phone",
     ),
 }
 
@@ -180,28 +200,54 @@ _DEFAULTS: dict[str, dict[str, str]] = {
             "<p>期待线上交流！</p><p style='color:#6B7280'>{{sender_name}}</p></div>"
         ),
     },
-    "offer": {
-        "subject_template": "录用通知 -拾光伴学-{{candidate_name}}",
+    "interview_schedule_offline": {
+        "subject_template": "线下版-面试邀请 -拾光伴学-{{candidate_name}}",
+        "text_template": (
+            "您好{{candidate_name}}：\n\n"
+            "我们诚挚邀请您参与拾光伴学的进一步沟通交流。\n\n"
+            "面试信息\n"
+            "面试时间：{{start_time}}\n面试方式：线下\n预计时长：{{duration}}\n"
+            "面试轮次：{{interview_stage}}\n面试地点：{{location}}\n\n"
+            + _COMPANY_INTRO_TEXT
+            + "\n\n如时间冲突请及时告知。\n\n"
+            "联系人：曹梦莹\n联系电话：18911354053\n\n期待线下交流！\n"
+        ),
+        "html_template": (
+            "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
+            "color:#0F1115;line-height:1.75;max-width:680px;font-size:15px'>"
+            "<p>您好{{candidate_name}}：</p>"
+            "<p>我们诚挚邀请您参与拾光伴学的进一步沟通交流。</p>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>面试信息</h3>"
+            "<p>面试时间：{{start_time}}<br>面试方式：线下<br>预计时长：{{duration}}<br>"
+            "面试轮次：{{interview_stage}}<br>面试地点：{{location}}</p>"
+            + _COMPANY_INTRO_HTML
+            + "<p>如时间冲突请及时告知。</p>"
+            "<p>联系人：曹梦莹<br>联系电话：18911354053</p>"
+            "<p>期待线下交流！</p></div>"
+        ),
+    },
+    "offer_social": {
+        "subject_template": "拾光伴学-录用通知书",
         "text_template": (
             "{{candidate_name}}老师，您好：\n\n"
             "欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！\n"
             "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。\n"
             "入职当天，请携带相关入职资料。\n\n"
             "如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。\n\n"
-            "公司地址：北京市海淀区海龙大厦H座1426（现临时办公地点海龙大厦8层）\n\n"
+            "公司地址：{{work_location}}\n\n"
             "入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
             "（若入职另有约定，如远程办理等，按约定执行）\n\n"
-            "报到所需证件：\n\n"
-            "1、身份证（原件及复印件 1 张）；\n"
-            "2、学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；\n"
-            "3、学信网证明（复印件 1 张）；\n"
-            "4、招商银行储蓄卡（原件及复印件 1 张）；\n"
-            "5、上一家公司的离职证明原件；\n"
-            "6、体检报告，即 3 个月以内由市级以上医院或体检中心提供的体检合格证明"
+            "报到所需证件：\n"
+            "身份证（原件及复印件 1 张）；\n"
+            "学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；\n"
+            "学信网证明（复印件 1 张）；\n"
+            "招商银行储蓄卡（原件及复印件 1 张）；\n"
+            "上一家公司的离职证明原件；\n"
+            "体检报告，即 3 个月以内由市级以上医院或体检中心提供的体检合格证明"
             "（验血、验尿、胸透、心电图）；\n\n"
-            "温馨提示：\n\n"
-            "1. 如入职时间需要调整，请至少在约定日期前1天与我们联系；\n"
-            "2. 公司实行薪资保密制度，请勿向他人透露您的薪资情况。\n\n"
+            "温馨提示：\n"
+            "如入职时间需要调整，请至少在约定日期前1天与我们联系；\n"
+            "公司实行薪资保密制度，请勿向他人透露您的薪资情况。\n\n"
             "北京拾光书房文化传媒有限公司 人力资源部\n\n{{issue_date}}\n"
         ),
         "html_template": (
@@ -212,7 +258,7 @@ _DEFAULTS: dict[str, dict[str, str]] = {
             "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。<br>"
             "入职当天，请携带相关入职资料。</p>"
             "<p>如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。</p>"
-            "<p>公司地址：北京市海淀区海龙大厦H座1426（现临时办公地点海龙大厦8层）</p>"
+            "<p>公司地址：{{work_location}}</p>"
             "<p>入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
             "（若入职另有约定，如远程办理等，按约定执行）</p>"
             "<h3 style='font-size:16px;margin:24px 0 8px'>报到所需证件：</h3>"
@@ -231,7 +277,95 @@ _DEFAULTS: dict[str, dict[str, str]] = {
             "<p>北京拾光书房文化传媒有限公司 人力资源部</p><p>{{issue_date}}</p></div>"
         ),
     },
+    "offer_fresh_graduate": {
+        "subject_template": "拾光伴学-录用通知书",
+        "text_template": (
+            "{{candidate_name}}老师，您好：\n\n"
+            "欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！\n"
+            "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。\n"
+            "入职当天，请携带相关入职资料。\n\n"
+            "如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。\n\n"
+            "公司地址：{{work_location}}\n\n"
+            "入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）\n\n"
+            "报到所需证件：\n"
+            "身份证（原件及复印件 1 张）；\n"
+            "学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；\n"
+            "学信网证明（复印件 1 张）；\n"
+            "招商银行储蓄卡（原件及复印件 1 张）；\n\n"
+            "温馨提示：\n"
+            "如入职时间需要调整，请至少在约定日期前1天与我们联系；\n"
+            "公司实行薪资保密制度，请勿向他人透露您的薪资情况。\n\n"
+            "北京拾光书房文化传媒有限公司 人力资源部\n\n{{issue_date}}\n"
+        ),
+        "html_template": (
+            "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
+            "color:#0F1115;line-height:1.75;max-width:680px;font-size:15px'>"
+            "<p>{{candidate_name}}老师，您好：</p>"
+            "<p>欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！<br>"
+            "请您确认预计入职时间 {{start_date_cn}}，详细阅读附件【员工聘用通知书】，并准备相关入职材料。<br>"
+            "入职当天，请携带相关入职资料。</p>"
+            "<p>如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。</p>"
+            "<p>公司地址：{{work_location}}</p>"
+            "<p>入职安排：{{start_date_cn}}9：00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）</p>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>报到所需证件：</h3>"
+            "<ol style='padding-left:24px'>"
+            "<li>身份证（原件及复印件 1 张）；</li>"
+            "<li>学历学位证书、资格证明、获奖证明等原件及复印件（原件及复印件 1 张）；</li>"
+            "<li>学信网证明（复印件 1 张）；</li>"
+            "<li>招商银行储蓄卡（原件及复印件 1 张）；</li></ol>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>温馨提示：</h3>"
+            "<ol style='padding-left:24px'>"
+            "<li>如入职时间需要调整，请至少在约定日期前1天与我们联系；</li>"
+            "<li>公司实行薪资保密制度，请勿向他人透露您的薪资情况。</li></ol>"
+            "<p>北京拾光书房文化传媒有限公司 人力资源部</p><p>{{issue_date}}</p></div>"
+        ),
+    },
+    "offer_intern": {
+        "subject_template": "拾光伴学-录用通知书",
+        "text_template": (
+            "{{candidate_name}}您好：\n\n"
+            "欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！\n"
+            "请您确认入职时间{{start_date_cn}}，薪资{{salary}}元/天，请准备相关入职材料。\n"
+            "入职当天，请携带相关入职资料。\n\n"
+            "如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。\n\n"
+            "公司地址：{{work_location}}\n\n"
+            "入职安排：{{start_date_cn}}9:00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）\n\n"
+            "报到所需证件：\n"
+            "1、身份证(原件及复印件1张）；\n"
+            "2、招商银行储蓄卡（原件及复印件1张）；\n"
+            "3、学生证。\n\n"
+            "温馨提示：\n"
+            "1. 如入职时间需要调整，请至少在约定日期前1天与我们联系；\n"
+            "2. 公司实行薪资保密制度，请勿向他人透露您的薪资情况。\n\n"
+            "北京拾光书房文化传媒有限公司 人力资源部\n\n{{issue_date}}\n"
+        ),
+        "html_template": (
+            "<div style='font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
+            "color:#0F1115;line-height:1.75;max-width:680px;font-size:15px'>"
+            "<p>{{candidate_name}}您好：</p>"
+            "<p>欢迎您加入北京拾光书房文化传媒有限公司，期待您有一段美好的职业旅程！<br>"
+            "请您确认入职时间{{start_date_cn}}，薪资{{salary}}元/天，请准备相关入职材料。<br>"
+            "入职当天，请携带相关入职资料。</p>"
+            "<p>如果对【员工聘用通知书】及入职时间没有异议，请邮件回复确认。</p>"
+            "<p>公司地址：{{work_location}}</p>"
+            "<p>入职安排：{{start_date_cn}}9:00，到达约定地点办理入职"
+            "（若入职另有约定，如远程办理等，按约定执行）</p>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>报到所需证件：</h3>"
+            "<ol style='padding-left:24px'><li>身份证(原件及复印件1张）；</li>"
+            "<li>招商银行储蓄卡（原件及复印件1张）；</li><li>学生证。</li></ol>"
+            "<h3 style='font-size:16px;margin:24px 0 8px'>温馨提示：</h3>"
+            "<ol style='padding-left:24px'><li>如入职时间需要调整，请至少在约定日期前1天与我们联系；</li>"
+            "<li>公司实行薪资保密制度，请勿向他人透露您的薪资情况。</li></ol>"
+            "<p>北京拾光书房文化传媒有限公司 人力资源部</p><p>{{issue_date}}</p></div>"
+        ),
+    },
 }
+
+# ``offer`` 是旧版模板接口，保留默认读取兼容；新 Offer 按三种类型分别使用上述模板。
+_DEFAULTS["offer"] = dict(_DEFAULTS["offer_social"])
 
 for _kind, _stage_label in (
     ("interview_schedule_initial", "初试"),
@@ -319,6 +453,12 @@ def render_template(
 ) -> RenderedEmail:
     row = get_template(db, tenant_id, kind)
     source_kind = kind
+    if row is None and kind == "offer_social":
+        # 0047 前保存的 offer 自定义模板迁移前仍可读取，避免发布窗口丢失租户文案。
+        row = get_template(db, tenant_id, "offer")
+        if row is not None:
+            source_kind = "offer"
+
     if row is None and kind in _INTERVIEW_SCHEDULE_KINDS.values():
         # 阶段模板尚未配置时兼容原真人面试自定义模板，避免升级后覆盖租户已有文案。
         row = get_template(db, tenant_id, "interview_schedule")
@@ -375,11 +515,13 @@ def render_template(
     )
 
 
-def interview_schedule_kind(stage: str) -> str:
+def interview_schedule_kind(stage: str, method: str = "online") -> str:
     try:
-        return _INTERVIEW_SCHEDULE_KINDS[stage]
+        online_kind = _INTERVIEW_SCHEDULE_KINDS[stage]
     except KeyError as exc:
         raise ValueError(f"不支持的面试阶段：{stage}") from exc
+    # 线下不回退租户已有的线上模板，避免混入会议链接和提前上线提示。
+    return "interview_schedule_offline" if method == "offline" else online_kind
 
 
 def _render(template: str, values: dict[str, str]) -> str:

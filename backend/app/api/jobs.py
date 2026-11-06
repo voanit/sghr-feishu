@@ -82,10 +82,16 @@ class JobOut(BaseModel):
     current_version: int
     created_at: datetime
     updated_at: datetime
+    is_standard: bool
+    aliases: list[str]
+    merged_into_job_id: str | None
 
 
 def _job_out(j: Job) -> JobOut:
     return JobOut(
+        is_standard=j.is_standard,
+        aliases=j.aliases,
+        merged_into_job_id=j.merged_into_job_id,
         id=j.id,
         title=j.title,
         level=j.level,
@@ -141,6 +147,7 @@ def list_jobs(
     ),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
+    standard_only: bool = False,
 ) -> PageOut[JobOut]:
     """列出本租户岗位(分页)。
 
@@ -149,7 +156,9 @@ def list_jobs(
     名,真要按技能找有匹配评估页可走)。
     """
     limit, offset, q = p
-    stmt = select(Job).where(Job.tenant_id == current.tenant_id)
+    stmt = select(Job).where(Job.tenant_id == current.tenant_id, Job.merged_into_job_id.is_(None))
+    if standard_only:
+        stmt = stmt.where(Job.is_standard.is_(True))
     stmt = apply_org_filter(
         stmt, org_column=Job.org_unit_id, scope=get_org_scope(db, current)
     )
@@ -258,10 +267,12 @@ def update_job(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> JobOut:
-    job = db.get(Job, job_id)
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
     if not job or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "岗位不存在")
     ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    if job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请编辑标准岗位")
     before = {
         "title": job.title,
         "level": job.level,
@@ -321,10 +332,14 @@ def delete_job(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> None:
-    job = db.get(Job, job_id)
+    # 与归并共用行锁，拿到锁后检查最新状态，防止等待中的DELETE清掉归并历史。
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
     if not job or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "岗位不存在")
     ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    from app.domain.models import JobMonthlyTarget
+    if job.merged_into_job_id or db.scalar(select(Job.id).where(Job.merged_into_job_id == job.id).limit(1)) or db.scalar(select(JobMonthlyTarget.id).where(JobMonthlyTarget.job_id == job.id).limit(1)):
+        raise HTTPException(409, "岗位已有归并历史或月目标，请关闭岗位，不可删除历史")
     write_audit(
         db,
         actor=current,
@@ -336,6 +351,38 @@ def delete_job(
     )
     db.delete(job)
     db.commit()
+
+
+class JobClassificationIn(BaseModel):
+    aliases: list[str] = Field(default_factory=list, max_length=100)
+
+
+@router.put("/{job_id}/classification", response_model=JobOut, dependencies=[Depends(require_permission(PERM_WRITE_JOBS))])
+def classify_job(job_id: str, body: JobClassificationIn, request: Request, db: Session = Depends(get_db), current: User = Depends(get_current_user)):
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
+    if not job or job.tenant_id != current.tenant_id:
+        raise HTTPException(404, "岗位不存在")
+    ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    if job.merged_into_job_id:
+        raise HTTPException(409, "该岗位已归并")
+    aliases = list(dict.fromkeys(alias.strip() for alias in body.aliases if alias.strip()))
+    if any(len(alias) > 256 for alias in aliases):
+        raise HTTPException(422, "岗位别名最多256个字符")
+    job.is_standard = True
+    job.aliases = aliases
+    write_audit(db, actor=current, entity_type="job", entity_id=job.id, action="classify", detail={"aliases": aliases}, request=request)
+    db.commit()
+    return _job_out(job)
+
+
+class JobMergeIn(BaseModel):
+    target_job_id: str = Field(min_length=1, max_length=36)
+
+
+@router.post("/{job_id}/merge", response_model=JobOut, dependencies=[Depends(require_permission(PERM_WRITE_JOBS))])
+def merge_jobs(job_id: str, body: JobMergeIn, request: Request, db: Session = Depends(get_db), current: User = Depends(get_current_user)):
+    from app.services.job_merge import merge_job
+    return _job_out(merge_job(db, source_id=job_id, target_id=body.target_job_id, current=current, request=request))
 
 
 @router.patch(
@@ -355,10 +402,12 @@ def update_job_status(
     open → paused / closed:停止后续匹配评估的入队,但已生成的匹配分保留
     paused / closed → open:重新触发一次匹配评估(对最近 50 份 done 简历)
     """
-    job = db.get(Job, job_id)
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
     if not job or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "岗位不存在")
     ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    if job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，不可重新开启")
     new_status = _validate_status(body.status)
     old_status = job.status
     job.status = new_status

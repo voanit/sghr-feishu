@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import html
+from datetime import UTC
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -63,21 +65,28 @@ def prepare_candidate_email_draft(
         1,
         round((round_row.scheduled_end_at - round_row.scheduled_at).total_seconds() / 60),
     )
+    # 排期按 naive UTC 存储，候选人邮件统一转为北京时间，避免比页面早 8 小时。
+    interview_timezone = ZoneInfo("Asia/Shanghai")
+    start_time = round_row.scheduled_at.replace(tzinfo=UTC).astimezone(interview_timezone)
+    end_time = round_row.scheduled_end_at.replace(tzinfo=UTC).astimezone(interview_timezone)
+    method = round_row.interview_method or ("online" if round_row.meeting_url else "offline")
     rendered = render_template(
         db,
         round_row.tenant_id,
-        interview_schedule_kind(round_row.stage),
+        interview_schedule_kind(round_row.stage, method),
         {
             "candidate_name": candidate.name,
             "job_title": job.title,
             "interview_stage": _STAGE_LABELS.get(round_row.stage, round_row.stage),
-            "start_time": round_row.scheduled_at.strftime("%Y-%m-%d %H:%M"),
-            "end_time": round_row.scheduled_end_at.strftime("%Y-%m-%d %H:%M"),
-            "location": round_row.location or "线上面试",
+            "start_time": start_time.strftime("%Y-%m-%d %H:%M"),
+            "end_time": end_time.strftime("%Y-%m-%d %H:%M"),
+            "location": round_row.location or (
+                "北京海淀区海龙大厦H座1426" if method == "offline" else "线上面试"
+            ),
             "meeting_url": round_row.meeting_url or "无",
             "meeting_no": round_row.meeting_no or "—",
             "duration": f"{duration_minutes}分钟",
-            "interview_method": "线上" if round_row.meeting_url else "线下",
+            "interview_method": "线下" if method == "offline" else "线上",
             "interviewer_title": interviewer_title,
             "sender_name": sender_name,
             **recruitment_contact_values(

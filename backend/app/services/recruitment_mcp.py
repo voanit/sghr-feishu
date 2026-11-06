@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -87,6 +87,7 @@ def _round_result(round_row: InterviewRound, action: str) -> dict[str, Any]:
         "status": round_row.status,
         "scheduled_at": iso(round_row.scheduled_at),
         "scheduled_end_at": iso(round_row.scheduled_end_at),
+        "interview_method": round_row.interview_method or ("online" if round_row.meeting_url else "offline"),
         "location": round_row.location,
         "meeting_url": round_row.meeting_url,
         "calendar_status": round_row.calendar_status,
@@ -128,7 +129,7 @@ def _scoped_candidates(db: Session, current: User):
 
 
 def _scoped_jobs(db: Session, current: User):
-    stmt = select(Job).where(Job.tenant_id == current.tenant_id)
+    stmt = select(Job).where(Job.tenant_id == current.tenant_id, Job.merged_into_job_id.is_(None))
     return apply_org_filter(stmt, org_column=Job.org_unit_id, scope=get_org_scope(db, current))
 
 
@@ -155,6 +156,7 @@ def schedule_interview_round(
     round_no: int = 1,
     scheduled_at: datetime,
     scheduled_end_at: datetime,
+    interview_method: Literal["online", "offline"] | None = None,
     location: str | None = None,
     meeting_url: str | None = None,
     meeting_no: str | None = None,
@@ -175,10 +177,15 @@ def schedule_interview_round(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "round_no 必须在 1 到 10 之间")
     start = _round_time(scheduled_at, "scheduled_at")
     end = _round_time(scheduled_end_at, "scheduled_end_at")
+    if interview_method not in (None, "online", "offline"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "不支持的面试方式")
+    method = interview_method or ("online" if meeting_url and meeting_url.strip() else "offline")
     if end <= start:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "面试结束时间必须晚于开始时间")
     candidate = db.get(Candidate, candidate_id)
-    job = db.get(Job, job_id)
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+    if job and job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请选择标准岗位")
     if (
         candidate is None
         or job is None
@@ -219,6 +226,7 @@ def schedule_interview_round(
         action = (
             "existing"
             if round_row.scheduled_at == start and round_row.scheduled_end_at == end
+            and (round_row.interview_method or ("online" if round_row.meeting_url else "offline")) == method
             else "rescheduled"
         )
     else:
@@ -243,6 +251,10 @@ def schedule_interview_round(
         round_row.location = location.strip() if location else None
         round_row.meeting_url = meeting_url.strip() if meeting_url else None
         round_row.meeting_no = meeting_no.strip() if meeting_no else None
+        round_row.interview_method = method
+        if method == "offline":
+            round_row.meeting_url = None
+            round_row.meeting_no = None
         owner_emails = db.scalars(
             select(JobOwner.email)
             .join(JobOwnerLink, JobOwnerLink.owner_id == JobOwner.id)

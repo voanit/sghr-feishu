@@ -21,7 +21,17 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -184,6 +194,7 @@ async def upload(
     request: Request,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
+    applied_job_id: str | None = Form(None),
 ) -> ResumeOut:
     name = file.filename or "unknown"
     ext = Path(name).suffix.lower()
@@ -195,6 +206,12 @@ async def upload(
         raise HTTPException(400, "文件为空")
     if len(data) > _MAX_BYTES:
         raise HTTPException(413, f"文件超过 {_MAX_BYTES // 1024 // 1024} MB 限制")
+    # 显式关联优先于自动识别，保存文件前先校验真实岗位和组织权限。
+    if applied_job_id:
+        job = db.scalar(select(Job).where(Job.id == applied_job_id).with_for_update().execution_options(populate_existing=True))
+        if not job or job.tenant_id != current.tenant_id or job.merged_into_job_id:
+            raise HTTPException(404, "岗位不存在或已归并")
+        ensure_can_see(get_org_scope(db, current), job.org_unit_id)
 
     # 1. 存储原文件
     now = datetime.utcnow()
@@ -230,6 +247,7 @@ async def upload(
         salary=meta.salary if meta else None,
         work_years=meta.work_years if meta else None,
         actor_user_id=current.id,
+        applied_job_id=applied_job_id,
     )
 
     # 4. 简历入库 (parse_status=pending,等 worker 跑全文解析)
@@ -253,7 +271,7 @@ async def upload(
         # 文件名解析出的结构化画像及真实应聘岗位留档在简历行。
         job_title=meta.job_title if meta else None,
         # 无岗位名的新简历不能误继承候选人上一份简历的岗位。
-        applied_job_id=candidate.applied_job_id if meta and meta.job_title else None,
+        applied_job_id=applied_job_id or (candidate.applied_job_id if meta and meta.job_title else None),
         city=meta.city if meta else None,
         salary=meta.salary if meta else None,
         work_years=meta.work_years if meta else None,
@@ -473,6 +491,16 @@ def patch_resume(
         if not _PHONE_RE.match(body.phone.strip()):
             raise HTTPException(400, "手机号格式不合法(支持 11 位中国大陆 / +国际格式)")
 
+    # 岗位先锁定再更新候选人，与归并保持相同锁顺序，避免校验后写回源岗位。
+    job = None
+    if "applied_job_id" in body.model_fields_set and body.applied_job_id is not None:
+        job = db.scalar(select(Job).where(Job.id == body.applied_job_id).with_for_update().execution_options(populate_existing=True))
+        if job is None or job.tenant_id != current.tenant_id:
+            raise HTTPException(404, "岗位不存在")
+        if job.merged_into_job_id:
+            raise HTTPException(409, "岗位已归并，请选择标准岗位")
+        ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+
     update_candidate_contact(
         db,
         candidate=c,
@@ -493,10 +521,6 @@ def patch_resume(
         if body.applied_job_id is None:
             r.applied_job_id = None
         else:
-            job = db.get(Job, body.applied_job_id)
-            if job is None or job.tenant_id != current.tenant_id:
-                raise HTTPException(404, "岗位不存在")
-            ensure_can_see(get_org_scope(db, current), job.org_unit_id)
             # 岗位归属保存在单份简历上,不覆盖候选人或其他简历的历史岗位。
             r.applied_job_id = job.id
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -38,6 +39,7 @@ from app.domain.models import (
     CandidateGroupMember,
     CandidateNote,
     Interview,
+    InterviewStage,
     Job,
     Resume,
     ResumeJobMatch,
@@ -110,6 +112,8 @@ class StageIn(BaseModel):
     """人工设置候选人招聘阶段,仅接受 STAGES 内的取值。"""
 
     stage: str
+    onboard_job_id: str | None = Field(None, max_length=36)
+    onboard_date: date | None = None
 
     @field_validator("stage")
     @classmethod
@@ -682,6 +686,11 @@ def get_talent(
     ).all()
     job_ids.update(m.job_id for m, _ in matches)
     titles = _bulk_job_titles(db, job_ids)
+    # 评分仍指向原JD，后续招聘动作应选择归并后的标准岗位，不能重新挂回历史源岗位。
+    merged_jobs = dict(db.execute(select(Job.id, Job.merged_into_job_id).where(
+        Job.id.in_(job_ids), Job.tenant_id == current.tenant_id, Job.merged_into_job_id.is_not(None),
+    )).all())
+    merged_titles = _bulk_job_titles(db, set(merged_jobs.values()))
 
     group_rows = db.scalars(
         select(CandidateGroup)
@@ -738,7 +747,9 @@ def get_talent(
         interviews=[
             _serialize_interview(i, titles.get(i.job_id)) for i in interviews
         ],
-        matches=[_serialize_match(m, titles.get(m.job_id)) for m, _ in matches],
+        matches=[{**_serialize_match(m, titles.get(m.job_id)),
+                  "merged_into_job_id": merged_jobs.get(m.job_id),
+                  "merged_into_job_title": merged_titles.get(merged_jobs.get(m.job_id))} for m, _ in matches],
         groups=[
             {"id": g.id, "name": g.name, "description": g.description}
             for g in group_rows
@@ -925,13 +936,38 @@ def set_stage(
 ) -> dict[str, str]:
     """人工设置候选人招聘阶段(面试进度)。
 
-    只改 ``stage`` 这一列,不触碰 ``status``(档案生命周期)与面试记录,
-    避免人工标记覆盖面试事实。变更写审计便于回溯是谁改的进度。
+    不触碰 ``status``(档案生命周期)与面试记录；入职独立记录岗位和日期，
+    历史待归属流水由HR确认补全。变更写审计便于回溯。
     """
     c = _get_candidate(db, candidate_id=candidate_id, current=current)
+    # 统一按岗位→候选人顺序加锁，与岗位归并保持一致，重复提交只生成一条入职流水。
+    if body.stage == "onboarded":
+        job = db.scalar(select(Job).where(Job.id == body.onboard_job_id).with_for_update().execution_options(populate_existing=True)) if body.onboard_job_id else None
+        if not job or job.tenant_id != current.tenant_id or job.merged_into_job_id:
+            raise HTTPException(400, "请明确选择入职岗位")
+        ensure_can_see(get_org_scope(db, current), job.org_unit_id)
+    c = db.scalar(select(Candidate).where(Candidate.id == c.id).with_for_update().execution_options(populate_existing=True))
+    if c is None:
+        raise HTTPException(404, "候选人不存在")
     before = c.stage
-    if before == body.stage:
+    if before == body.stage and (body.stage != "onboarded" or db.scalar(select(InterviewStage.id).where(
+        InterviewStage.candidate_id == c.id, InterviewStage.stage == "onboard", InterviewStage.job_id.is_not(None), InterviewStage.result == "passed",
+    ).limit(1))):
         return {"stage": c.stage}
+    # 入职独立留岗位/日期快照，后续上传简历不能改写历史入职归属。
+    if body.stage == "onboarded":
+        tz = ZoneInfo("Asia/Shanghai")
+        onboard_date = body.onboard_date or datetime.now(tz).date()
+        entered = datetime.combine(onboard_date, time.min, tzinfo=tz).astimezone(UTC).replace(tzinfo=None)
+        pending = db.scalar(select(InterviewStage).where(
+            InterviewStage.candidate_id == c.id, InterviewStage.stage == "onboard",
+            InterviewStage.job_id.is_(None), InterviewStage.result == "passed",
+        ).order_by(InterviewStage.entered_at.desc()).limit(1)) if before == "onboarded" else None
+        if pending:
+            pending.job_id, pending.entered_at, pending.note = job.id, entered, "HR补全历史入职岗位及日期"
+        else:
+            db.add(InterviewStage(tenant_id=current.tenant_id, candidate_id=c.id, job_id=job.id,
+                                  stage="onboard", entered_at=entered, result="passed", note="HR确认入职"))
     c.stage = body.stage
     _touch_last_active(c)
     write_audit(
@@ -940,7 +976,7 @@ def set_stage(
         entity_type="candidate",
         entity_id=c.id,
         action="update_stage",
-        detail={"before": before, "after": body.stage},
+        detail={"before": before, "after": body.stage, "onboard_job_id": body.onboard_job_id, "onboard_date": str(body.onboard_date) if body.onboard_date else None},
         request=request,
     )
     db.commit()

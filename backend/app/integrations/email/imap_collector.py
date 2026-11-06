@@ -104,7 +104,8 @@ def _send_imap_id(mb) -> None:
     if "ID" not in capabilities:
         return
     try:
-        mb.client._simple_command("ID", _IMAP_ID_ARGS)  # noqa: SLF001
+        # imaplib 未内置 ID；通过扩展命令接口注册后发送。
+        mb.client.xatom("ID", _IMAP_ID_ARGS)
         # 读掉 untagged 响应, 避免污染下一条命令的响应队列
         mb.client._untagged_response("OK", [None], "ID")  # noqa: SLF001
     except Exception as e:  # noqa: BLE001
@@ -123,7 +124,8 @@ def _open_mailbox(
     cls = MailBox if ssl else MailBoxUnencrypted
     try:
         mb = cls(host, port=port, timeout=timeout)
-        mb.login(email, password)
+        # 禁止 login 自动 SELECT，网易邮箱必须先上报客户端 ID 才能打开文件夹。
+        mb.login(email, password, initial_folder=None)
     except Exception as e:  # noqa: BLE001 — imap_tools 抛多种异常
         raise EmailFetchError(f"IMAP 登录失败: {e}") from e
     _send_imap_id(mb)
@@ -295,6 +297,11 @@ def test_connection(
             timeout=timeout,
         )
         try:
+            # 与实际同步保持一致，确认上报客户端 ID 后能够打开收件箱。
+            try:
+                mb.folder.set("INBOX")
+            except Exception as e:  # noqa: BLE001
+                raise EmailFetchError(f"无法打开邮箱文件夹 'INBOX': {e}") from e
             folders = [f.name for f in mb.folder.list()][:5]
             return True, f"登录成功,文件夹示例: {', '.join(folders) or '(无)'}"
         finally:

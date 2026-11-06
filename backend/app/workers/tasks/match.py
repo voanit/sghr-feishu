@@ -49,12 +49,16 @@ def _get_or_create_match(
     resume_id: str,
     job_id: str,
     created_by: str | None = None,
-) -> ResumeJobMatch:
+) -> ResumeJobMatch | None:
     """upsert 占位行。已存在(任意状态)的直接复用,新建的 status='pending'。
 
     并发场景:多个 worker 可能同时创建同一对 (resume, job),unique constraint
     会让其中一个失败,捕获后重新查询返回那个胜出的行。
     """
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
+    # 旧队列任务不再向历史源岗位写pending，也不套用另一份JD重新创建评分。
+    if job is None or job.merged_into_job_id:
+        return None
     existing = db.scalars(
         select(ResumeJobMatch).where(
             ResumeJobMatch.resume_id == resume_id,
@@ -114,10 +118,12 @@ def evaluate_match(self: Any, match_id: str) -> dict[str, Any]:
             }
 
         resume = db.get(Resume, m.resume_id)
-        job = db.get(Job, m.job_id)
+        job = db.scalar(select(Job).where(Job.id == m.job_id).with_for_update().execution_options(populate_existing=True))
         if resume is None or job is None:
             _mark_failed(db, m, "关联简历或岗位已删除")
             return {"match_id": match_id, "status": "failed"}
+        if job.merged_into_job_id:
+            return {"match_id": match_id, "status": "merged_history"}
 
         m.status = "matching"
         m.started_at = _utcnow_naive()
@@ -173,6 +179,7 @@ def evaluate_matches_for_resume(
             .where(
                 Job.tenant_id == resume.tenant_id,
                 Job.status == "open",
+                Job.merged_into_job_id.is_(None),
             )
             .order_by(Job.created_at.desc())
             .limit(max_jobs)
@@ -188,7 +195,7 @@ def evaluate_matches_for_resume(
                 created_by=created_by,
             )
             # 已 done / failed 的不重投(HR 显式 regen 才会重投)
-            if m.status in ("done", "failed", "matching"):
+            if m is None or m.status in ("done", "failed", "matching"):
                 continue
             evaluate_match.delay(m.id)
             enqueued += 1
@@ -226,6 +233,8 @@ def evaluate_matches_for_job(
         job = db.get(Job, job_id)
         if job is None:
             return {"job_id": job_id, "status": "missing"}
+        if job.merged_into_job_id:
+            return {"job_id": job_id, "status": "merged"}
 
         resumes = db.scalars(
             select(Resume)
@@ -246,7 +255,7 @@ def evaluate_matches_for_job(
                 job_id=job.id,
                 created_by=created_by,
             )
-            if m.status in ("done", "failed", "matching"):
+            if m is None or m.status in ("done", "failed", "matching"):
                 continue
             evaluate_match.delay(m.id)
             enqueued += 1

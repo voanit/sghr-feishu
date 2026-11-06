@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
+import { JobSelect } from "@/components/JobSelect";
 import { useConfirm } from "@/components/ui/confirm";
 import {
   ApiError,
@@ -81,11 +82,6 @@ type ResumeRow = {
   skills: string[];
 };
 
-type JobAssociationOption = {
-  id: string;
-  title: string;
-};
-
 type InterviewRow = {
   id: string;
   job_id: string;
@@ -103,6 +99,8 @@ type MatchRow = {
   resume_id: string;
   job_id: string;
   job_title: string | null;
+  merged_into_job_id: string | null;
+  merged_into_job_title: string | null;
   status: string;
   score: number | null;
   created_at: string;
@@ -162,6 +160,7 @@ type Round = {
   status: string;
   scheduled_at: string | null;
   scheduled_end_at: string | null;
+  interview_method: "online" | "offline";
   location: string | null;
   meeting_url: string | null;
   meeting_no: string | null;
@@ -205,6 +204,7 @@ type Offer = {
   job_id: string;
   round_id: string | null;
   status: string;
+  offer_type: "fresh_graduate" | "social" | "intern";
   salary: string | null;
   pay_date: string | null;
   work_location: string | null;
@@ -230,6 +230,19 @@ type Offer = {
 };
 
 const OFFER_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+const OFFER_TYPE_OPTIONS = [
+  { value: "fresh_graduate", label: "应届生" },
+  { value: "social", label: "社招" },
+  { value: "intern", label: "实习生" },
+] as const;
+const OFFER_LOCATIONS = [
+  "北京市海淀区海龙大厦H座1426",
+  "北京海淀区万泉商务花园602",
+] as const;
+
+function offerTypeLabel(value: Offer["offer_type"]): string {
+  return OFFER_TYPE_OPTIONS.find((option) => option.value === value)?.label ?? "社招";
+}
 
 const ROUND_STAGE_LABEL: Record<string, string> = {
   initial: "初试",
@@ -256,12 +269,18 @@ function calendarStatusLabel(status: string): string {
   return status;
 }
 
-function addHourToDateTimeLocal(value: string): string {
-  const date = new Date(value);
+// datetime-local 不接受时区，UTC 排期回填前须转换为浏览器本地时间。
+function formatDateTimeLocal(date: Date): string {
   if (Number.isNaN(date.getTime())) return "";
-  date.setHours(date.getHours() + 1);
   const pad = (part: number) => String(part).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function addInterviewDuration(value: string): string {
+  const date = new Date(value);
+  // 新排期默认45分钟，邮件时长仍以HR最终选择的开始、结束时间计算。
+  date.setMinutes(date.getMinutes() + 45);
+  return formatDateTimeLocal(date);
 }
 
 const ROUND_STATUS_LABEL: Record<string, string> = {
@@ -320,21 +339,13 @@ export function TalentDetail() {
 
   const qc = useQueryClient();
   const [stageError, setStageError] = useState<string | null>(null);
+  const [onboardOpen, setOnboardOpen] = useState(false);
+  const [onboardJobId, setOnboardJobId] = useState("");
+  const [onboardDate, setOnboardDate] = useState(new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date()));
 
   const { data, isLoading, error } = useQuery<TalentDetail>({
     queryKey: ["talent", id],
     queryFn: () => fetchJSON<TalentDetail>(`/api/talents/${id}`),
-  });
-  const {
-    data: associationJobPage,
-    isLoading: associationJobsLoading,
-    isError: associationJobsError,
-  } = useQuery<{ items: JobAssociationOption[] }>({
-    queryKey: ["jobs", "resume-association"],
-    queryFn: () =>
-      fetchJSON<{ items: JobAssociationOption[] }>(
-        "/api/jobs/?limit=200&offset=0",
-      ),
   });
   const { data: timeline } = useQuery<TimelineEvent[]>({
     queryKey: ["talent-timeline", id],
@@ -373,7 +384,7 @@ export function TalentDetail() {
     mutationFn: (stage: string) =>
       fetchJSON<{ stage: string }>(`/api/talents/${id}/stage`, {
         method: "PUT",
-        body: JSON.stringify({ stage }),
+        body: JSON.stringify({ stage, ...(stage === "onboarded" ? { onboard_job_id: onboardJobId, onboard_date: onboardDate } : {}) }),
       }),
     onMutate: async (stage) => {
       setStageError(null);
@@ -391,10 +402,11 @@ export function TalentDetail() {
       }
       setStageError(error instanceof ApiError ? error.message : "状态更新失败");
     },
+    onSuccess: () => setOnboardOpen(false),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ["talent", id] });
       qc.invalidateQueries({ queryKey: ["talents"] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
     },
   });
 
@@ -495,13 +507,21 @@ export function TalentDetail() {
               }]
             : [],
         ),
-        ...c.matches.map((m) => ({ id: m.job_id, title: m.job_title })),
+        ...c.matches.map((m) => ({ id: m.merged_into_job_id ?? m.job_id, title: m.merged_into_job_id ? m.merged_into_job_title : m.job_title })),
       ].map((job) => [job.id, job]),
     ).values(),
   );
 
   return (
     <main className="p-8 flex flex-col gap-6 max-w-[1200px] mx-auto w-full">
+      <Modal open={onboardOpen} title="确认入职" description="按实际入职岗位和日期计入当月招聘目标" onClose={() => setOnboardOpen(false)}>
+        <div className="flex flex-col gap-4 pb-4">
+          <JobSelect value={onboardJobId} selectedTitle={null} onChange={setOnboardJobId} disabled={setTalentStage.isPending} />
+          <label className="flex flex-col gap-1 text-sm">入职日期<input type="date" value={onboardDate} onChange={(event) => setOnboardDate(event.target.value)} className="border rounded-lg p-2" /></label>
+          {stageError && <p role="alert" className="text-sm text-red-600">{stageError}</p>}
+          <Button disabled={!onboardJobId || !onboardDate || setTalentStage.isPending} onClick={() => setTalentStage.mutate("onboarded")}>确认入职</Button>
+        </div>
+      </Modal>
       <Link
         to="/talents"
         className="self-start text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] flex items-center gap-1"
@@ -541,7 +561,13 @@ export function TalentDetail() {
               {canSetStage ? (
                 <Select
                   value={c.stage}
-                  onChange={(stage) => setTalentStage.mutate(stage)}
+                  onChange={(stage) => {
+                    if (stage === "onboarded") {
+                      setOnboardJobId(c.applied_job_id ?? "");
+                      setStageError(null);
+                      setOnboardOpen(true);
+                    } else setTalentStage.mutate(stage);
+                  }}
                   options={STAGE_OPTIONS}
                   disabled={setTalentStage.isPending}
                   className="w-[132px] [&>button]:h-8 [&>button]:rounded-md [&>button]:px-2.5 [&>button]:text-[12px]"
@@ -742,9 +768,6 @@ export function TalentDetail() {
             resumes={c.resumes}
             candidateId={c.id}
             canSetStage={canSetStage}
-            jobs={associationJobPage?.items ?? []}
-            jobsLoading={associationJobsLoading}
-            jobsError={associationJobsError}
             dlId={dlId}
             dlErr={dlErr}
             onPreview={handlePreview}
@@ -808,9 +831,6 @@ function ResumeVersionsContent({
   resumes,
   candidateId,
   canSetStage,
-  jobs,
-  jobsLoading,
-  jobsError,
   dlId,
   dlErr,
   onPreview,
@@ -819,9 +839,6 @@ function ResumeVersionsContent({
   resumes: ResumeRow[];
   candidateId: string;
   canSetStage: boolean;
-  jobs: JobAssociationOption[];
-  jobsLoading: boolean;
-  jobsError: boolean;
   dlId: string | null;
   dlErr: Record<string, string>;
   onPreview: (resume: ResumeRow) => Promise<void>;
@@ -844,6 +861,7 @@ function ResumeVersionsContent({
       void qc.invalidateQueries({ queryKey: ["talent", candidateId] });
       void qc.invalidateQueries({ queryKey: ["talents"] });
       void qc.invalidateQueries({ queryKey: ["resumes"] });
+      void qc.invalidateQueries({ queryKey: ["recruitment"] });
     },
   });
 
@@ -905,43 +923,18 @@ function ResumeVersionsContent({
             )}
             {canSetStage && (
               <div className="mt-1 max-w-md">
-                <Select
+                <JobSelect
                   value={r.applied_job_id ?? ""}
+                  selectedTitle={r.applied_job_title}
                   onChange={(jobId) =>
                     updateAssociation.mutate({
                       resumeId: r.id,
                       jobId: jobId || null,
                     })
                   }
-                  options={[
-                    { value: "", label: "未关联岗位" },
-                    ...jobs.map((job) => ({ value: job.id, label: job.title })),
-                    ...(r.applied_job_id &&
-                    !jobs.some((job) => job.id === r.applied_job_id)
-                      ? [
-                          {
-                            value: r.applied_job_id,
-                            label: r.applied_job_title ?? r.job_title ?? "已关联岗位",
-                          },
-                        ]
-                      : []),
-                  ]}
-                  placeholder={
-                    jobsError
-                      ? "岗位列表加载失败"
-                      : jobsLoading
-                        ? "岗位列表加载中…"
-                        : "选择真实岗位"
-                  }
-                  disabled={jobsLoading || jobsError || updateAssociation.isPending}
-                  className="[&>button]:h-8 [&>button]:rounded-md [&>button]:px-2.5 [&>button]:text-[12px]"
+                  disabled={updateAssociation.isPending}
                 />
               </div>
-            )}
-            {jobsError && canSetStage && (
-              <span className="text-[12px] text-red-500">
-                岗位列表加载失败，请刷新页面后重试
-              </span>
             )}
             {associationError && (
               <span className="text-[12px] text-red-500">{associationError}</span>
@@ -1638,6 +1631,7 @@ function RoundsCard({
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
   const [scheduledAt, setScheduledAt] = useState("");
   const [scheduledEndAt, setScheduledEndAt] = useState("");
+  const [interviewMethod, setInterviewMethod] = useState<"online" | "offline">("online");
   const [location, setLocation] = useState("");
   const [meetingUrl, setMeetingUrl] = useState("");
   const [notifyEmail, setNotifyEmail] = useState(candidateEmail ?? "");
@@ -1671,8 +1665,9 @@ function RoundsCard({
   const schedulePayload = () => ({
     scheduled_at: new Date(scheduledAt).toISOString(),
     scheduled_end_at: new Date(scheduledEndAt).toISOString(),
+    interview_method: interviewMethod,
     location: location || null,
-    meeting_url: meetingUrl || null,
+    meeting_url: interviewMethod === "online" ? meetingUrl || null : null,
     calendar_attendee_emails: attendeeEmails,
     notify_email: notifyEmail || null,
     notify_candidate_email: notifyCandidate,
@@ -1729,7 +1724,7 @@ function RoundsCard({
       fetchJSON<Round>(`/api/rounds/${id}/${action}`, { method: "POST" }),
     onSuccess: (round, variables) => {
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
       if (variables.action === "cancel" && round.candidate_email_status === "draft") {
         void openCandidateEmail(round.id);
       }
@@ -1752,7 +1747,7 @@ function RoundsCard({
       qc.invalidateQueries({ queryKey: ["talent", candidateId] });
       qc.invalidateQueries({ queryKey: ["talents"] });
       qc.invalidateQueries({ queryKey: ["talent-rounds", candidateId] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
       setEndingRoundId(null);
       setActionError(null);
     },
@@ -1882,10 +1877,12 @@ function RoundsCard({
                         setActionError(null);
                         setEditingRoundId(r.id);
                         setJobId(r.job_id);
-                        setScheduledAt(r.scheduled_at?.slice(0, 16) ?? "");
-                        setScheduledEndAt(r.scheduled_end_at?.slice(0, 16) ?? "");
+                        setStage(r.stage);
+                        setScheduledAt(r.scheduled_at ? formatDateTimeLocal(new Date(r.scheduled_at)) : "");
+                        setScheduledEndAt(r.scheduled_end_at ? formatDateTimeLocal(new Date(r.scheduled_end_at)) : "");
                         setLocation(r.location ?? "");
                         setMeetingUrl(r.meeting_url ?? "");
+                        setInterviewMethod(r.interview_method);
                         setNotifyEmail(r.notify_email ?? candidateEmail ?? "");
                         setAttendeeEmails(r.calendar_attendee_emails);
                         setNotifyCandidate(r.candidate_email_status !== "not_requested");
@@ -1998,15 +1995,29 @@ function RoundsCard({
               ))}
             </select>
           </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-[var(--color-text-secondary)]">面试方式</span>
+            <Select
+              value={interviewMethod}
+              onChange={(value) => {
+                const method = value as "online" | "offline";
+                setInterviewMethod(method);
+                // 默认地点由明确的面试方式决定，HR 可继续修改实际地址。
+                setLocation(method === "offline" ? "北京海淀区海龙大厦H座1426" : "");
+                if (method === "offline") setMeetingUrl("");
+              }}
+              options={[{ value: "online", label: "线上" }, { value: "offline", label: "线下" }]}
+            />
+          </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">开始时间</span><input type="datetime-local" value={scheduledAt} onChange={(e) => {
               const value = e.target.value;
               setScheduledAt(value);
-              if (!editingRoundId) setScheduledEndAt(value ? addHourToDateTimeLocal(value) : "");
+              if (!editingRoundId) setScheduledEndAt(value ? addInterviewDuration(value) : "");
             }} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">结束时间</span><input type="datetime-local" value={scheduledEndAt} onChange={(e) => setScheduledEndAt(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
             <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">地点</span><input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="会议室或线上" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-            <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">会议链接（可选）</span><input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="腾讯会议等链接" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+            {interviewMethod === "online" && <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">会议链接（可选）</span><input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="腾讯会议等链接" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>}
           </div>
           <div className="flex flex-col gap-2">
             <span className="text-[12px] text-[var(--color-text-secondary)]">日程参与人邮箱</span>
@@ -2238,6 +2249,7 @@ function OffersCard({
 }) {
   const [open, setOpen] = useState(false);
   const [jobId, setJobId] = useState(jobs[0]?.id ?? "");
+  const [offerType, setOfferType] = useState<Offer["offer_type"]>("social");
   const [salary, setSalary] = useState("");
   const [startDate, setStartDate] = useState("");
   const [workLocation, setWorkLocation] = useState("");
@@ -2253,12 +2265,13 @@ function OffersCard({
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["talent-offers", candidateId] });
-    qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+    qc.invalidateQueries({ queryKey: ["recruitment"] });
   };
   const finishCreate = () => {
     refresh();
     setOpen(false);
     setSalary("");
+    setOfferType("social");
     setStartDate("");
     setWorkLocation("");
     setProbation("");
@@ -2314,10 +2327,12 @@ function OffersCard({
         body: JSON.stringify({
           candidate_id: candidateId,
           job_id: jobId,
-          salary,
-          pay_date: startDate ? new Date(`${startDate}T00:00:00`).toISOString() : null,
+          offer_type: offerType,
+          salary: offerType === "intern" ? salary : null,
+          // Offer 只记录入职日，不做时区换算，避免北京时间零点被转换成前一天。
+          pay_date: startDate ? `${startDate}T00:00:00` : null,
           work_location: workLocation || null,
-          probation: probation || null,
+          probation: null,
           recipient_email: recipientEmail || null,
           note: note || null,
         }),
@@ -2353,6 +2368,7 @@ function OffersCard({
   const offerActionPending = createOffer.isPending || uploadAttachment.isPending || prepareOffer.isPending;
   const openOfferForm = () => {
     setJobId(jobs[0]?.id ?? "");
+    setOfferType("social");
     setSalary("");
     setStartDate("");
     setWorkLocation("");
@@ -2381,8 +2397,8 @@ function OffersCard({
         <ul className="flex flex-col gap-2">
           {offers.map((offer) => (
             <li key={offer.id} className="flex items-center gap-3 p-3 rounded-lg bg-[var(--color-bg-canvas)] border border-[var(--color-border-subtle)]">
-              <span className="px-2 py-0.5 rounded text-[12px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
-                {OFFER_STATUS_LABEL[offer.status] ?? offer.status}
+                <span className="px-2 py-0.5 rounded text-[12px] font-medium font-body bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]">
+                {offerTypeLabel(offer.offer_type)} · {OFFER_STATUS_LABEL[offer.status] ?? offer.status}
               </span>
               <div className="flex-1 flex flex-col gap-0.5 min-w-0">
                 <span className="text-[13px] text-[var(--color-text-primary)] font-body">{offer.salary ?? "—"} · {offer.recipient_email ?? "未填写邮箱"}</span>
@@ -2437,15 +2453,15 @@ function OffersCard({
       <Modal open={open} onClose={closeOfferForm} title="发起 Offer" description="创建草稿后将自动打开邮件模板预览">
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">岗位</span><select value={jobId} onChange={(e) => setJobId(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm">{jobs.map((job) => <option key={job.id} value={job.id}>{job.title ?? "未知岗位"}</option>)}</select></label>
-          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">薪酬</span><input value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="如：15K/月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">邮件模板</span><select value={offerType} onChange={(e) => { const next = e.target.value as Offer["offer_type"]; setOfferType(next); if (next === "intern") setAttachmentFile(null); }} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm">{OFFER_TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+          {offerType === "intern" && <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">日薪</span><input value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="如：300" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>}
           <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">入职日期</span><input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">工作地点</span><input value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">试用期</span><input value={probation} onChange={(e) => setProbation(e.target.value)} placeholder="如：3个月" className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
+          <label className="flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">工作地点</span><select value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm"><option value="">请选择地址</option>{OFFER_LOCATIONS.map((location) => <option key={location} value={location}>{location}</option>)}</select></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">候选人邮箱</span><input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
           <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">补充说明</span><textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm" /></label>
-          <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件（可选，单个不超过 20 MB）</span><input type="file" onChange={(e) => { const file = e.target.files?.[0] ?? null; if (file && file.size > OFFER_ATTACHMENT_MAX_BYTES) { e.currentTarget.value = ""; setAttachmentFile(null); setError("附件超过 20 MB 限制，请选择更小的文件"); return; } setError(null); setAttachmentFile(file); }} className="text-sm" />{attachmentFile && <span className="text-[12px] text-[var(--color-text-tertiary)]">已选择：{attachmentFile.name} · {formatBytes(attachmentFile.size)}</span>}{createdOfferId && <span className="text-[12px] text-[var(--color-warning-text)]">Offer 草稿已创建，附件上传失败时可重新选择后重试。</span>}</label>
+          {offerType !== "intern" && <label className="col-span-2 flex flex-col gap-1"><span className="text-[12px] text-[var(--color-text-secondary)]">邮件附件（可选，单个不超过 20 MB）</span><input type="file" onChange={(e) => { const file = e.target.files?.[0] ?? null; if (file && file.size > OFFER_ATTACHMENT_MAX_BYTES) { e.currentTarget.value = ""; setAttachmentFile(null); setError("附件超过 20 MB 限制，请选择更小的文件"); return; } setError(null); setAttachmentFile(file); }} className="text-sm" />{attachmentFile && <span className="text-[12px] text-[var(--color-text-tertiary)]">已选择：{attachmentFile.name} · {formatBytes(attachmentFile.size)}</span>}{createdOfferId && <span className="text-[12px] text-[var(--color-warning-text)]">Offer 草稿已创建，附件上传失败时可重新选择后重试。</span>}</label>}
           {error && <div role="alert" className="col-span-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-sm text-[var(--color-danger)]">{error}</div>}
-          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={closeOfferForm} disabled={offerActionPending}>取消</Button><Button onClick={() => { if (createdOfferId && attachmentFile) { uploadAttachment.mutate({ id: createdOfferId, file: attachmentFile, closeAfterSuccess: true }); } else if (createdOfferId) { prepareOffer.mutate({ id: createdOfferId, afterCreate: true }); } else { createOffer.mutate(); } }} disabled={(!createdOfferId && (!jobId || !salary.trim() || !recipientEmail.trim())) || offerActionPending}>{uploadAttachment.isPending ? "上传中…" : prepareOffer.isPending ? "生成预览中…" : createOffer.isPending ? "创建中…" : createdOfferId && attachmentFile ? "重新上传附件" : createdOfferId ? "重新生成预览" : "创建草稿"}</Button></div>
+          <div className="col-span-2 flex justify-end gap-2"><Button variant="secondary" onClick={closeOfferForm} disabled={offerActionPending}>取消</Button><Button onClick={() => { if (createdOfferId && attachmentFile) { uploadAttachment.mutate({ id: createdOfferId, file: attachmentFile, closeAfterSuccess: true }); } else if (createdOfferId) { prepareOffer.mutate({ id: createdOfferId, afterCreate: true }); } else { createOffer.mutate(); } }} disabled={(!createdOfferId && (!jobId || !startDate || !workLocation || !recipientEmail.trim() || (offerType === "intern" && !salary.trim()))) || offerActionPending}>{uploadAttachment.isPending ? "上传中…" : prepareOffer.isPending ? "生成预览中…" : createOffer.isPending ? "创建中…" : createdOfferId && attachmentFile ? "重新上传附件" : createdOfferId ? "重新生成预览" : "创建草稿"}</Button></div>
         </div>
       </Modal>
       <Modal

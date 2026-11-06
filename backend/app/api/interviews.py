@@ -393,7 +393,9 @@ def start(
     if not kinds:
         raise HTTPException(400, "至少选择一种题型")
 
-    job = db.get(Job, body.job_id)
+    job = db.scalar(select(Job).where(Job.id == body.job_id).with_for_update())
+    if job and job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请选择标准岗位")
     if not job or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "岗位不存在")
     cand = db.get(Candidate, body.candidate_id)

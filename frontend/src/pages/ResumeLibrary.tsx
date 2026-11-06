@@ -32,6 +32,9 @@ import {
 import { usePagedQuery, PAGE_SIZE, type Page } from "@/lib/usePagedQuery";
 import { cleanPersonName, formatBytes, formatRelative } from "@/lib/format";
 import { MatchBadge } from "@/components/match/MatchBadge";
+import { JobSelect } from "@/components/JobSelect";
+import { useAuth } from "@/lib/auth";
+import { PERM } from "@/lib/roles";
 
 type Candidate = {
   id: string;
@@ -40,6 +43,7 @@ type Candidate = {
   display_phone: string | null;
   // 结构化画像(后端从简历文件名解析拆分;历史数据由迁移回填)
   job_title: string | null;
+  applied_job_id: string | null;
   city: string | null;
   salary: string | null;
   work_years: string | null;
@@ -62,6 +66,7 @@ type Resume = {
   parse_error: string | null;
   // 这份简历自己的画像(来自文件名解析)
   job_title: string | null;
+  applied_job_id: string | null;
   city: string | null;
   salary: string | null;
   work_years: string | null;
@@ -101,6 +106,7 @@ export function ResumeLibrary() {
   }, [q]);
 
   const [dragOver, setDragOver] = useState(false);
+  const [uploadJobId, setUploadJobId] = useState("");
   const [error, setError] = useState<string | null>(null);
   // 从人才详情跳转时通过 URL 指定简历,保证刷新/后退仍能回到同一份简历。
   const openId = searchParams.get("resumeId");
@@ -133,12 +139,17 @@ export function ResumeLibrary() {
     mutationFn: async (file: File) => {
       const fd = new FormData();
       fd.append("file", file);
+      if (uploadJobId) fd.append("applied_job_id", uploadJobId);
       return fetchJSON<Resume>("/api/resumes/upload", {
         method: "POST",
         body: fd,
       });
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["resumes"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resumes"] });
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
+    },
     onError: (e: unknown) =>
       setError(e instanceof ApiError ? e.message : "上传失败"),
   });
@@ -176,10 +187,19 @@ export function ResumeLibrary() {
           accept=".pdf,.docx,.txt"
           multiple
           className="hidden"
-          onChange={(e) => onFiles(e.target.files)}
+          onChange={(e) => {
+            onFiles(e.target.files);
+            // 允许上传失败后重新选择同一文件，浏览器才会再次触发change。
+            e.currentTarget.value = "";
+          }}
         />
       </div>
 
+      <div className="max-w-md flex flex-col gap-2">
+        <span className="text-sm font-medium">上传关联岗位（可选）</span>
+        <JobSelect value={uploadJobId} selectedTitle={null} onChange={setUploadJobId} disabled={upload.isPending} />
+        <span className="text-xs text-[var(--color-text-tertiary)]">未选择时自动匹配标准岗位，无法确定的可在简历详情中手动关联。</span>
+      </div>
       <label
         onDragOver={(e) => {
           e.preventDefault();
@@ -406,6 +426,7 @@ function ResumeDrawer({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const { hasPermission } = useAuth();
   const { data, isLoading } = useQuery({
     queryKey: ["resume-detail", resumeId],
     queryFn: () => fetchJSON<ResumeDetail>(`/api/resumes/${resumeId}`),
@@ -419,7 +440,7 @@ function ResumeDrawer({
 
   // 手动补全候选人 — 解析失败/缺联系信息时 HR 兜底
   const patch = useMutation({
-    mutationFn: (body: { name?: string; email?: string; phone?: string }) =>
+    mutationFn: (body: { name?: string; email?: string; phone?: string; applied_job_id?: string | null }) =>
       fetchJSON<ResumeDetail>(`/api/resumes/${resumeId}`, {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -428,6 +449,9 @@ function ResumeDrawer({
       qc.setQueryData(["resume-detail", resumeId], next);
       // 列表里的 candidate.name / display_email / display_phone 也来源同源,统一刷新
       qc.invalidateQueries({ queryKey: ["resumes"] });
+      qc.invalidateQueries({ queryKey: ["talent", next.candidate.id] });
+      qc.invalidateQueries({ queryKey: ["talents"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
     },
   });
 
@@ -522,6 +546,19 @@ function ResumeDrawer({
               </span>
             )}
           </div>
+
+          {hasPermission(PERM.WRITE_RESUMES) && (
+            <Section title="关联岗位">
+              <JobSelect
+                key={data.id}
+                value={data.applied_job_id ?? ""}
+                selectedTitle={null}
+                onChange={(jobId) => patch.mutate({ applied_job_id: jobId || null })}
+                disabled={patch.isPending}
+              />
+              {patch.isError && <p role="alert" className="text-[12px] text-red-600">{patch.error instanceof Error ? patch.error.message : "岗位关联失败"}</p>}
+            </Section>
+          )}
 
           {/* 简历预览 — 内联渲染 PDF 原件,不会触发浏览器下载 */}
           <Section title="简历预览（不会下载）">

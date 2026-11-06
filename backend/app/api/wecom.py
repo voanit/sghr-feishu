@@ -358,7 +358,9 @@ def _resume_share_markdown(
     note: str | None,
 ) -> str:
     skills = (resume.parsed_data or {}).get("skills") or []
-    skill_text = "、".join(_markdown_text(skill) for skill in skills[:8]) or "未填写"
+    skill_text = "、".join(
+        text for skill in skills[:8] if (text := _markdown_text(skill, fallback=""))
+    )
     owner_names = "、".join(_markdown_text(owner.name) for owner in owners)
     mentions = " ".join(
         f"<@{owner.wecom_userid}>" for owner in owners if owner.wecom_userid
@@ -367,11 +369,16 @@ def _resume_share_markdown(
         "**拾光HR · 候选人简历**",
         f"> 姓名：{_markdown_text(candidate.name)}",
         f"> 应聘岗位：{_markdown_text(job.title)}",
-        f"> 工作年限：{_markdown_text(resume.work_years or candidate.work_years)}",
-        f"> 城市：{_markdown_text(resume.city or candidate.city)}",
-        f"> 核心技能：{skill_text}",
-        f"> 原简历：{_markdown_text(resume.file_name)}",
     ]
+    # 可选简历信息只展示有内容的项，避免向企微群发送“未填写”占位。
+    for label, value in (
+        ("工作年限", _markdown_text(resume.work_years or candidate.work_years, fallback="")),
+        ("城市", _markdown_text(resume.city or candidate.city, fallback="")),
+        ("核心技能", skill_text),
+    ):
+        if value:
+            lines.append(f"> {label}：{value}")
+    lines.append(f"> 原简历：{_markdown_text(resume.file_name)}")
     if note:
         # HR 备注允许多行，每行继续使用引用格式，避免换行破坏群消息层级。
         note_lines = _markdown_text(note).splitlines()

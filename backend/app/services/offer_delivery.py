@@ -59,7 +59,7 @@ def prepare_offer_email(
     values = {
         "candidate_name": candidate.name,
         "job_title": job.title,
-        "salary": offer.salary or "面议",
+        "salary": offer.salary or "",
         "start_date": offer.pay_date.strftime("%Y-%m-%d") if offer.pay_date else "待协商",
         "start_date_cn": (
             f"{offer.pay_date.year}年{offer.pay_date.month}月{offer.pay_date.day}日"
@@ -67,15 +67,22 @@ def prepare_offer_email(
         ),
         "issue_date": f"{issue_date.year}年{issue_date.month}月{issue_date.day}日",
         "work_location": offer.work_location or "待协商",
-        "probation": offer.probation or "按公司制度执行",
+        "probation": "",
         "response_url": f"{public_origin()}/o/{token}",
         "expires_at": offer.response_expires_at.strftime("%Y-%m-%d %H:%M"),
         "sender_name": sender_name,
         "note": offer.note or "",
         **contact_values,
     }
-    rendered = render_template(db, offer.tenant_id, "offer", values)
-    offer.subject_snapshot = rendered.subject
+    # 模板类型来自 HR 发起 Offer 时的筛选；旧记录和未知值按社招正文兼容。
+    template_kind = {
+        "fresh_graduate": "offer_fresh_graduate",
+        "social": "offer_social",
+        "intern": "offer_intern",
+    }.get(offer.offer_type, "offer_social")
+    rendered = render_template(db, offer.tenant_id, template_kind, values)
+    # Offer 对外主题固定，避免租户自定义标题导致同一录用通知出现多个主题。
+    offer.subject_snapshot = "拾光伴学-录用通知书"
     offer.text_snapshot = rendered.text
     offer.html_snapshot = rendered.html
     offer.delivery_status = "ready"

@@ -29,9 +29,8 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy import (
-    false as sql_false,
-)
+from sqlalchemy import false as sql_false
+from sqlalchemy import true as sql_true
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -198,6 +197,14 @@ class Job(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     skills: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
 
+    # 标准岗位由HR维护，自动解析只匹配这些岗位及已确认别名，不再自动建岗。
+    is_standard: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sql_true())
+    aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    # 归并只隐藏来源岗位，原JD、版本与评分仍可回溯，禁止级联删除历史。
+    merged_into_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("jobs.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    demand_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sql_false())
     # 招聘需求复用岗位主记录；空人数表示尚未填写，Offer 人数从发送记录实时统计。
     required_headcount: Mapped[int | None] = mapped_column(Integer, nullable=True)
     salary_range: Mapped[str] = mapped_column(
@@ -236,6 +243,18 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+
+
+class JobMonthlyTarget(Base):
+    """HR按自然月维护目标；切换月份不会覆盖其他月份的招聘计划。"""
+
+    __tablename__ = "job_monthly_targets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[str] = mapped_column(String(36), ForeignKey("jobs.id", ondelete="RESTRICT"), nullable=False, index=True)
+    month: Mapped[str] = mapped_column(String(7), nullable=False)
+    target: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (UniqueConstraint("job_id", "month", name="uq_job_monthly_target"),)
 
 
 class Candidate(Base):
@@ -1409,6 +1428,8 @@ class InterviewRound(Base):
     )  # pending / scheduled / in_progress / passed / failed / no_show / cancelled
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     scheduled_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 新排期显式保存方式；空值仅兼容升级前按会议链接区分方式的历史记录。
+    interview_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
     location: Mapped[str | None] = mapped_column(String(256), nullable=True)
     meeting_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     meeting_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1525,6 +1546,10 @@ class Offer(Base):
         String(36), ForeignKey("interview_rounds.id", ondelete="SET NULL"), nullable=True
     )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    # 模板类型决定 Offer 邮件正文和表单字段；历史记录按社招模板兼容。
+    offer_type: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default="social", default="social"
+    )
     salary: Mapped[str | None] = mapped_column(String(128), nullable=True)
     pay_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     work_location: Mapped[str | None] = mapped_column(String(256), nullable=True)

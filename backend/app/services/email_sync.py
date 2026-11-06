@@ -215,7 +215,7 @@ async def sync_account(
                 city=parsed.meta.city if parsed.meta else None,
                 salary=parsed.meta.salary if parsed.meta else None,
                 work_years=parsed.meta.work_years if parsed.meta else None,
-                # 邮箱轮询是系统行为，无当前操作人；岗位仍保留来源为自动创建。
+                # 邮箱轮询是系统行为，无当前操作人；岗位只匹配HR维护的标准岗位。
                 actor_user_id=None,
             )
             resume = Resume(

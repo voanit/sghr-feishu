@@ -89,6 +89,12 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["recruitment"])
 
+
+@router.get("/recruitment/summary")
+def summary(month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"), db: Session = Depends(get_db), current: User = Depends(get_current_user)):
+    from app.services.recruitment_summary import recruitment_summary
+    return recruitment_summary(db, current, month)
+
 _ROUND_STAGES = ("initial", "second", "final")
 _ROUND_STATUSES = (
     "pending",
@@ -100,6 +106,10 @@ _ROUND_STATUSES = (
     "cancelled",
 )
 _OFFER_STATUSES = ("draft", "sent", "accepted", "rejected", "expired")
+_OFFER_LOCATIONS = (
+    "北京市海淀区海龙大厦H座1426",
+    "北京海淀区万泉商务花园602",
+)
 _OFFER_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
 _OFFER_ATTACHMENT_FILENAME_MAX_LENGTH = 512
 
@@ -112,7 +122,10 @@ def _utcnow_naive() -> datetime:
 
 
 def _parse_dt(v: datetime | None) -> datetime | None:
-    return v.replace(tzinfo=None) if v else None
+    # 所有排期统一存 naive UTC；带 +08:00 的客户端输入必须先换算再移除时区。
+    if v is None:
+        return None
+    return v.astimezone(UTC).replace(tzinfo=None) if v.tzinfo else v
 
 
 def _normalize_attendee_emails(values: list[str] | None) -> list[str] | None:
@@ -328,6 +341,7 @@ class RoundIn(BaseModel):
     round_no: int = Field(1, ge=1, le=10)
     scheduled_at: datetime
     scheduled_end_at: datetime
+    interview_method: Literal["online", "offline"] | None = None
     location: str | None = Field(None, max_length=256)
     meeting_url: str | None = Field(None, max_length=512)
     meeting_no: str | None = Field(None, max_length=64)
@@ -351,6 +365,7 @@ class RoundOut(BaseModel):
     status: str
     scheduled_at: datetime | None
     scheduled_end_at: datetime | None
+    interview_method: Literal["online", "offline"]
     location: str | None
     meeting_url: str | None
     meeting_no: str | None
@@ -382,6 +397,7 @@ def _round_out(r: InterviewRound, *, warning: str | None = None) -> RoundOut:
         status=r.status,
         scheduled_at=r.scheduled_at,
         scheduled_end_at=r.scheduled_end_at,
+        interview_method=r.interview_method or ("online" if r.meeting_url else "offline"),
         location=r.location,
         meeting_url=r.meeting_url,
         meeting_no=r.meeting_no,
@@ -422,7 +438,9 @@ def create_round(
     if not scheduled_at or not scheduled_end_at or scheduled_end_at <= scheduled_at:
         raise HTTPException(400, "面试结束时间必须晚于开始时间")
     cand = db.get(Candidate, candidate_id)
-    job = db.get(Job, job_id)
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+    if job and job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请选择标准岗位")
     if not cand or not job or cand.tenant_id != current.tenant_id or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "候选人或岗位不存在")
     scope = get_org_scope(db, current)
@@ -481,6 +499,11 @@ def create_round(
     r.location = body.location.strip() if body.location else None
     r.meeting_url = body.meeting_url.strip() if body.meeting_url else None
     r.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    # 旧客户端未传方式时沿用原规则；新页面始终提交用户明确选择的方式。
+    r.interview_method = body.interview_method or ("online" if r.meeting_url else "offline")
+    if r.interview_method == "offline":
+        r.meeting_url = None
+        r.meeting_no = None
     r.calendar_attendee_emails = (
         body.calendar_attendee_emails
         if body.calendar_attendee_emails is not None
@@ -541,6 +564,7 @@ class RoundUpdate(BaseModel):
 class RoundScheduleIn(BaseModel):
     scheduled_at: datetime
     scheduled_end_at: datetime
+    interview_method: Literal["online", "offline"] | None = None
     location: str | None = Field(None, max_length=256)
     meeting_url: str | None = Field(None, max_length=512)
     meeting_no: str | None = Field(None, max_length=64)
@@ -661,6 +685,10 @@ def reschedule_round(
     round_row.location = body.location.strip() if body.location else None
     round_row.meeting_url = body.meeting_url.strip() if body.meeting_url else None
     round_row.meeting_no = body.meeting_no.strip() if body.meeting_no else None
+    round_row.interview_method = body.interview_method or ("online" if round_row.meeting_url else "offline")
+    if round_row.interview_method == "offline":
+        round_row.meeting_url = None
+        round_row.meeting_no = None
     round_row.calendar_attendee_emails = (
         body.calendar_attendee_emails
         if body.calendar_attendee_emails is not None
@@ -942,15 +970,7 @@ class OfferIn(BaseModel):
     candidate_id: str = Field(..., max_length=36)
     job_id: str = Field(..., max_length=36)
     round_id: str | None = Field(None, max_length=36)
-    salary: str = Field(..., min_length=1, max_length=128)
-    pay_date: datetime | None = None
-    work_location: str | None = Field(None, max_length=256)
-    probation: str | None = Field(None, max_length=128)
-    recipient_email: str | None = Field(None, max_length=256)
-    note: str | None = Field(None, max_length=5000)
-
-
-class OfferUpdate(BaseModel):
+    offer_type: Literal["fresh_graduate", "social", "intern"] = "social"
     salary: str | None = Field(None, min_length=1, max_length=128)
     pay_date: datetime | None = None
     work_location: str | None = Field(None, max_length=256)
@@ -958,6 +978,14 @@ class OfferUpdate(BaseModel):
     recipient_email: str | None = Field(None, max_length=256)
     note: str | None = Field(None, max_length=5000)
 
+class OfferUpdate(BaseModel):
+    offer_type: Literal["fresh_graduate", "social", "intern"] | None = None
+    salary: str | None = Field(None, min_length=1, max_length=128)
+    pay_date: datetime | None = None
+    work_location: str | None = Field(None, max_length=256)
+    probation: str | None = Field(None, max_length=128)
+    recipient_email: str | None = Field(None, max_length=256)
+    note: str | None = Field(None, max_length=5000)
 
 class OfferSendIn(BaseModel):
     confirmation: Literal["确认发送"]
@@ -969,6 +997,7 @@ class OfferOut(BaseModel):
     job_id: str
     round_id: str | None
     status: str
+    offer_type: str
     salary: str | None
     pay_date: datetime | None
     work_location: str | None
@@ -1009,6 +1038,7 @@ def _offer_out(o: Offer) -> OfferOut:
         job_id=o.job_id,
         round_id=o.round_id,
         status=o.status,
+        offer_type=o.offer_type,
         salary=o.salary,
         pay_date=o.pay_date,
         work_location=o.work_location,
@@ -1042,7 +1072,9 @@ def create_offer(
     current: User = Depends(require_permission(PERM_WRITE_RESUMES)),
 ) -> OfferOut:
     cand = db.get(Candidate, body.candidate_id)
-    job = db.get(Job, body.job_id)
+    job = db.scalar(select(Job).where(Job.id == body.job_id).with_for_update())
+    if job and job.merged_into_job_id:
+        raise HTTPException(409, "岗位已归并，请选择标准岗位")
     if not cand or not job or cand.tenant_id != current.tenant_id or job.tenant_id != current.tenant_id:
         raise HTTPException(404, "候选人或岗位不存在")
     scope = get_org_scope(db, current)
@@ -1057,16 +1089,26 @@ def create_offer(
             or round_row.job_id != job.id
         ):
             raise HTTPException(400, "所选面试轮次与候选人或岗位不匹配")
+    if body.offer_type == "intern" and not body.salary:
+        raise HTTPException(400, "实习生 Offer 必须填写薪资")
+    if not body.pay_date:
+        raise HTTPException(400, "请填写入职日期")
+    if not body.work_location:
+        raise HTTPException(400, "请选择工作地点")
+    if body.work_location and body.work_location not in _OFFER_LOCATIONS:
+        raise HTTPException(400, "请选择有效的公司地址")
     recipient_email = (body.recipient_email or cand.display_email or "").strip() or None
     o = Offer(
         tenant_id=current.tenant_id,
         candidate_id=body.candidate_id,
         job_id=body.job_id,
         round_id=body.round_id,
-        salary=body.salary.strip(),
+        offer_type=body.offer_type,
+        # 应届生/社招邮件不展示薪酬；实习生只保留日薪，试用期三类都不使用。
+        salary=body.salary.strip() if body.offer_type == "intern" and body.salary else None,
         pay_date=_parse_dt(body.pay_date),
         work_location=body.work_location.strip() if body.work_location else None,
-        probation=body.probation.strip() if body.probation else None,
+        probation=None,
         recipient_email=recipient_email,
         note=body.note.strip() if body.note else None,
         created_by=current.id,
@@ -1101,6 +1143,8 @@ async def upload_offer_attachment(
     if not offer or offer.tenant_id != current.tenant_id:
         raise HTTPException(404, "Offer 不存在")
     _ensure_offer_visible(db, current, offer)
+    if offer.offer_type == "intern":
+        raise HTTPException(400, "实习生 Offer 不需要附件")
     if offer.status != "draft" or offer.delivery_status in ("queued", "sending", "sent"):
         raise HTTPException(409, "Offer 已进入发送流程，不能修改邮件附件")
 
@@ -1170,14 +1214,21 @@ def update_offer(
     _ensure_offer_visible(db, current, o)
     if o.status != "draft" or o.delivery_status in ("queued", "sending", "sent"):
         raise HTTPException(409, "Offer 已进入发送流程，不能再修改内容")
+    if body.offer_type is not None:
+        o.offer_type = body.offer_type
     if body.salary is not None:
-        o.salary = body.salary.strip()
+        o.salary = body.salary.strip() if o.offer_type == "intern" else None
+    elif o.offer_type != "intern":
+        o.salary = None
+    if o.offer_type == "intern" and not o.salary:
+        raise HTTPException(400, "实习生 Offer 必须填写薪资")
     if body.pay_date is not None:
         o.pay_date = _parse_dt(body.pay_date)
     if body.work_location is not None:
+        if body.work_location and body.work_location not in _OFFER_LOCATIONS:
+            raise HTTPException(400, "请选择有效的公司地址")
         o.work_location = body.work_location.strip() or None
-    if body.probation is not None:
-        o.probation = body.probation.strip() or None
+    o.probation = None
     if body.recipient_email is not None:
         o.recipient_email = body.recipient_email.strip() or None
     if body.note is not None:

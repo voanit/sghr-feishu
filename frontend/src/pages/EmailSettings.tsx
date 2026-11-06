@@ -183,7 +183,7 @@ function AccountRow({
       qc.invalidateQueries({ queryKey: ["email-accounts"] });
       qc.invalidateQueries({ queryKey: ["resumes"] });
       qc.invalidateQueries({ queryKey: ["talents"] });
-      qc.invalidateQueries({ queryKey: ["recruitment", "dashboard"] });
+      qc.invalidateQueries({ queryKey: ["recruitment"] });
       if (r.ok) setShowRescan(false);
       setFeedback({
         ok: r.ok,
