@@ -2253,7 +2253,6 @@ function OffersCard({
   const [salary, setSalary] = useState("");
   const [startDate, setStartDate] = useState("");
   const [workLocation, setWorkLocation] = useState("");
-  const [probation, setProbation] = useState("");
   const [recipientEmail, setRecipientEmail] = useState(candidateEmail ?? "");
   const [note, setNote] = useState("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
@@ -2274,7 +2273,6 @@ function OffersCard({
     setOfferType("social");
     setStartDate("");
     setWorkLocation("");
-    setProbation("");
     setNote("");
     setAttachmentFile(null);
     setCreatedOfferId(null);
@@ -2372,7 +2370,6 @@ function OffersCard({
     setSalary("");
     setStartDate("");
     setWorkLocation("");
-    setProbation("");
     setRecipientEmail(candidateEmail ?? "");
     setNote("");
     setAttachmentFile(null);
