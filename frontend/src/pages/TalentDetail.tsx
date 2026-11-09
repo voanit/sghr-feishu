@@ -1650,6 +1650,12 @@ function RoundsCard({
     queryFn: () => fetchJSON<JobInterviewer[]>(`/api/jobs/${jobId}/owners`),
     enabled: open && !!jobId,
   });
+  // 重新关联简历岗位后，历史轮次仍保留原岗位，改期时按真实 ID 补取名称。
+  const { data: editingRoundJob, error: editingRoundJobError } = useQuery<{ id: string; title: string }>({
+    queryKey: ["job", jobId],
+    queryFn: () => fetchJSON<{ id: string; title: string }>(`/api/jobs/${jobId}`),
+    enabled: open && !!editingRoundId && !!jobId && !jobs.some((job) => job.id === jobId),
+  });
 
   useEffect(() => {
     if (!open || editingRoundId) return;
@@ -1949,7 +1955,19 @@ function RoundsCard({
       {canWrite && (
         <Button variant="secondary" onClick={() => {
           setEditingRoundId(null);
+          // 岗位可能在关联简历后才更新，打开排期时同步实际岗位 ID。
+          setJobId(jobs[0]?.id ?? "");
+          // 新增排期不沿用上一轮改期的时间、方式和邮件设置。
+          setStage("initial");
+          setScheduledAt("");
+          setScheduledEndAt("");
+          setInterviewMethod("online");
+          setLocation("");
+          setMeetingUrl("");
           setNotifyEmail(candidateEmail ?? "");
+          setNotifyCandidate(true);
+          setAttendeeInput("");
+          setActionError(null);
           setOpen(true);
         }} className="self-start">
           <Plus className="w-4 h-4" />
@@ -1970,6 +1988,8 @@ function RoundsCard({
             <select
               value={jobId}
               onChange={(e) => setJobId(e.target.value)}
+              // 改期接口只更新排期信息，岗位和阶段保持原轮次归属。
+              disabled={!!editingRoundId}
               className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
             >
               {jobs.map((j) => (
@@ -1977,6 +1997,11 @@ function RoundsCard({
                   {j.title ?? "未知岗位"}
                 </option>
               ))}
+              {editingRoundId && !jobs.some((job) => job.id === jobId) && (
+                <option value={jobId}>
+                  {editingRoundJob?.title ?? (editingRoundJobError ? "原排期岗位（名称加载失败）" : "原排期岗位（名称加载中…）")}
+                </option>
+              )}
             </select>
           </label>
           <label className="flex flex-col gap-1">
@@ -1986,6 +2011,7 @@ function RoundsCard({
             <select
               value={stage}
               onChange={(e) => setStage(e.target.value)}
+              disabled={!!editingRoundId}
               className="px-3 py-2 rounded-md bg-white border border-[var(--color-border-subtle)] text-sm font-body focus:outline-none focus:border-[var(--color-text-primary)]"
             >
               {ordered.map((s) => (
