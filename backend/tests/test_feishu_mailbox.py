@@ -6,7 +6,7 @@ import hashlib
 import importlib.util
 import json
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -158,6 +158,9 @@ class Client:
 
     def get_record(self, table, record_id):
         return {"record_id": record_id, "fields": copy.deepcopy(self.connection)}
+
+    def search_records(self, *args, **kwargs):
+        return []
 
 
 def _no_op():
@@ -403,16 +406,18 @@ def test_rebuilt_target_restarts_cursor_and_operation_but_preserves_old_notifica
     assert all(poller.redis.get(key) == raw for key, raw in old_keys.items())
 
 
-def test_group_notifications_cover_new_backfill_sources_and_recheck_current_owners(poller):
+def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(poller):
     poller.notify_chat_id, poller.default_owner_id = "oc_recruitment", "ou_default"
     poller.roles["ou_default"] = "招聘专员"
     poller.roles["ou_other"] = "招聘专员"
-    poller.notification_started_at = 1000
+    poller.notification_boundary = ("INBOX", "v1", 10)
     poller.table_ids["简历版本"] = "tbl_resumes"
     records = {
-        "rec_source_1": {"首次导入时间": 1001, "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
+        "rec_source_1": {"邮件标识": '["INBOX","v1","11"]', "接收时间": 1793491200000,
+                         "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
                          "处理状态": "待确认归岗"},
-        "rec_source_2": {"首次导入时间": 999, "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
+        "rec_source_2": {"邮件标识": '["INBOX","v1","9"]', "接收时间": 1793491200000,
+                         "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
                          "处理状态": "已导入"},
         "rec_resume": {"原始文件名": "张三_产品经理.pdf", "解析状态": "已解析",
                        "简历附件": [{"file_token": "file_original"}]},
@@ -420,9 +425,8 @@ def test_group_notifications_cover_new_backfill_sources_and_recheck_current_owne
     original_get = poller.client.get_record
     poller.client.get_record = lambda table, key: original_get(table, key) if table == "tbl_mail" else {
         "record_id": key, "fields": copy.deepcopy(records[key])}
-    # 首批 UID 都处于历史水位以内，新入库来源仍发群通知，启用前的存量来源不补发。
-    poller.pending.append(fetch_result([1, 2], last_uid=2, max_uid=10))
-    poller.poll_once()
+    poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_1", "rec_source_2"])])
+    poller.outbox.drain()
     assert len(poller.client.sent) == 1
     chat, card, uuid = poller.client.sent[0]
     assert chat == "oc_recruitment" and card["schema"] == "2.0"
@@ -433,17 +437,17 @@ def test_group_notifications_cover_new_backfill_sources_and_recheck_current_owne
     assert elements[2]["behaviors"][0]["default_url"] == (
         "https://example.feishu.cn/base/test?table=tbl_sources&view=vew_inbox&record=rec_source_1")
     assert card["card_link"]["url"] == "https://example.feishu.cn/base/test?table=tbl_resumes&record=rec_resume"
-    poller.pending.append(fetch_result([1], last_uid=2, max_uid=10))
-    poller.poll_once()
+    poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_1"])])
+    poller.outbox.drain()
     assert len(poller.client.sent) == 1
 
-    records["rec_source_3"] = {**records["rec_source_1"], "首次导入时间": 1002}
+    records["rec_source_3"] = {**records["rec_source_1"], "邮件标识": '["INBOX","v1","12"]'}
     poller.client.connection["飞书所有人"] = [{"id": "ou_owner"}, {"id": "ou_other"}]
     poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_3"])])
     poller.outbox.drain()
     assert poller.client.sent[-1][1]["body"]["elements"][1]["content"] == (
         "<font color='grey'>来源人</font> <at id=ou_other></at> <at id=ou_owner></at>")
-    records["rec_source_4"] = {**records["rec_source_1"], "首次导入时间": 1003}
+    records["rec_source_4"] = {**records["rec_source_1"], "邮件标识": '["INBOX","v1","13"]'}
     poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_4"])])
     poller.client.connection["飞书所有人"] = []
     poller.outbox.drain()
@@ -453,9 +457,10 @@ def test_group_notifications_cover_new_backfill_sources_and_recheck_current_owne
 
 def test_group_pending_source_can_notify_after_completion_and_parse_failure_is_reviewable(poller):
     poller.notify_chat_id, poller.default_owner_id = "oc_recruitment", "ou_owner"
-    poller.notification_started_at = 1000
+    poller.notification_boundary = ("INBOX", "v1", 0)
     poller.table_ids["简历版本"] = "tbl_resumes"
-    source = {"首次导入时间": 1001, "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
+    source = {"邮件标识": '["INBOX","v1","1"]', "接收时间": 1793491200000,
+              "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
               "处理状态": "待处理"}
     resume = {"原始文件名": "张三_产品经理.pdf", "解析状态": "已解析",
               "简历附件": [{"file_token": "file_original"}]}
@@ -476,6 +481,121 @@ def test_group_pending_source_can_notify_after_completion_and_parse_failure_is_r
     assert poller.client.sent[0][1]["header"]["title"]["content"] == "新简历"
     resume["解析状态"] = "失败待重试"
     assert poller._source_ready_for_notification("rec_source_1")[1] == "原件已保存，解析失败待人工查看"
+
+
+def notification_sources(poller):
+    poller.notify_chat_id, poller.default_owner_id = "oc_recruitment", "ou_owner"
+    records = {"rec_resume": {"原始文件名": "测试简历.pdf", "解析状态": "已解析",
+                              "简历附件": [{"file_token": "file_original"}]}}
+    searches = []
+    original_get = poller.client.get_record
+
+    def get(table, key):
+        if table == poller.table_ids["邮箱连接"]:
+            return original_get(table, key)
+        return {"record_id": key, "fields": copy.deepcopy(records[key])}
+
+    def search(table, filter, **kwargs):
+        searches.append((table, filter, kwargs))
+        return [{"record_id": key, "fields": copy.deepcopy(fields)} for key, fields in records.items()
+                if key != "rec_resume"]
+
+    poller.client.get_record = get
+    poller.client.search_records = search
+
+    def add(source_id, uid, *, validity="v1", received_at=1793491200000, ready=True):
+        records[source_id] = {"邮件标识": json.dumps(["INBOX", validity, str(uid)]), "接收时间": received_at,
+                              "邮箱连接": [poller.connection_id], "处理状态": "已导入" if ready else "待处理",
+                              "关联简历": ["rec_resume"] if ready else []}
+
+    return records, searches, add
+
+
+def test_notification_enable_catches_up_new_uids_across_batches_and_restart_once(poller):
+    records, searches, add = notification_sources(poller)
+    poller.notify_enabled = False
+    add("rec_source_1", 1)
+    add("rec_source_2", 2)
+    poller.pending.append(fetch_result([1, 2], last_uid=2, max_uid=2))
+    poller.poll_once()
+    add("rec_source_3", 3)
+    add("rec_source_4", 4)
+    poller.pending.extend([fetch_result([3], last_uid=3, max_uid=4),
+                           fetch_result([4], last_uid=4, max_uid=4)])
+    poller.poll_once()
+    poller.poll_once()
+    assert not poller.client.sent and not searches
+
+    poller.notify_enabled = True
+    poller.pending.append(fetch_result([], last_uid=4, max_uid=4))
+    poller.poll_once()
+    assert len(poller.client.sent) == 2
+    assert {record["source_id"] for record in notification_records(poller.redis)} == {"rec_source_3", "rec_source_4"}
+    assert len(searches) == 1
+    assert searches[0][1]["conditions"][0]["value"] == [poller.connection_id]
+
+    restored = worker.MailboxPoller(
+        poller.runtime, poller.intake, table_ids=poller.table_ids, schema=poller.schema, base_scope="base_test",
+        connection_id=poller.connection_id, email=poller.email, legacy_account_id=poller.legacy_account_id,
+        owner_id=poller.owner_id, admin_ids=poller.admin_ids, start_date=poller.start_date,
+        password_reader=poller.password_reader, ensure_lease=_no_op, authorized_connection=poller.authorized_connection,
+        notify_chat_id=poller.notify_chat_id, default_owner_id="ou_owner", fetcher=poller.fetcher,
+    )
+    poller.pending.append(fetch_result([], last_uid=4, max_uid=4))
+    restored.poll_once()
+    assert len(poller.client.sent) == 2 and len(searches) == 1
+    assert records["rec_source_1"]["处理状态"] == "已导入"
+
+
+def test_notification_catchup_rechecks_unready_source_without_rescanning_or_resending_unknown(poller):
+    records, searches, add = notification_sources(poller)
+    poller.notify_enabled = False
+    poller.pending.append(fetch_result([], last_uid=10, max_uid=10))
+    poller.poll_once()
+    add("rec_pending", 11, ready=False)
+    add("rec_older_date", 12, received_at=int(datetime(2026, 10, 31, tzinfo=UTC).timestamp() * 1000))
+    add("rec_other_validity", 13, validity="old")
+    poller.notify_enabled = True
+    poller.pending.append(fetch_result([], last_uid=13, max_uid=13))
+    poller.poll_once()
+    receipt_key = next(key for key in poller.redis.values if ":group-notification-catchup:" in key)
+    assert json.loads(poller.redis.get(receipt_key))["pending"] == ["rec_pending"]
+    assert not poller.client.sent
+    records["rec_pending"].update({"关联简历": ["rec_resume"], "处理状态": "已导入"})
+    poller.client.failure = FeishuError("结果未知", outcome_unknown=True)
+    poller.pending.append(fetch_result([], last_uid=13, max_uid=13))
+    poller.poll_once()
+    assert len(poller.client.sent) == 1 and len(searches) == 1
+    assert json.loads(poller.redis.get(receipt_key))["pending"] == []
+    notification = notification_records(poller.redis)[0]
+    assert notification["state"] == "unknown"
+    # 模拟扫描凭证在入队后落盘失败，重查稳定来源事件仍不能重发结果未知的通知。
+    poller.redis.set(receipt_key, json.dumps({"state": "scanned", "pending": ["rec_pending"]}))
+    poller.pending.append(fetch_result([], last_uid=13, max_uid=13))
+    poller.poll_once()
+    assert len(poller.client.sent) == 1 and len(searches) == 1
+
+
+def test_uidvalidity_change_freezes_new_history_boundary_before_notifications(poller):
+    _, searches, add = notification_sources(poller)
+    poller.notify_enabled = False
+    poller.pending.append(fetch_result([], last_uid=10, max_uid=10))
+    poller.poll_once()
+    add("rec_renumbered_history", 100, validity="v2")
+    poller.notify_enabled = True
+    poller.pending.append(fetch_result([], last_uid=100, max_uid=100, validity="v2"))
+    poller.poll_once()
+    assert not poller.client.sent
+    add("rec_v2_new", 101, validity="v2")
+    poller.intake.run = lambda fetched, **kwargs: SimpleNamespace(
+        messages=[SimpleNamespace(message_uid="101", status="success", new_resumes=1, new_sources=1,
+                                  source_record_ids=["rec_v2_new"])],
+        safe_last_uid=101, uid_validity="v2",
+    )
+    poller.pending.append(fetch_result([101], last_uid=101, max_uid=101, validity="v2"))
+    poller.poll_once()
+    assert len(poller.client.sent) == 1 and len(searches) == 1
+    assert notification_records(poller.redis)[0]["source_id"] == "rec_v2_new"
 
 
 def test_group_outbox_retains_unknown_result_without_resending():

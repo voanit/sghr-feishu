@@ -20,6 +20,7 @@ from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
 from redis import Redis
@@ -264,12 +265,7 @@ class MailboxPoller:
         self.target_generation = intake_target_generation(base_scope, table_ids)
         # 网页控制队列沿用邮箱 scope，游标和通知按目标表隔离以支持原表删除后的重新入库。
         self.data_prefix = f"{self.prefix}:target:{self.target_generation}"
-        self.notification_started_at = None
-        if self.notify_chat_id and self.notify_enabled:
-            started_key = f"{self.data_prefix}:group-notification-started-at"
-            # 启用前的存量不补发；启用后新入库的十一月补拉和失败恢复都按来源时间判定。
-            self.redis.set(started_key, str(int(datetime.now(UTC).timestamp() * 1000)), nx=True)
-            self.notification_started_at = int(self.redis.get(started_key))
+        self.notification_boundary = None
         notification_scope = f"{self.prefix.rsplit(':', 1)[1]}:target:{self.target_generation}"
         self.outbox = NotificationOutbox(self.redis, self.client, notification_scope,
                                           self._authorize_recipient, ensure_lease, self._authorize_group,
@@ -281,10 +277,26 @@ class MailboxPoller:
         if open_id not in {self.owner_id, *self.admin_ids} or member["招聘角色"] not in required:
             raise MailboxError("邮箱通知收件人的招聘授权已撤销")
 
-    def _source_ready_for_notification(self, source_id: str) -> tuple[dict, str] | None:
-        source = self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
-        imported_at = source.get("首次导入时间")
-        if type(imported_at) is not int or imported_at < self.notification_started_at:
+    def _new_notification_source(self, source: dict) -> bool:
+        if self.notification_boundary is None:
+            return False
+        folder, validity, highwater = self.notification_boundary
+        try:
+            identity = json.loads(_plain(source.get("邮件标识")))
+            mailboxes = bitable_links(source.get("邮箱连接"), target_table_id=self.table_ids["邮箱连接"])
+            received_at = source.get("接收时间")
+            received_day = datetime.fromtimestamp(received_at / 1000, ZoneInfo("Asia/Shanghai")).date()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return False
+        # 邮件 UID 边界早于通知开关，补拉期间新到达的邮件即使已入库也能在开启后补通知。
+        return (mailboxes == [self.connection_id] and isinstance(identity, list) and len(identity) == 3
+                and identity[:2] == [folder, validity] and isinstance(identity[2], str)
+                and identity[2].isdigit() and int(identity[2]) > highwater
+                and type(received_at) is int and received_day >= self.start_date)
+
+    def _source_ready_for_notification(self, source_id: str, source: dict | None = None) -> tuple[dict, str] | None:
+        source = source if source is not None else self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
+        if not self._new_notification_source(source):
             return None
         try:
             mailboxes = bitable_links(source.get("邮箱连接"), target_table_id=self.table_ids["邮箱连接"])
@@ -369,6 +381,41 @@ class MailboxPoller:
                 continue
             self.outbox.enqueue_group(source_id, self.notify_chat_id, "新简历", resume_card=True)
 
+    def _catchup_resume_notifications(self, state_key: str) -> None:
+        if not self.notify_enabled or not self.notify_chat_id:
+            return
+        chat_scope = hashlib.sha256(self.notify_chat_id.encode()).hexdigest()[:20]
+        key = f"{state_key}:group-notification-catchup:{chat_scope}"
+        receipt = _read_json(self.redis, key)
+        if receipt is None:
+            self.ensure_lease()
+            rows = self.client.search_records(self.table_ids["投递来源"], {
+                "conjunction": "and", "conditions": [
+                    {"field_name": "邮箱连接", "operator": "contains", "value": [self.connection_id]},
+                ],
+            }, field_names=["邮箱连接", "邮件标识", "接收时间"])
+            receipt = {"state": "scanned", "pending": list(dict.fromkeys(
+                row["record_id"] for row in rows if self._new_notification_source(row["fields"])
+            ))}
+            if not self.redis.set(key, _json(receipt)):
+                raise MailboxError("通知补齐检查点未保存")
+        if (receipt.get("state") != "scanned" or not isinstance(receipt.get("pending"), list)
+                or any(not isinstance(source_id, str) or not source_id for source_id in receipt["pending"])):
+            raise MailboxError("通知补齐检查点格式异常")
+        remaining = []
+        for source_id in receipt["pending"]:
+            self.ensure_lease()
+            source = self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
+            if not self._new_notification_source(source):
+                continue
+            if self._source_ready_for_notification(source_id, source) is None:
+                remaining.append(source_id)
+                continue
+            # 稳定来源事件已发出或结果未知时 enqueue 保留原回执，重启补齐也不会重发。
+            self.outbox.enqueue_group(source_id, self.notify_chat_id, "新简历", resume_card=True)
+        if remaining != receipt["pending"] and not self.redis.set(key, _json({"state": "scanned", "pending": remaining})):
+            raise MailboxError("通知补齐检查点未保存")
+
     def _connection(self, requester_id: str | None = None) -> dict:
         definitions = {field["name"]: field["api_type"] for field in self.schema["tables"]["邮箱连接"]}
         if any(definitions.get(name) != kind for name, kind in _MAIL_FIELDS.items()):
@@ -425,7 +472,6 @@ class MailboxPoller:
         self.history_pending = False
         self.ensure_lease()
         settings = self._connection(requester_id)
-        self.outbox.drain()
         folder = settings["folder"]
         folder_scope = hashlib.sha256(folder.encode()).hexdigest()[:16]
         cursor_key = f"{self.data_prefix}:cursor:{folder_scope}"
@@ -453,6 +499,9 @@ class MailboxPoller:
                      "history_sources": [], "history_review": 0}
             self.redis.set(state_key, _json(state), nx=True)
             state = _read_json(self.redis, state_key)
+        # UIDVALIDITY 变化时重新冻结该代际高水位，不能将重新编号的历史信件当成新投递。
+        self.notification_boundary = (folder, validity, state["highwater"])
+        self.outbox.drain()
         snapshot = _json({"mailbox": self.email, "owner_ids": [self.owner_id],
                           "默认分配负责人": [self.owner_id]})
         operation_id = hashlib.sha256(
@@ -499,6 +548,7 @@ class MailboxPoller:
                for uid, message in statuses.items()):
             raise MailboxError("邮箱入库安全游标越过待处理来信，本轮未推进且未通知成功")
         self._queue_resume_notifications(statuses.values())
+        self._catchup_resume_notifications(state_key)
         for uid, message in sorted(statuses.items()):
             if uid > state["highwater"]:
                 status = "已入库" if message.status == "success" else (
