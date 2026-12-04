@@ -202,6 +202,79 @@ def test_date_search_sends_unwrapped_criteria_to_real_imap_tools_uids(monkeypatc
     assert selected == ["2", "3"]
 
 
+def test_exact_sender_searches_union_before_batch_limit_and_keep_python_whitelist(monkeypatch):
+    mailbox = _FakeMailbox()
+    searches, selected = [], []
+
+    def uid(command, *args):
+        criteria = args[-1]
+        searches.append(criteria)
+        if criteria == b"ALL":
+            return "OK", [b"1 2 3 4 5 6 7 8 9"]
+        assert not criteria.startswith(b"(")
+        assert b"SINCE 1-Nov-2026" in criteria
+        return "OK", [b"2 4 5" if b'FROM "a@example.com"' in criteria else b"4 6"]
+
+    mailbox.client.uid = uid
+    mailbox.uids = MailBox.uids.__get__(mailbox, _FakeMailbox)
+    mailbox._messages = [SimpleNamespace(**{**vars(mailbox._messages[0]), "uid": str(uid),
+                                            "date": datetime(2026, 11, 2, tzinfo=UTC), "from_": sender})
+                         for uid, sender in [(4, "a@example.com"), (5, "unrelated@example.com"), (6, "b@example.com")]]
+
+    def fetch(*, uid_list, **kwargs):
+        selected.extend(uid_list)
+        return (message for message in mailbox._messages if message.uid in uid_list)
+
+    monkeypatch.setattr(mailbox, "fetch", fetch)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 1), sender_allowlist=["a@example.com", "b@example.com"],
+        last_uid=3, cursor_uid_validity="1", max_messages=2,
+    )
+    assert len(searches) == 3 and selected == ["4", "5"]
+    assert [bundle.message_uid for bundle in result.bundles] == ["4"]
+    assert result.last_uid == 5
+
+
+@pytest.mark.parametrize("allowlist", [["@example.com"], ["a@example.com", "@other.com"], ["*"], []])
+def test_non_exact_sender_allowlist_keeps_date_only_search(monkeypatch, allowlist):
+    mailbox = _FakeMailbox()
+    searches = []
+
+    def uids(query):
+        searches.append(query)
+        return ["1", "2"] if query == "ALL" else []
+
+    monkeypatch.setattr(mailbox, "uids", uids)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 1), sender_allowlist=allowlist,
+    )
+    assert searches == ["ALL", "SINCE 1-Nov-2026"] and result.last_uid == 2
+
+
+@pytest.mark.parametrize("until,expected", [(None, 9), (datetime(2026, 11, 3), 3)])
+def test_empty_exact_sender_search_highwater_respects_bounded_date(monkeypatch, until, expected):
+    mailbox = _FakeMailbox()
+    searches = []
+
+    def uids(query):
+        searches.append(query)
+        return [str(uid) for uid in range(1, 10)] if query == "ALL" else []
+
+    monkeypatch.setattr(mailbox, "uids", uids)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 1), until=until, sender_allowlist=["a@example.com"],
+        last_uid=3, cursor_uid_validity="1",
+    )
+    assert 'FROM "a@example.com"' in searches[1] and not searches[1].startswith("(")
+    assert result.last_uid == expected and result.bundles == []
+
+
 @pytest.mark.parametrize("last_uid,cursor_uid_validity", [(None, None), (0, "1"), (99, "old")])
 @pytest.mark.parametrize("until,expected", [(None, ["2", "3", "4"]), (datetime(2026, 11, 2), ["2", "3"])])
 def test_downloaded_message_dates_enforce_china_window_even_if_server_ignores_search(

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import ssl as tls
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -195,23 +196,25 @@ def fetch_resume_attachments(
             and cursor_uid_validity == uid_validity
         )
 
-        if since is not None or until is not None:
-            date_filter = {}
-            if until is not None:
-                date_filter["date_lt"] = until.date()
-            if since is not None:
-                date_filter["date_gte"] = since.date()
+        date_filter = {}
+        if until is not None:
+            date_filter["date_lt"] = until.date()
+        if since is not None:
+            date_filter["date_gte"] = since.date()
+        exact_senders = [entry.strip() for entry in sender_allowlist or []]
+        if exact_senders and all(re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                                            sender) for sender in exact_senders):
+            # 准确邮箱先在服务器过滤再截断批次，多地址取并集；下载后仍逐封核对白名单。
+            candidate_uids = [str(uid) for sender in dict.fromkeys(exact_senders)
+                              for uid in mb.uids(str(AND(**date_filter, from_=sender))[1:-1])]
+        elif date_filter:
             # 腾讯企业邮箱会忽略带最外层括号的日期组合；保留库的日期编码，只去这一层。
-            date_uids = mb.uids(str(AND(**date_filter))[1:-1])
-            # 已有游标继续去重，同时按当前配置起始日期过滤历史补拉范围。
-            candidate_uids = [str(uid) for uid in date_uids
-                              if not cursor_valid or int(uid) > last_uid]
-        elif cursor_valid:
-            candidate_uids = [uid for uid in all_uids if int(uid) > last_uid]
+            candidate_uids = [str(uid) for uid in mb.uids(str(AND(**date_filter))[1:-1])]
         else:
             candidate_uids = all_uids
 
-        candidate_uids = sorted(set(candidate_uids), key=int)
+        # 日期和准确发件人查询都与有效 UID 游标取交集，域通配或空名单保持原收件语义。
+        candidate_uids = sorted({uid for uid in candidate_uids if not cursor_valid or int(uid) > last_uid}, key=int)
         limit = max(1, min(max_messages, _MAX_MESSAGES))
         selected_uids = candidate_uids[:limit]
         if len(candidate_uids) > limit:
