@@ -285,15 +285,29 @@ class FeishuClient:
 
     def get_record(self, table_id: str, record_id: str) -> dict:
         """按已授权 record_id 读回原记录，供写入后核验。"""
+        record_id = _identifier(record_id)
+        # 单记录 GET 在线上响应缓慢，改用官方批量查询单 ID，保持调用方的单记录返回形状。
         data = self._request(
-            "GET",
-            f"{self._table_path(table_id)}/records/{_identifier(record_id)}",
+            "POST",
+            f"{self._table_path(table_id)}/records/batch_get",
             action="读取飞书记录",
-            params={"user_id_type": "open_id"},
+            body={"record_ids": [record_id], "user_id_type": "open_id", "automatic_fields": True},
         )
-        if not isinstance(data.get("record"), dict) or not isinstance(data["record"].get("fields"), dict):
+        records = data.get("records", [])
+        absent = data.get("absent_record_ids", [])
+        forbidden = data.get("forbidden_record_ids", [])
+        if (not isinstance(records, list)
+                or any(not isinstance(record, dict) or record.get("record_id") != record_id
+                       or not isinstance(record.get("fields"), dict) for record in records)
+                or not isinstance(absent, list) or any(value != record_id for value in absent)
+                or not isinstance(forbidden, list) or any(value != record_id for value in forbidden)
+                or len(records) + len(absent) + len(forbidden) != 1):
             raise FeishuError("读取飞书记录失败：响应格式错误")
-        return data["record"]
+        if forbidden:
+            raise FeishuError("读取飞书记录失败：记录访问权限不足", code=1254302)
+        if absent:
+            raise FeishuError("读取飞书记录失败：记录不存在", code=1254043)
+        return records[0]
 
     def update_record(self, table_id: str, record_id: str, fields: dict) -> dict:
         """仅提交业务层授权的字段；响应丢失时交由业务层读回，不重复更新。"""

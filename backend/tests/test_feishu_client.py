@@ -95,7 +95,7 @@ def test_token_expiry_refreshes_once_for_concurrent_calls(monkeypatch: pytest.Mo
 def test_record_mutations_readback_and_reply_use_official_payloads() -> None:
     requests: list[httpx.Request] = []
     fields = {"状态": "已完成", "执行人": [{"id": "ou_verified"}]}
-    record = {"record_id": "rec_test", "fields": fields}
+    record = {"record_id": "rec_test", "fields": {**fields, "关联应聘": {"link_record_ids": ["rec_application"]}}}
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -106,6 +106,12 @@ def test_record_mutations_readback_and_reply_use_official_payloads() -> None:
             body = json.loads(request.content)
             assert body == {"msg_type": "text", "content": json.dumps({"text": "招聘待办已完成"}, ensure_ascii=False), "uuid": "stable-event-id"}
             return _ok({"message_id": "om_reply", "parent_id": "om_inbound"})
+        if request.url.path == f"{_TABLE_PATH}/records/batch_get":
+            assert request.method == "POST" and not request.url.query
+            assert json.loads(request.content) == {
+                "record_ids": ["rec_test"], "user_id_type": "open_id", "automatic_fields": True,
+            }
+            return _ok({"records": [record], "absent_record_ids": [], "forbidden_record_ids": []})
         assert request.url.params["user_id_type"] == "open_id"
         if request.method in {"PUT", "POST"}:
             assert json.loads(request.content) == {"fields": fields}
@@ -118,9 +124,45 @@ def test_record_mutations_readback_and_reply_use_official_payloads() -> None:
         assert client.reply_message("om_inbound", "招聘待办已完成", uuid="stable-event-id")["message_id"] == "om_reply"
     assert [(request.method, request.url.path) for request in requests[1:4]] == [
         ("PUT", f"{_TABLE_PATH}/records/rec_test"),
-        ("GET", f"{_TABLE_PATH}/records/rec_test"),
+        ("POST", f"{_TABLE_PATH}/records/batch_get"),
         ("POST", f"{_TABLE_PATH}/records"),
     ]
+
+
+@pytest.mark.parametrize("field,code", [("absent_record_ids", 1254043), ("forbidden_record_ids", 1254302)])
+def test_single_record_batch_read_preserves_missing_and_forbidden_errors(field, code):
+    def handler(request):
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        return _ok({"records": [], field: ["rec_test"]})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.get_record("tbl_test", "rec_test")
+    assert caught.value.code == code
+    assert caught.value.outcome_unknown is False
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"records": []}, {"records": None}, {"records": {}}, {"records": [None]},
+    {"records": [{"record_id": "rec_other", "fields": {}}]},
+    {"records": [{"record_id": "rec_test", "fields": None}]},
+    {"records": [{"record_id": "rec_test", "fields": {}}] * 2},
+    {"records": [{"record_id": "rec_test", "fields": {}}], "absent_record_ids": ["rec_test"]},
+    {"records": [{"record_id": "rec_test", "fields": {}}], "forbidden_record_ids": ["rec_test"]},
+    {"absent_record_ids": ["rec_test"], "forbidden_record_ids": ["rec_test"]},
+    {"absent_record_ids": ["rec_test", "rec_test"]}, {"absent_record_ids": ["rec_other"]},
+    {"forbidden_record_ids": "rec_test"}, {"forbidden_record_ids": [None]},
+])
+def test_single_record_batch_read_rejects_ambiguous_or_malformed_results(data):
+    def handler(request):
+        return _token_response() if request.url.path == _AUTH_PATH else _ok(data)
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError, match="响应格式错误") as caught:
+            client.get_record("tbl_test", "rec_test")
+    assert caught.value.code is None
+    assert caught.value.outcome_unknown is False
 
 
 @pytest.mark.parametrize("failure", [False, True])
