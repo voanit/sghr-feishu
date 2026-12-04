@@ -422,6 +422,7 @@ class MailboxPoller:
                 "自动拉取设置": automatic}
 
     def poll_once(self, *, requester_id: str | None = None) -> bool:
+        self.history_pending = False
         self.ensure_lease()
         settings = self._connection(requester_id)
         self.outbox.drain()
@@ -508,6 +509,7 @@ class MailboxPoller:
                 state["history_messages"] += 1
                 state["history_sources"] = sorted(set(state["history_sources"]) | set(message.source_record_ids))
                 state["history_review"] += int(message.status == "needs_review")
+        progressed = safe_uid > state["last_uid"]
         state["last_uid"] = max(state["last_uid"], safe_uid)
         if not state["history_done"] and safe_uid >= state["highwater"]:
             # 固定事件键先持久排通知，再推进完成标记；重启重算也不会再次发送。
@@ -523,7 +525,10 @@ class MailboxPoller:
         self.last_result = {"fetched_messages": len(result.messages),
                             "new_resumes": sum(message.new_resumes for message in result.messages),
                             "new_sources": sum(message.new_sources for message in result.messages)}
-        return all(message.status in {"success", "needs_review"} for message in statuses.values())
+        succeeded = all(message.status in {"success", "needs_review"} for message in statuses.values())
+        # 首次补拉只在已持久推进的成功批次后立即续批，失败或停滞保留正常轮询间隔。
+        self.history_pending = succeeded and progressed and not state["history_done"]
+        return succeeded
 
     def _notify(self, event_id: str, status_text: str, messages: int, resumes: int, *, history=False) -> None:
         if not self.notify_enabled or self.notify_chat_id:
@@ -852,7 +857,9 @@ class MailboxScheduler:
                 detail = str(exc) if isinstance(exc, (MailboxError, RecruitmentError, FeishuError)) else type(exc).__name__
                 logger.error("邮箱轮询未确认完成，保留检查点：%s", detail)
             finally:
-                entry["next_due"] = (clock.monotonic() if use_clock else now) + max(interval, 0)
+                continue_history = succeeded and interval > 0 and getattr(entry["poller"], "history_pending", False)
+                delay = 0 if continue_history else max(interval, 0)
+                entry["next_due"] = (clock.monotonic() if use_clock else now) + delay
             if job is not None:
                 job_id, record, previous = job
                 try:

@@ -346,6 +346,28 @@ def test_first_max_uid_freezes_history_boundary_across_batches_and_restart(polle
     assert all("tbl_sources" in text for _, text, _ in poller.client.sent)
 
 
+def test_history_batches_without_attachments_continue_until_persisted_highwater(poller):
+    poller.pending.extend([fetch_result([], last_uid=10, max_uid=20),
+                           fetch_result([], last_uid=20, max_uid=20)])
+    assert poller.poll_once() and poller.history_pending
+    assert poller.poll_once() and not poller.history_pending
+    assert all(call["max_messages"] == 10 for call in poller.fetch_calls)
+    assert poller.fetch_calls[-1]["last_uid"] == 10
+    state = next(json.loads(value) for key, value in poller.redis.values.items() if ":folder:" in key)
+    assert state["history_done"] and state["last_uid"] == state["highwater"] == 20
+
+
+def test_failed_or_stalled_history_batch_does_not_request_immediate_retry(poller):
+    poller.pending.extend([fetch_result([], last_uid=10, max_uid=20),
+                           fetch_result([], last_uid=10, max_uid=20),
+                           fetch_result([11], last_uid=11, max_uid=20)])
+    assert poller.poll_once() and poller.history_pending
+    assert poller.poll_once() and not poller.history_pending
+    poller.intake.status = "failed"
+    poller.intake.safe = 10
+    assert not poller.poll_once() and not poller.history_pending
+
+
 def test_rebuilt_target_restarts_cursor_and_operation_but_preserves_old_notification_outbox(poller):
     poller.pending.append(fetch_result([1], last_uid=1, max_uid=1))
     poller.poll_once()
@@ -878,6 +900,43 @@ def test_multi_mailbox_schedule_is_serial_isolates_errors_and_keeps_all_old_lock
     assert all(lock.held for lock in f.old_redis.locks.values())
     f.scheduler.close()
     assert not any(lock.held for lock in f.old_redis.locks.values())
+
+
+def test_scheduler_continues_only_successful_history_then_restores_interval(tmp_path, monkeypatch):
+    f = scheduler_fixture(tmp_path, monkeypatch)
+    f.scheduler.tick(now=0)
+    first = f.pollers["rec_mail0"]
+    first.history_pending = True
+    f.scheduler.tick(now=300)
+    assert f.scheduler.entries[0]["next_due"] == 300
+    assert f.scheduler.entries[1]["next_due"] == 600
+    f.scheduler.tick(now=301)
+    assert f.events[-1] == "rec_mail0"
+    first.callback = lambda: setattr(first, "history_pending", False)
+    f.scheduler.tick(now=302)
+    assert f.scheduler.entries[0]["next_due"] == 602
+    count = len(f.events)
+    f.scheduler.tick(now=303)
+    assert len(f.events) == count
+
+
+def test_scheduler_history_failure_and_disabled_auto_keep_normal_schedule(tmp_path, monkeypatch):
+    f = scheduler_fixture(tmp_path, monkeypatch)
+    f.scheduler.tick(now=0)
+    first = f.pollers["rec_mail0"]
+    first.history_pending = True
+
+    def fail():
+        raise RuntimeError("batch failed")
+
+    first.callback = fail
+    f.scheduler.tick(now=300)
+    assert f.scheduler.entries[0]["next_due"] == 600
+    f.scheduler.tick(now=301)
+    assert len(f.events) == 4
+    first.client.get_record = lambda *_: {"fields": {"自动拉取设置": "停用"}}
+    f.scheduler.tick(now=600)
+    assert f.events.count("rec_mail0") == 2
 
 
 def test_busy_old_account_retries_later_without_blocking_other_mailbox(tmp_path, monkeypatch):

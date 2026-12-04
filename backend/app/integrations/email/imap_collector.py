@@ -221,13 +221,12 @@ def fetch_resume_attachments(
             # 限定日期未覆盖邮箱末尾，不得把日期范围外的来信记成已处理。
             next_uid = max([last_uid if cursor_valid else 0,
                             *(int(uid) for uid in selected_uids)])
-        elif cursor_valid:
-            next_uid = max([last_uid, *(int(uid) for uid in selected_uids)])
         elif len(candidate_uids) > limit:
             next_uid = max(int(uid) for uid in selected_uids)
         else:
-            # 补偿扫描已覆盖时间窗内全部邮件，可直接追到当前邮箱末尾。
-            next_uid = current_max_uid
+            # 时间窗内候选已全部检查，末尾日期范围外或无附件的邮件也可安全追至本次水位。
+            # until 试拉保留上方独立分支，附件总量超限仍在下载循环中退回未处理 UID。
+            next_uid = max(last_uid if cursor_valid else 0, current_max_uid)
 
         messages = (
             # bulk=True 会一次性下载全部邮件原文，附件上限来不及阻止内存暴涨。

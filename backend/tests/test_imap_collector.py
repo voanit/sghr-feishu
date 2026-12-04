@@ -146,6 +146,28 @@ def test_empty_bounded_date_scan_never_advances_to_mailbox_highwater(
     assert result.current_max_uid == 4
 
 
+@pytest.mark.parametrize("candidates,expected,last_uid", [([], 8, 3), (["4", "5"], 8, 3), (["4", "5", "6"], 5, 3)])
+def test_incremental_open_ended_scan_reaches_highwater_only_after_last_candidate(
+    monkeypatch, candidates, expected, last_uid,
+):
+    mailbox = _FakeMailbox()
+    monkeypatch.setattr(mailbox, "uids", lambda query: [str(uid) for uid in range(1, 9)] if query == "ALL" else candidates)
+    selected = []
+
+    def fetch(*, uid_list, **kwargs):
+        selected.extend(uid_list)
+        return iter(())
+
+    monkeypatch.setattr(mailbox, "fetch", fetch)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 1), last_uid=last_uid, cursor_uid_validity="1", max_messages=2,
+    )
+    assert selected == candidates[:2]
+    assert result.bundles == [] and result.last_uid == expected and result.current_max_uid == 8
+
+
 @pytest.mark.parametrize("until", [None, datetime(2026, 11, 28)])
 def test_date_search_sends_unwrapped_criteria_to_real_imap_tools_uids(monkeypatch, until):
     """腾讯企业邮箱对最外层括号存在兼容问题，检查真实库发出的 UID SEARCH。"""
