@@ -165,12 +165,12 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         return {row["record_id"]: row["fields"] for row in rows
                 if row["fields"].get("用途") == "收件" and (all_resumes or _owned_mailbox(row["fields"], open_id))}
 
-    def available_mailboxes(open_id: str, role: str, *, all_resumes: bool = False) -> dict[str, dict]:
+    def available_mailboxes(open_id: str, *, all_resumes: bool = False) -> dict[str, dict]:
         return {
             mailbox_id: {
                 "id": mailbox_id, "email": _plain(fields.get("邮箱地址")),
                 "owners": _named_people(fields.get("飞书所有人")),
-                "can_pull": role in HR_ROLES and can_pull(mailbox_id, fields, open_id),
+                "can_pull": can_pull(mailbox_id, fields, open_id),
             }
             for mailbox_id, fields in mailbox_rows(open_id, _MAIL_FIELDS, all_resumes=all_resumes).items()
         }
@@ -352,7 +352,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         role = runtime._member(open_id)["招聘角色"]
         # 所有已启用招聘成员可切换全部简历；默认筛选仍取当前飞书用户关联的全部收件邮箱。
         all_resumes = scope == "all"
-        mailboxes = available_mailboxes(open_id, role, all_resumes=all_resumes)
+        mailboxes = available_mailboxes(open_id, all_resumes=all_resumes)
         if mailbox_id and mailbox_id not in mailboxes:
             raise HTTPException(404, "该邮箱不在本人范围内")
         can_write = role in HR_ROLES
@@ -372,7 +372,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         candidates = record_fields("候选人", ["姓名", "可访问人员"]) if visible_resumes else {}
         applications = record_fields("应聘记录", [*_APPLICATION, *_APPLICATION_PARTICIPANTS, "岗位"]) if any(application_ids.values()) else {}
         positions = standard_positions() if applications and tables.get("岗位库") else {}
-        owned_ids = set(available_mailboxes(open_id, role)) if all_resumes else set(mailboxes)
+        owned_ids = set(available_mailboxes(open_id)) if all_resumes else set(mailboxes)
         term = q.strip().casefold()
         items = []
         for source_id, fields, box in sources:

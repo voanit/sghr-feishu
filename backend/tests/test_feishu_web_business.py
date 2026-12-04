@@ -3,11 +3,14 @@ from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 
+import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.integrations.feishu import FeishuError
 from app.services.feishu_web_business import RecruitmentBusiness, create_business_router
+from app.services.feishu_web_mailboxes import MailboxService, create_mailbox_router
 
 ORIGIN = "https://hr.example.com"
 
@@ -142,3 +145,99 @@ def test_template_preserves_history_and_disables_sending_after_a_body_edit():
     assert len(updates["内容SHA256"]) == 64
     assert client.patch("/templates/rec_published", json={"status": "停用"}).status_code == 200
     assert client.patch("/templates/rec_published", json={"body": "仍不能覆盖"}).status_code == 409
+
+
+def mailbox_site(tmp_path, monkeypatch, *, role="招聘管理员"):
+    import json
+
+    from app.services import feishu_web_mailboxes
+
+    base = Base()
+    base.records["tbl_mailboxes"] = {
+        "rec_my_mail": {"用途": "收件", "邮箱地址": "mine@example.com", "飞书所有人": [{"id": "ou_admin", "name": "本人"}]},
+        "rec_other_mail": {"用途": "收件", "邮箱地址": "private@example.com", "飞书所有人": [{"id": "ou_other", "name": "其他同事"}],
+                           "连接状态": "他人的测试状态", "IMAP授权码密文": "他人的密文"},
+        "rec_shared_mail": {"用途": "收件", "邮箱地址": "shared@example.com", "飞书所有人": [{"id": "ou_admin"}, {"id": "ou_other"}]},
+    }
+    base.records["tbl_members"] = {
+        "member_me": {"企业标识": "tenant", "应用内用户标识": "ou_admin", "招聘角色": role, "启用": True,
+                      "飞书人员": [{"id": "ou_admin", "name": "本人"}]},
+        "member_other": {"企业标识": "tenant", "应用内用户标识": "ou_other", "招聘角色": "招聘专员", "启用": True,
+                         "飞书人员": [{"id": "ou_other", "name": "其他同事"}]},
+    }
+    def create_record(table, fields):
+        record_id = "rec_created_mail_" + str(len(base.records[table]))
+        base.records[table][record_id] = deepcopy(fields)
+        base.writes.append((table, record_id, deepcopy(fields)))
+        return base.get_record(table, record_id)
+    base.create_record = create_record
+    state = {}
+    lock = SimpleNamespace(reacquire=lambda: True)
+    def set_value(key, value, **kwargs):
+        if kwargs.get("nx") and key in state:
+            return False
+        state[key] = value
+        return True
+    runtime = SimpleNamespace(client=base, app_id="cli_test", prefix="mailbox_test", members_table="tbl_members",
+        tenant_key="tenant", base_url="https://team.feishu.cn/base/test", _member=lambda _open_id: {"招聘角色": role},
+        redis=SimpleNamespace(lock=lambda *args, **kwargs: nullcontext(lock), get=state.get,
+                              set=set_value, delete=lambda key: state.pop(key, None)))
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"daily_views": [
+        {"name": "邮箱配置", "table_name": "邮箱连接", "view_id": "vew_mail"},
+        {"name": "简历收件箱", "table_name": "投递来源", "view_id": "vew_inbox"},
+    ]}))
+    service = MailboxService(runtime, tables={"邮箱连接": "tbl_mailboxes", "投递来源": "tbl_sources"},
+        env={"FEISHU_REDIS_URL": "redis://localhost:6379/3", "FEISHU_MAILBOX_CONFIG_DIR": str(tmp_path / "boxes"),
+             "FEISHU_TABLE_SCHEMA_PATH": str(schema), "FEISHU_LLM_ENCRYPTION_KEY": Fernet.generate_key().decode()},
+        worker=SimpleNamespace(), connections={})
+    app = FastAPI()
+    app.include_router(create_mailbox_router(service, lambda: "ou_admin", lambda: None))
+    calls = []
+    monkeypatch.setattr(feishu_web_mailboxes, "test_connection", lambda **kwargs: calls.append(kwargs) or (True, "ok"))
+    return TestClient(app), base, service, calls
+
+
+@pytest.mark.parametrize("role", ["招聘管理员", "面试官", "管理层查看"])
+def test_mailbox_member_sees_only_own_configuration_and_cannot_read_or_test_others(tmp_path, monkeypatch, role):
+    client, base, _service, calls = mailbox_site(tmp_path, monkeypatch, role=role)
+    result = client.get("/mailboxes")
+    assert result.status_code == 200
+    data = result.json()
+    assert [item["id"] for item in data["items"]] == ["rec_my_mail"]
+    assert data["members"] == [{"id": "ou_admin", "name": "本人"}]
+    assert data["can_manage_all"] is False and data["feishu_url"] == ""
+    assert "private@example.com" not in result.text and "他人的" not in result.text
+    assert client.get("/mailboxes/rec_my_mail").status_code == 200
+    assert client.get("/mailboxes/rec_other_mail").status_code == 404
+    assert client.get("/mailboxes/rec_shared_mail").status_code == 404
+    assert client.post("/mailboxes/rec_other_mail/test").status_code == 404
+    assert calls == [] and base.writes == []
+    settings = client.get("/settings/feishu").json()
+    assert [view["table_name"] for view in settings["views"]] == ["投递来源"]
+    assert [table["name"] for table in settings["tables"]] == ["投递来源"]
+
+
+@pytest.mark.parametrize("role", ["招聘管理员", "面试官", "管理层查看"])
+def test_mailbox_owner_is_locked_to_session_for_create_save_and_duplicate_address(tmp_path, monkeypatch, role):
+    client, base, service, calls = mailbox_site(tmp_path, monkeypatch, role=role)
+    body = {"email": "second@example.com", "imap_host": "imap.example.com", "sync_start_date": "2026-11-01",
+            "password": "fixture-client-authorization", "automatic": True}
+    assert client.post("/mailboxes", json={**body, "owner_open_id": "ou_other"}).status_code == 403
+    assert client.put("/mailboxes/rec_other_mail", json={**body, "email": "private@example.com"}).status_code == 404
+    assert client.post("/mailboxes", json={**body, "email": "private@example.com"}).status_code == 404
+    assert not base.writes
+    created = client.post("/mailboxes", json=body)
+    assert created.status_code == 201
+    item = created.json()
+    record_id = item["id"]
+    assert [person["id"] for person in item["owners"]] == ["ou_admin"]
+    assert service._config(record_id)["owner_open_id"] == "ou_admin"
+    assert "fixture-client-authorization" not in created.text
+    changed = client.put(f"/mailboxes/{record_id}", json={**body, "imap_host": "new-imap.example.com"})
+    assert changed.status_code == 200 and changed.json()["imap_host"] == "new-imap.example.com"
+    assert client.post(f"/mailboxes/{record_id}/test").json()["ok"]
+    assert len(calls) == 1 and calls[0]["host"] == "new-imap.example.com"
+    third = client.post("/mailboxes", json={**body, "email": "third@example.com"})
+    assert third.status_code == 201
+    assert len(client.get("/mailboxes").json()["items"]) == 3

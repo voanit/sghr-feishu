@@ -1,6 +1,7 @@
 """独立技能HTTP入口以伪造身份服务验证越权与入队，所有I/O离线。"""
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.services.feishu_recruitment import RecruitmentError
@@ -50,11 +51,14 @@ def app():
                       mailbox_connections=[{"connection_id": "rec_mail", "owner_open_id": "ou_owner"}], calendar=None)), runtime
 
 
-def test_mailbox_queue_requires_login_and_owner_and_is_idempotent():
+@pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])
+def test_mailbox_queue_requires_login_and_owner_and_is_idempotent(role):
     client, runtime = app()
+    runtime._member = lambda _: {"招聘角色": role}
     assert client.post("/v1/mailboxes/rec_mail/pull").status_code == 401
     assert client.post("/v1/mailboxes/rec_mail/pull", headers={"Authorization": "Bearer other-token"}).status_code == 403
     headers = {"Authorization": "Bearer owner-token"}
+    assert client.get("/v1/mailboxes", headers=headers).json()["items"][0]["connection_id"] == "rec_mail"
     first = client.post("/v1/mailboxes/rec_mail/pull", headers=headers).json()
     again = client.post("/v1/mailboxes/rec_mail/pull", headers=headers).json()
     assert first["job_id"] == again["job_id"]
@@ -71,13 +75,20 @@ def test_calendar_disabled_is_reported_not_faked():
     assert response.status_code == 503
 
 
-def test_current_delegate_can_observe_shared_mailbox_job_without_impersonating_owner():
+@pytest.mark.parametrize("role,allowed", [("招聘专员", True), ("面试官", False), ("管理层查看", False)])
+def test_current_delegate_can_observe_shared_mailbox_job_without_impersonating_owner(role, allowed):
     client, runtime = app()
+    runtime._member = lambda open_id: {"招聘角色": role if open_id == "ou_other" else "招聘专员"}
     owner = {"Authorization": "Bearer owner-token"}
     delegate = {"Authorization": "Bearer other-token"}
     runtime.client.connection["允许代理人员"] = [{"id": "ou_other"}]
     first = client.post("/v1/mailboxes/rec_mail/pull", headers=owner).json()
-    second = client.post("/v1/mailboxes/rec_mail/pull", headers=delegate).json()
+    response = client.post("/v1/mailboxes/rec_mail/pull", headers=delegate)
+    if not allowed:
+        assert response.status_code == 403
+        assert client.get(f"/v1/jobs/{first['job_id']}", headers=delegate).status_code == 403
+        return
+    second = response.json()
     assert first["job_id"] == second["job_id"]
     response = client.get(f"/v1/jobs/{first['job_id']}", headers=delegate)
     assert response.status_code == 200

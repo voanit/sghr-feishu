@@ -11,6 +11,12 @@ const API = "/api/feishu-recruitment";
 const KEY = ["feishu-recruitment", "mailboxes"];
 const ERROR = "rounded-lg bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-red-800";
 const SELECT = "h-10 rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 text-sm";
+const MAILBOX_PROVIDERS = [
+  { name: "腾讯企业邮", host: "imap.exmail.qq.com", url: "https://exmail.qq.com", help: "登录企业邮箱网页版，在设置中开启 IMAP 服务并生成客户端专用密码。若企业关闭了客户端收信，请联系企业邮箱管理员开通。" },
+  { name: "QQ 邮箱", host: "imap.qq.com", url: "https://mail.qq.com", help: "登录 QQ 邮箱网页版，在设置中找到 POP3/IMAP/SMTP 服务，开启 IMAP 后按提示生成授权码。" },
+  { name: "163 邮箱", host: "imap.163.com", url: "https://mail.163.com", help: "登录 163 邮箱网页版，在设置中找到 POP3/SMTP/IMAP，开启 IMAP/SMTP 服务并获取客户端授权码。" },
+  { name: "阿里企业邮", host: "imap.qiye.aliyun.com", url: "https://mail.aliyun.com", help: "登录企业邮箱网页版，确认已开启 IMAP 客户端访问，并按企业设置获取客户端密码。" },
+];
 
 type Person = { id: string; name: string };
 type Mailbox = {
@@ -34,14 +40,13 @@ type Mailbox = {
   feishu_url: string;
   last_run: { state: string; updated_at: string; fetched_messages?: number; new_resumes?: number } | null;
 };
-type Mailboxes = { items: Mailbox[]; members: Person[]; can_manage_all: boolean; feishu_url: string };
+type Mailboxes = { items: Mailbox[]; members: Person[] };
 type Settings = {
   email: string;
   imap_host: string;
   imap_port: number;
   sender_allowlist: string;
   sync_start_date: string;
-  owner_open_id: string;
   password: string;
   is_enabled: boolean;
   automatic: boolean;
@@ -63,29 +68,34 @@ export function FeishuMailboxSettings() {
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 sm:px-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-heading text-2xl font-semibold">邮箱获取</h1>
-          <p className="mt-2 text-sm text-[var(--color-text-secondary)]">邮箱配置和收件归属同步到飞书，多位员工共用一套招聘数据。每人可关联多个邮箱。</p>
+          <h1 className="font-heading text-2xl font-semibold">我的招聘邮箱</h1>
+          <p className="mt-2 text-sm text-[var(--color-text-secondary)]">在这里添加和维护自己的收件邮箱。支持多个邮箱，收到的简历会自动关联到你的飞书账号。</p>
         </div>
         <div className="flex gap-2">
           <Button variant="secondary" disabled={boxes.isFetching} onClick={() => void boxes.refetch()}><RefreshCw className="size-4" />刷新</Button>
           <Button disabled={!boxes.data} onClick={() => setCreating(true)}><Plus className="size-4" />添加邮箱</Button>
         </div>
       </div>
+      <section className="rounded-xl bg-[var(--color-bg-subtle)] p-5 text-sm">
+        <h2 className="font-semibold">第一次配置</h2>
+        <ol className="mt-3 grid gap-3 text-[var(--color-text-secondary)] sm:grid-cols-3">
+          <li><strong className="block font-medium text-[var(--color-text-primary)]">开启邮箱收信服务</strong><span className="mt-1 block">登录邮箱网页版，开启 IMAP，生成客户端授权码。</span></li>
+          <li><strong className="block font-medium text-[var(--color-text-primary)]">添加自己的邮箱</strong><span className="mt-1 block">选择邮箱类型，填写邮箱地址和授权码，设置拉取起始日期后保存。</span></li>
+          <li><strong className="block font-medium text-[var(--color-text-primary)]">测试连接并开始收件</strong><span className="mt-1 block">保存后点击“测试连接”。启用自动拉取后，关闭网页仍会定时收取新简历。</span></li>
+        </ol>
+      </section>
       {boxes.isPending && <p role="status">正在读取飞书邮箱配置…</p>}
       {boxes.isError && <p role="alert" className={ERROR}>{boxes.error instanceof ApiError ? boxes.error.message : "邮箱配置读取失败"}</p>}
       {boxes.data && (
         <>
-          <a className="inline-flex items-center gap-1 self-start text-sm underline" href={boxes.data.feishu_url} target="_blank" rel="noopener noreferrer">
-            打开飞书邮箱连接表<ExternalLink className="size-3.5" />
-          </a>
-          {boxes.data.items.length === 0 && <p className="rounded-xl bg-white p-6">当前飞书用户尚未关联收件邮箱，请在飞书「邮箱连接」中关联本人。</p>}
+          {boxes.data.items.length === 0 && <p className="rounded-xl bg-white p-6">你还没有配置招聘邮箱。点击“添加邮箱”，保存后会自动关联当前飞书账号。</p>}
           <div className="grid gap-4">
             {boxes.data.items.map((box) => (
               <MailboxCard key={box.id} box={box} onEdit={() => setEditing(box)} onChanged={() => void cache.invalidateQueries({ queryKey: KEY })} />
             ))}
           </div>
-          {editing && <MailboxEditor key={editing.id} mailbox={editing} members={boxes.data.members} canManageAll={boxes.data.can_manage_all} onClose={() => setEditing(null)} />}
-          {creating && <MailboxEditor key="new" members={boxes.data.members} canManageAll={boxes.data.can_manage_all} onClose={() => setCreating(false)} />}
+          {editing && <MailboxEditor key={editing.id} mailbox={editing} members={boxes.data.members} onClose={() => setEditing(null)} />}
+          {creating && <MailboxEditor key="new" members={boxes.data.members} onClose={() => setCreating(false)} />}
         </>
       )}
     </main>
@@ -120,7 +130,7 @@ function MailboxCard({ box, onEdit, onChanged }: { box: Mailbox; onEdit: () => v
       <div className="mt-4 flex flex-wrap items-center gap-3">
         {box.can_edit && <Button variant="secondary" disabled={!box.credentials_configured || test.isPending} onClick={() => test.mutate()}>{test.isPending ? "测试中…" : "测试连接"}</Button>}
         {box.can_pull && <MailboxPull mailbox={box} selected />}
-        <a className="text-sm underline" href={box.feishu_url} target="_blank" rel="noopener noreferrer">飞书配置记录</a>
+        <a className="text-sm underline" href={box.feishu_url} target="_blank" rel="noopener noreferrer">查看飞书记录</a>
       </div>
       {test.data && <p role="status" className={`mt-3 text-sm ${test.data.ok ? "text-green-800" : "text-red-800"}`}>{test.data.message}</p>}
       {test.isError && <p role="alert" className={`${ERROR} mt-3`}>{test.error instanceof ApiError ? test.error.message : "连接测试失败"}</p>}
@@ -128,14 +138,16 @@ function MailboxCard({ box, onEdit, onChanged }: { box: Mailbox; onEdit: () => v
   );
 }
 
-function MailboxEditor({ mailbox, members, canManageAll, onClose }: { mailbox?: Mailbox; members: Person[]; canManageAll: boolean; onClose: () => void }) {
+function MailboxEditor({ mailbox, members, onClose }: { mailbox?: Mailbox; members: Person[]; onClose: () => void }) {
   const cache = useQueryClient();
+  const today = new Date();
   const [form, setForm] = useState<Settings>({
     email: mailbox?.email ?? "", imap_host: mailbox?.imap_host ?? "imap.exmail.qq.com", imap_port: mailbox?.imap_port ?? 993,
-    sender_allowlist: mailbox?.sender_allowlist || "cv@service.bosszhipin.com", sync_start_date: mailbox?.sync_start_date ?? new Date().toISOString().slice(0,10),
-    owner_open_id: mailbox?.owners.length === 1 ? mailbox.owners[0].id : members.length === 1 ? members[0].id : "", password: "",
-    is_enabled: mailbox?.is_enabled ?? true, automatic: mailbox?.automatic ?? false, interval_seconds: mailbox?.interval_seconds ?? 300,
+    sender_allowlist: mailbox?.sender_allowlist || "cv@service.bosszhipin.com", sync_start_date: mailbox?.sync_start_date ?? `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`,
+    password: "",
+    is_enabled: mailbox?.is_enabled ?? true, automatic: mailbox?.automatic ?? true, interval_seconds: mailbox?.interval_seconds ?? 300,
   });
+  const provider = MAILBOX_PROVIDERS.find((item) => item.host === form.imap_host);
   const save = useMutation({
     mutationFn: () => fetchJSON<Mailbox>(`${API}/mailboxes${mailbox ? `/${mailbox.id}` : ""}`, { method: mailbox ? "PUT" : "POST", body: JSON.stringify(form) }),
     retry: false,
@@ -151,29 +163,39 @@ function MailboxEditor({ mailbox, members, canManageAll, onClose }: { mailbox?: 
     if (!save.isPending) save.mutate();
   }
   return (
-    <Modal open title="配置收件邮箱" onClose={onClose} footer={<>
+    <Modal open title={mailbox ? "配置我的邮箱" : "添加我的邮箱"} description="邮箱自动关联当前飞书账号，网站仅展示本人邮箱，由本人维护配置。" width={640} onClose={onClose} footer={<>
       <Button variant="secondary" disabled={save.isPending} onClick={onClose}>取消</Button>
       <Button type="submit" form="feishu-mailbox-settings" disabled={save.isPending}>{save.isPending ? "保存中…" : "保存到飞书"}</Button>
     </>}>
       <form id="feishu-mailbox-settings" className="space-y-4" onSubmit={submit}>
-        <Input name="mailbox-email" label="邮箱地址" type="email" value={form.email} readOnly={!!mailbox} required onChange={(event) => setForm({ ...form, email: event.target.value })} />
-        <label className="flex flex-col gap-1.5 text-sm">飞书关联人
-          <select aria-label="飞书关联人" className={SELECT} required disabled={!canManageAll} value={form.owner_open_id} onChange={(event) => setForm({ ...form, owner_open_id: event.target.value })}>
-            <option value="">请选择</option>
-            {members.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+        <label className="flex flex-col gap-1.5 text-sm">邮箱类型
+          <select aria-label="邮箱类型" className={SELECT} value={provider?.host ?? "custom"} onChange={(event) => {
+            const selected = MAILBOX_PROVIDERS.find((item) => item.host === event.target.value);
+            setForm({ ...form, imap_host: selected?.host ?? "", imap_port: 993 });
+          }}>
+            {MAILBOX_PROVIDERS.map((item) => <option key={item.host} value={item.host}>{item.name}</option>)}
+            <option value="custom">其他邮箱 / 手动填写</option>
           </select>
         </label>
+        {provider && <div className="rounded-lg bg-[var(--color-bg-subtle)] p-4 text-sm">
+          <p>{provider.help}</p>
+          <a className="mt-2 inline-flex items-center gap-1 underline" href={provider.url} target="_blank" rel="noopener noreferrer">打开{provider.name}<ExternalLink className="size-3.5" /></a>
+        </div>}
+        <Input name="mailbox-email" label="邮箱地址" type="email" value={form.email} readOnly={!!mailbox} placeholder="例如 zhangsan@company.com" required onChange={(event) => setForm({ ...form, email: event.target.value })} />
+        <p className="text-sm text-[var(--color-text-secondary)]">飞书关联人 {members[0]?.name || "当前登录人"}。新简历会归属到该账号。</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Input name="imap-host" label="IMAP 主机" value={form.imap_host} required onChange={(event) => setForm({ ...form, imap_host: event.target.value })} />
           <Input name="imap-port" label="IMAP 端口（隐式 TLS）" type="number" min={1} max={65535} value={form.imap_port} required onChange={(event) => setForm({ ...form, imap_port: Number(event.target.value) })} />
         </div>
-        <Input name="imap-password" label="IMAP 授权码或密码" type="password" autoComplete="new-password" value={form.password} required={!mailbox?.credentials_configured} placeholder={mailbox?.credentials_configured ? "留空保留现有授权码" : "输入邮箱授权码"} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+        <Input name="imap-password" label="客户端授权码 / 专用密码" type="password" autoComplete="new-password" value={form.password} required={!mailbox?.credentials_configured} placeholder={mailbox?.credentials_configured ? "留空保留现有授权码" : "粘贴邮箱设置中生成的授权码"} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+        <p className="text-xs text-[var(--color-text-secondary)]">QQ、163 等邮箱需在网页版生成客户端授权码。修改 IMAP 服务器时需要重新填写授权码。</p>
         <Input name="sender-allowlist" label="招聘来信发件人（英文逗号分隔）" value={form.sender_allowlist} required onChange={(event) => setForm({ ...form, sender_allowlist: event.target.value })} />
+        <p className="text-xs text-[var(--color-text-secondary)]">BOSS 简历来信默认使用 cv@service.bosszhipin.com。收取其他招聘渠道时，填写该渠道邮件的实际发件地址。</p>
         <Input name="sync-start-date" label="首次拉取起始日期" type="date" value={form.sync_start_date} required onChange={(event) => setForm({ ...form, sync_start_date: event.target.value })} />
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.is_enabled} onChange={(event) => setForm({ ...form, is_enabled: event.target.checked })} />启用收件</label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.automatic} onChange={(event) => setForm({ ...form, automatic: event.target.checked })} />自动拉取</label>
         <Input name="sync-interval" label="自动拉取间隔（分钟）" type="number" min={1} max={1440} value={form.interval_seconds / 60} required onChange={(event) => setForm({ ...form, interval_seconds: Number(event.target.value) * 60 })} />
-        <p className="text-xs text-[var(--color-text-secondary)]">收件文件夹为 INBOX。关闭自动拉取后仍可点击立即拉取。</p>
+        <p className="text-xs text-[var(--color-text-secondary)]">从起始日期当天开始收取 INBOX 中符合发件人条件的简历附件。首次会分批补拉，此后按设置间隔检查新邮件。关闭自动拉取后可手动拉取。</p>
         {save.isError && <p role="alert" className={ERROR}>{save.error instanceof ApiError ? save.error.message : "邮箱设置保存失败"}</p>}
       </form>
     </Modal>

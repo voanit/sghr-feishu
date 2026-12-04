@@ -406,7 +406,9 @@ def test_rebuilt_target_restarts_cursor_and_operation_but_preserves_old_notifica
     assert all(poller.redis.get(key) == raw for key, raw in old_keys.items())
 
 
-def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(poller):
+@pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])
+def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(poller, role):
+    poller.roles["ou_owner"] = role
     poller.notify_chat_id, poller.default_owner_id = "oc_recruitment", "ou_default"
     poller.roles["ou_default"] = "招聘专员"
     poller.roles["ou_other"] = "招聘专员"
@@ -711,7 +713,10 @@ def test_connection_mismatch_fails_before_imap(poller, field, value):
     assert not poller.fetch_calls
 
 
-def test_revoked_admin_is_isolated_without_blocking_owner_collection(poller):
+@pytest.mark.parametrize("owner_role", ["招聘专员", "面试官", "管理层查看"])
+def test_revoked_admin_is_isolated_without_blocking_owner_collection(poller, owner_role):
+    poller.roles["ou_owner"] = owner_role
+    poller.admin_ids = ["ou_owner", "ou_admin"]
     poller.roles["ou_admin"] = "招聘专员"
     poller.pending.append(fetch_result([], last_uid=0, max_uid=0))
     poller.poll_once()
@@ -946,7 +951,9 @@ def test_manual_requester_revocation_is_rechecked_before_mailbox_fetch(poller, a
     assert not poller.fetch_calls
 
 
-def test_manual_owner_and_current_authorized_delegate_can_fetch(poller):
+@pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])
+def test_manual_owner_and_current_authorized_delegate_can_fetch(poller, role):
+    poller.roles["ou_owner"] = role
     poller.client.connection["自动拉取设置"] = "停用"
     poller.roles["ou_delegate"] = "招聘专员"
     poller.client.connection["允许代理人员"] = [{"id": "ou_delegate"}, {"id": "ou_other"}]

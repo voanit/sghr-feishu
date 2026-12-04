@@ -273,8 +273,8 @@ class MailboxPoller:
 
     def _authorize_recipient(self, open_id: str) -> None:
         member = self.runtime._member(open_id)
-        required = {"招聘管理员"} if open_id in self.admin_ids else HR_ROLES
-        if open_id not in {self.owner_id, *self.admin_ids} or member["招聘角色"] not in required:
+        if (open_id not in {self.owner_id, *self.admin_ids}
+                or (open_id != self.owner_id and member["招聘角色"] != "招聘管理员")):
             raise MailboxError("邮箱通知收件人的招聘授权已撤销")
 
     def _new_notification_source(self, source: dict) -> bool:
@@ -325,8 +325,10 @@ class MailboxPoller:
             raise MailboxError("该来源当前不满足新简历通知条件")
         fields = self.client.get_record(self.table_ids["邮箱连接"], self.connection_id)["fields"]
         owners = sorted(person_ids(fields.get("飞书所有人"))) or [self.default_owner_id]
-        if not all(owner and self.runtime._member(owner)["招聘角色"] in HR_ROLES for owner in owners):
-            raise MailboxError("简历通知负责人的招聘授权需要核对")
+        for owner in owners:
+            if not owner:
+                raise MailboxError("简历通知负责人的招聘授权需要核对")
+            self.runtime._member(owner)
         return owners
 
     def _resume_notification_card(self, source_id: str, owners: list[str]) -> dict:
@@ -433,8 +435,10 @@ class MailboxPoller:
             if not isinstance(owners, list) or not isinstance(delegates, list):
                 raise MailboxError("邮箱所有人或允许代理人员字段格式无效")
             allowed = owners + delegates
-            if (self.runtime._member(requester_id)["招聘角色"] not in HR_ROLES
-                    or not any(isinstance(person, dict) and person.get("id") == requester_id for person in allowed)):
+            member = self.runtime._member(requester_id)
+            # 本人采集开放给现有已启用成员，代收仍按 HR 角色和当前委托核验。
+            if (not any(isinstance(person, dict) and person.get("id") == requester_id for person in allowed)
+                    or (requester_id != self.owner_id and member["招聘角色"] not in HR_ROLES)):
                 raise MailboxError("邮箱手动任务发起人的招聘身份或邮箱委托已撤销")
         automatic = _plain(fields.get("自动拉取设置")).strip()
         # 新配置明确使用启用/停用；已由清单或原单邮箱环境授权的旧非空展示文本继续生效。
@@ -447,8 +451,7 @@ class MailboxPoller:
                 or not self.runtime._owns({"处理人": fields.get("飞书所有人")}, self.owner_id)
                 or not self.runtime._owns({"处理人": fields.get("默认分配负责人")}, self.owner_id)):
             raise MailboxError("邮箱连接未启用、归属未确认或不匹配本次授权，未连接 IMAP")
-        if self.runtime._member(self.owner_id)["招聘角色"] not in HR_ROLES:
-            raise MailboxError("邮箱负责人的招聘授权已撤销，未连接 IMAP")
+        self.runtime._member(self.owner_id)
         if _plain(fields.get("拉取起始日期")) != self.start_date.isoformat():
             raise MailboxError("邮箱拉取起始日期与试跑授权不一致，未连接 IMAP")
         if _plain(fields.get("IMAP加密方式")) != "隐式TLS" or _plain(fields.get("收件文件夹")) != "INBOX":

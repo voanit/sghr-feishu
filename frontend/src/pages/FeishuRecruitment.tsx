@@ -33,7 +33,7 @@ const WORKSPACE_NAV = [
 ];
 const SETTINGS_NAV = [
   { to: "feishu", label: "飞书入口" },
-  { to: "email", label: "邮箱获取" },
+  { to: "email", label: "我的招聘邮箱" },
   { to: "offer-templates", label: "Offer 模板" },
   { to: "llm", label: "LLM 配置" },
 ];

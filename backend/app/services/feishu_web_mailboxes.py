@@ -21,7 +21,7 @@ from redis.exceptions import LockError
 
 from app.integrations.email.imap_collector import test_connection
 from app.integrations.feishu import FeishuError
-from app.services.feishu_recruitment import HR_ROLES, _plain, mailbox_scope, person_ids
+from app.services.feishu_recruitment import _plain, mailbox_scope, person_ids
 
 logger = logging.getLogger(__name__)
 _FIELDS = ["邮箱地址", "用途", "飞书所有人", "默认分配负责人", "允许代理人员", "旧连接编号",
@@ -38,7 +38,7 @@ class MailboxSettings(BaseModel):
     imap_port: int = Field(default=993, ge=1, le=65535)
     sender_allowlist: str = Field(default="cv@service.bosszhipin.com", min_length=3, max_length=1024)
     sync_start_date: date
-    owner_open_id: str = Field(pattern=r"^ou_[A-Za-z0-9]+$")
+    owner_open_id: str | None = Field(default=None, pattern=r"^ou_[A-Za-z0-9]+$")
     password: SecretStr | None = Field(default=None, max_length=4096)
     is_enabled: bool = True
     automatic: bool = False
@@ -68,9 +68,6 @@ class MailboxService:
         self._heartbeat_thread = None
         self._next_cloud_refresh = 0.0
 
-    def _admin(self, open_id: str) -> bool:
-        return self.runtime._member(open_id)["招聘角色"] in {"招聘管理员", "招聘负责人"}
-
     def _load(self, connection_id: str) -> dict:
         if re.fullmatch(r"rec[A-Za-z0-9_-]{1,100}", connection_id) is None:
             raise HTTPException(404, "邮箱连接不存在")
@@ -85,10 +82,16 @@ class MailboxService:
         return row["fields"]
 
     def _authorize(self, open_id: str, fields: dict) -> None:
-        role = self.runtime._member(open_id)["招聘角色"]
-        if role not in HR_ROLES or (role not in {"招聘管理员", "招聘负责人"}
-                                   and open_id not in person_ids(fields.get("飞书所有人"))):
-            raise HTTPException(403, "当前成员无权配置该邮箱")
+        self.runtime._member(open_id)
+        # 邮箱设置只向唯一所有人开放，招聘角色不授予他人地址、授权码及测试状态的访问权。
+        if person_ids(fields.get("飞书所有人")) != {open_id}:
+            raise HTTPException(404, "该邮箱不在本人配置范围内")
+
+    def _self_settings(self, open_id: str, body: MailboxSettings) -> MailboxSettings:
+        self.runtime._member(open_id)
+        if body.owner_open_id is not None and body.owner_open_id != open_id:
+            raise HTTPException(403, "邮箱所有人必须为当前飞书登录本人")
+        return body.model_copy(update={"owner_open_id": open_id})
 
     def _config_path(self, connection_id: str) -> Path:
         return self.directory / f"{connection_id}.json"
@@ -158,7 +161,8 @@ class MailboxService:
                     self._atomic(key, Fernet.generate_key().decode())
         return Fernet(self.worker._restricted_file(str(key)).read_bytes())
 
-    def _public(self, connection_id: str, fields: dict, open_id: str, admin: bool) -> dict:
+    def _public(self, connection_id: str, fields: dict, open_id: str) -> dict:
+        self._authorize(open_id, fields)
         configuration_error = ""
         try:
             config = self._config(connection_id, fields)
@@ -182,7 +186,7 @@ class MailboxService:
             "credentials_configured": bool(_plain(fields.get("IMAP授权码密文"))) or config is not None,
             "worker_ready": ready,
             "connection_status": configuration_error or _plain(fields.get("连接状态")),
-            "can_edit": admin or open_id in person_ids(owners),
+            "can_edit": True,
             "configuration_writable": self.embedded,
             "can_pull": ready and fields.get("迁入启用") is True
                         and _plain(fields.get("归属确认状态")) == "已确认"
@@ -192,28 +196,38 @@ class MailboxService:
         }
 
     def list(self, open_id: str) -> dict:
-        admin = self._admin(open_id)
-        if self.runtime._member(open_id)["招聘角色"] not in HR_ROLES:
-            raise HTTPException(403, "当前成员无权管理招聘邮箱")
-        rows = self.runtime.client.search_records(self.tables["邮箱连接"], field_names=_FIELDS)
-        items = [self._public(row["record_id"], row["fields"], open_id, admin) for row in rows
+        self.runtime._member(open_id)
+        rows = self.runtime.client.search_records(self.tables["邮箱连接"], {
+            "conjunction": "and", "conditions": [{"field_name": "飞书所有人", "operator": "contains", "value": [open_id]}],
+        }, field_names=_FIELDS)
+        items = [self._public(row["record_id"], row["fields"], open_id) for row in rows
                  if row["fields"].get("用途") == "收件"
-                 and (admin or open_id in person_ids(row["fields"].get("飞书所有人")))]
-        members = self.runtime.client.search_records(self.runtime.members_table,
-            field_names=["飞书人员", "应用内用户标识", "招聘角色", "启用"])
-        selectable = {}
+                 and person_ids(row["fields"].get("飞书所有人")) == {open_id}]
+        # 只定向读取本人显示名，返回后再次核对企业和身份，避免把其他员工列为可选所有人。
+        members = self.runtime.client.search_records(self.runtime.members_table, {
+            "conjunction": "and", "conditions": [
+                {"field_name": "企业标识", "operator": "is", "value": [self.runtime.tenant_key]},
+                {"field_name": "应用内用户标识", "operator": "is", "value": [open_id]},
+            ],
+        }, field_names=["企业标识", "应用内用户标识", "飞书人员"])
+        name = open_id
         for row in members:
             fields = row["fields"]
-            member_id = _plain(fields.get("应用内用户标识"))
-            if (fields.get("启用") is True and fields.get("招聘角色") in HR_ROLES
-                    and member_id.startswith("ou_") and (admin or member_id == open_id)):
-                people = fields.get("飞书人员") or []
-                selectable[member_id] = {"id": member_id, "name": next(
-                    (person.get("name", member_id) for person in people if person.get("id") == member_id), member_id)}
-        return {"items": items, "members": list(selectable.values()), "can_manage_all": admin,
-                "feishu_url": f"{self.runtime.base_url}?table={self.tables['邮箱连接']}"}
+            if (_plain(fields.get("企业标识")) == self.runtime.tenant_key
+                    and _plain(fields.get("应用内用户标识")) == open_id):
+                name = next((person.get("name", open_id) for person in fields.get("飞书人员", [])
+                             if person.get("id") == open_id), open_id)
+                break
+        return {"items": items, "members": [{"id": open_id, "name": name}], "can_manage_all": False,
+                "feishu_url": ""}
+
+    def get(self, open_id: str, connection_id: str) -> dict:
+        fields = self._load(connection_id)
+        self._authorize(open_id, fields)
+        return self._public(connection_id, fields, open_id)
 
     def save(self, open_id: str, connection_id: str, body: MailboxSettings) -> dict:
+        body = self._self_settings(open_id, body)
         if not self.embedded:
             raise HTTPException(409, "当前邮箱使用外置采集配置，请在部署所绑定的受控清单中维护")
         senders = [value.strip() for value in body.sender_allowlist.split(",") if value.strip()]
@@ -222,10 +236,6 @@ class MailboxService:
         with self.runtime.redis.lock(f"{self.runtime.prefix}:mailbox-config:{connection_id}", timeout=90, blocking_timeout=0):
             fields = self._load(connection_id)
             self._authorize(open_id, fields)
-            if person_ids(fields.get("飞书所有人")) != {body.owner_open_id} and not self._admin(open_id):
-                raise HTTPException(403, "邮箱负责人变更需由招聘管理员处理")
-            if self.runtime._member(body.owner_open_id)["招聘角色"] not in HR_ROLES:
-                raise HTTPException(400, "请选择已启用的招聘成员作为邮箱负责人")
             email = _plain(fields.get("邮箱地址"))
             if email.casefold() != body.email.casefold():
                 raise HTTPException(400, "已有连接的邮箱地址用于增量去重，请通过新增连接配置其他邮箱")
@@ -242,9 +252,6 @@ class MailboxService:
                     raise HTTPException(400, "邮箱授权码无法解密，请重新填写") from None
             if not secret:
                 raise HTTPException(400, "请填写邮箱 IMAP 授权码或密码")
-            if not self._admin(open_id) and (body.imap_host != _plain(fields.get("IMAP主机"))
-                                             or str(body.imap_port) != _plain(fields.get("IMAP端口"))):
-                raise HTTPException(403, "收件服务器变更需由招聘管理员核对")
             legacy_id = _plain(fields.get("旧连接编号")) or connection_id
             config = {"email": email, "password_encrypted": cipher.encrypt(secret.encode()).decode(),
                       "legacy_account_id": legacy_id, "website_authorized": True,
@@ -280,7 +287,7 @@ class MailboxService:
             config["cloud_version"] = hashlib.sha256(encrypted.encode()).hexdigest()
             self._atomic(self._config_path(connection_id), json.dumps(config, ensure_ascii=False))
             self.runtime.redis.delete(f"{mailbox_scope(self.runtime.app_id, connection_id)}:ready")
-        return self._public(connection_id, observed, open_id, self._admin(open_id))
+        return self._public(connection_id, observed, open_id)
 
     def test(self, open_id: str, connection_id: str) -> dict:
         with self.runtime.redis.lock(f"{self.runtime.prefix}:mailbox-config:{connection_id}", timeout=60, blocking_timeout=0):
@@ -304,16 +311,11 @@ class MailboxService:
             return {"ok": ok, "message": message}
 
     def create(self, open_id: str, body: MailboxSettings) -> dict:
+        body = self._self_settings(open_id, body)
         if not self.embedded:
             raise HTTPException(409, "当前邮箱使用外置采集配置，请在部署所绑定的受控清单中维护")
         if not body.password or not body.password.get_secret_value():
             raise HTTPException(400, "新增收件邮箱需要填写 IMAP 授权码")
-        if not self._admin(open_id) and body.owner_open_id != open_id:
-            raise HTTPException(403, "当前成员仅可新增本人邮箱")
-        if self.runtime._member(open_id)["招聘角色"] not in HR_ROLES:
-            raise HTTPException(403, "当前成员无权配置招聘邮箱")
-        if self.runtime._member(body.owner_open_id)["招聘角色"] not in HR_ROLES:
-            raise HTTPException(400, "请选择已启用的招聘成员作为邮箱负责人")
         senders = [value.strip() for value in body.sender_allowlist.split(",") if value.strip()]
         if not senders or any(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", sender) is None for sender in senders):
             raise HTTPException(400, "请填写明确的招聘来信地址，多个地址用英文逗号分隔")
@@ -486,6 +488,11 @@ def create_mailbox_router(service: MailboxService, principal, require_origin) ->
         response.headers["Cache-Control"] = "no-store"
         return service.list(open_id)
 
+    @router.get("/mailboxes/{connection_id}")
+    def mailbox(connection_id: str, response: Response, open_id: str = Depends(principal)):
+        response.headers["Cache-Control"] = "no-store"
+        return service.get(open_id, connection_id)
+
     async def settings_body(request: Request) -> MailboxSettings:
         try:
             return MailboxSettings.model_validate_json(await request.body())
@@ -520,9 +527,10 @@ def create_mailbox_router(service: MailboxService, principal, require_origin) ->
                 "views": [{"name": view["name"], "table_name": view["table_name"],
                            "url": f"{service.runtime.base_url}?table={service.tables[view['table_name']]}&view={view['view_id']}"}
                           for view in service.daily_views if view["table_name"] in service.tables
+                          and view["table_name"] != "邮箱连接"
                           and (view["table_name"] != "LLM 配置" or open_id in service.managers)],
                 "tables": [{"name": name, "url": f"{service.runtime.base_url}?table={table_id}"}
                            for name, table_id in service.tables.items()
-                           if name != "LLM 配置" or open_id in service.managers]}
+                           if name != "邮箱连接" and (name != "LLM 配置" or open_id in service.managers)]}
 
     return router

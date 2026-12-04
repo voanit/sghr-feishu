@@ -98,8 +98,8 @@ def create_skill_app(runtime, *, login, tables: dict, mailbox_connections: list[
         fields = runtime.client.get_record(tables["邮箱连接"], connection_id)["fields"]
         owners = person_ids(fields.get("飞书所有人"))
         allowed = owners | person_ids(fields.get("允许代理人员"))
-        # 技术管理员不会因角色自动获得邮箱阅读权，仍需所有人或明确代理委托。
-        if (member["招聘角色"] not in HR_ROLES or open_id not in allowed
+        # 已启用成员可拉取本人邮箱，代理仍需 HR 角色及明确委托。
+        if (open_id not in allowed or (open_id not in owners and member["招聘角色"] not in HR_ROLES)
                 or owners != {configured["owner_open_id"]}
                 or fields.get("用途") != "收件" or fields.get("迁入启用") is not True
                 or _plain(fields.get("归属确认状态")) != "已确认"):

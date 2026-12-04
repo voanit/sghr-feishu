@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -201,8 +202,9 @@ def test_resume_uses_verified_standard_position_and_filters_category_before_pagi
     assert client.get("/resumes").json()["items"][0]["position_title"] == ""
 
 
-def test_my_resumes_aggregate_linked_inboxes_independently_of_intake_settings():
-    client, base = site()
+@pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])
+def test_my_resumes_aggregate_linked_inboxes_independently_of_intake_settings(role):
+    client, base = site(role=role)
     mailboxes = base.tables["邮箱连接"]
     # 展示只按收件用途和飞书人员关联，迁入开关、归属确认仅影响重新收件。
     mailboxes["rec_mine"]["迁入启用"] = False
@@ -246,7 +248,8 @@ def test_my_resumes_aggregate_linked_inboxes_independently_of_intake_settings():
     assert client.get("/resumes/rec_other_source/attachments/0?scope=all").status_code == 303
     assert client.get("/resumes/rec_sender_source/attachments/0?scope=all").status_code == 404
     # 查看全部不会授予他人邮箱的采集或阶段修改权限。
-    assert client.patch("/resumes/rec_other_source/stage", json={"stage": "已联系", "expected_stage": "待联系"}).status_code == 404
+    response = client.patch("/resumes/rec_other_source/stage", json={"stage": "已联系", "expected_stage": "待联系"})
+    assert response.status_code == (404 if role == "招聘专员" else 403)
 
 
 def test_stage_update_checks_mailbox_record_access_and_previous_stage():
@@ -414,8 +417,13 @@ def test_hr_context_and_application_stage_authorize_current_participants():
     assert client.patch("/applications/rec_app/stage", json=body).status_code == 403
     application["协作人"] = [{"id": "ou_mine"}]
     assert client.get("/applications/rec_app/hr-context").status_code == 200
-    viewer, _ = site(base, role="面试官")
-    assert viewer.get("/applications/rec_app/hr-context").status_code == 403
+    for role in ["面试官", "管理层查看"]:
+        viewer, _ = site(base, role=role)
+        assert viewer.get("/applications/rec_app/hr-context").status_code == 403
+        assert viewer.patch("/applications/rec_app/stage", json=body).status_code == 403
+        assert viewer.post("/applications/rec_app/notifications/preview", json={
+            "kind": "onboarding", "expected_stage": "待联系", "start_at": 1796198400000,
+        }).status_code == 403
 
 
 def test_interview_confirmation_is_independent_and_checks_stage_and_association():
@@ -682,7 +690,8 @@ def test_group_notification_unknown_and_interrupted_sends_cannot_repeat():
     assert len(sends) == 1
 
 
-def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status():
+@pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])
+def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status(role):
     base = Base()
     mailbox = base.tables["邮箱连接"]["rec_mine"]
     mailbox["自动拉取设置"] = "启用"
@@ -696,7 +705,7 @@ def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status():
 
     runtime = SimpleNamespace(client=base, redis=SimpleNamespace(get=data.get, eval=enqueue),
                               app_id="cli_test", prefix="test", base_url="https://team.feishu.cn/wiki/recruitment",
-                              _member=lambda *_: {"招聘角色": "招聘专员"},
+                              _member=lambda *_: {"招聘角色": role},
                               _schema=lambda *args: {"阶段": {"property": {"options": []}}})
     origin = "https://hr.example.com"
     prefix = "/api/feishu-recruitment"
@@ -713,7 +722,7 @@ def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status():
         session = "fake-session-for-offline-tests"
         data[web_login._key("session", session)] = json.dumps({"open_id": "ou_mine"})
         browser.cookies.set("__Host-feishu-recruitment-session", session)
-        assert browser.get(f"{prefix}/auth/me").json() == {"role": "招聘专员"}
+        assert browser.get(f"{prefix}/auth/me").json() == {"role": role}
         url = f"{prefix}/mailboxes/rec_mine/pull"
         resumes_url = f"{prefix}/resumes"
         scope = mailbox_scope(runtime.app_id, "rec_mine")
