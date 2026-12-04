@@ -623,6 +623,9 @@ def test_group_notification_preview_confirm_rechecks_and_persists_receipt():
     base.send_group_text_message = send
     prefix = "/applications/rec_app/notifications"
     body = {"kind": "interview", "expected_stage": "待联系", "interview_id": "rec_interview"}
+    base.tables["应聘记录"]["rec_app"].update({"阶段": "不合适", "流程状态": "已结束"})
+    assert client.post(f"{prefix}/preview", json={**body, "expected_stage": "不合适"}).status_code == 409
+    base.tables["应聘记录"]["rec_app"].update({"阶段": "待联系", "流程状态": "进行中"})
     base.tables["面试记录"]["rec_interview"]["面试确认"] = "不参加"
     assert client.post(f"{prefix}/preview", json=body).status_code == 409
     base.tables["面试记录"]["rec_interview"]["面试确认"] = "未确认"

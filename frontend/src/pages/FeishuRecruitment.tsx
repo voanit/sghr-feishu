@@ -515,7 +515,7 @@ function ResumeRow({ resume, onEdit, onManage, editable, manageable, busy }: {
                 {manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onManage(resume)} disabled={busy}>
                   跟进候选人
                 </Button>}
-                {editable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onEdit(resume)} disabled={busy}>
+                {editable && !manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onEdit(resume)} disabled={busy}>
                   修改阶段
                 </Button>}
               </div>

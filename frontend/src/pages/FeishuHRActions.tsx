@@ -407,7 +407,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
             {!groupChannel?.available && <p className={`text-sm ${SECONDARY}`}>{groupChannel?.reason || "内部群通知尚未配置。"}</p>}
             {emailChannel && !emailChannel.available && <p className={`text-xs ${SECONDARY}`}>候选人邮件暂不可用，{emailChannel.reason}</p>}
             <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !groupChannel?.available
-              || (notificationKind === "interview" ? !interview || interview.status !== "已安排" || interview.confirmation === "不参加" : !onboardingComplete)}
+              || (notificationKind === "interview" ? !canSchedule || !interview || interview.status !== "已安排" || interview.confirmation === "不参加" : !onboardingComplete)}
               onClick={() => { preview.reset(); send.reset(); preview.mutate(); }}>{preview.isPending ? "正在生成预览…" : "预览通知"}</Button>
             {preview.isError && <p role="alert" className={ERROR_STYLE}>{preview.error instanceof ApiError
               ? preview.error.message : "未能生成通知预览，请重试。"}</p>}

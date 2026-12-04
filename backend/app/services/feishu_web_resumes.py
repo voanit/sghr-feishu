@@ -285,6 +285,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         snapshot = {key: value for key, value in context.items() if key != "interviews"}
         lines = [f"候选人：{candidate_name}", f"岗位：{position_title}"]
         if body.kind == "interview":
+            if context["phase"] == "已结束" or context["stage"] not in _SCHEDULABLE_STAGES:
+                raise HTTPException(409, "当前应聘已不处于面试阶段，请先核对候选人的最新进度")
             interview = next((item for item in context["interviews"] if item["id"] == body.interview_id), None)
             if interview is None:
                 raise HTTPException(422, "请选择该应聘记录下的面试安排")

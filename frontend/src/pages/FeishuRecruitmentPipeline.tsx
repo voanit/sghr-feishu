@@ -230,7 +230,7 @@ export function FeishuApplications() {
                           }}>跟进候选人</Button>
                       )}
                       {/* 应聘可见范围大于可编辑范围，仍使用本人可操作的投递记录提交阶段。 */}
-                      {row.can_update_stage && row.source_id && data.stage_options.length > 0 && (
+                      {row.can_update_stage && !row.can_manage_actions && row.source_id && data.stage_options.length > 0 && (
                         <Button type="button" variant="secondary" className="shrink-0 px-2.5 py-1 text-xs" disabled={refreshing}
                           onClick={() => {
                             if (!row.source_id) return;
