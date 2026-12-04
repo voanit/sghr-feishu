@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CalendarDays, ExternalLink, ListTodo, RefreshCw, type LucideIcon } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { Pagination } from "@/components/ui/pagination";
@@ -168,8 +169,22 @@ function FeishuRecordLink({ url }: { url: string }) {
 
 export function FeishuApplications() {
   const [editing, setEditing] = useState<{ sourceId: string; row: ApplicationItem; options: string[] } | null>(null);
-  const [managing, setManaging] = useState<HRApplicationTarget | null>(null);
+  const [params, setParams] = useSearchParams();
+  const [selected, setSelected] = useState<HRApplicationTarget | null>(null);
   const [notice, setNotice] = useState<StageNotice | null>(null);
+  const applicationId = params.get("application_id");
+  // 群卡片按应聘 ID 直接进入，面板自行读取并核权，不依赖当前列表的范围和分页。
+  const managing = applicationId
+    ? selected?.applicationId === applicationId ? selected : { applicationId, candidateName: "" }
+    : null;
+
+  function closeManaging() {
+    setParams((current) => {
+      current.delete("application_id");
+      return current;
+    }, { replace: true });
+    setSelected(null);
+  }
 
   return (
     <>
@@ -207,8 +222,12 @@ export function FeishuApplications() {
                         <Button type="button" variant="secondary" className="shrink-0 px-2.5 py-1 text-xs" disabled={refreshing}
                           onClick={() => {
                             setNotice(null);
-                            setManaging({ applicationId: row.id, candidateName: row.candidate_name, expectedStage: row.stage });
-                          }}>HR 操作</Button>
+                            setSelected({ applicationId: row.id, candidateName: row.candidate_name, expectedStage: row.stage });
+                            setParams((current) => {
+                              current.set("application_id", row.id);
+                              return current;
+                            });
+                          }}>跟进候选人</Button>
                       )}
                       {/* 应聘可见范围大于可编辑范围，仍使用本人可操作的投递记录提交阶段。 */}
                       {row.can_update_stage && row.source_id && data.stage_options.length > 0 && (
@@ -231,7 +250,7 @@ export function FeishuApplications() {
       {editing && <FeishuStageEditor sourceId={editing.sourceId} candidateName={editing.row.candidate_name}
         applicationId={editing.row.id} currentStage={editing.row.stage} options={editing.options} onClose={() => setEditing(null)} onResult={setNotice} />}
       {managing && <FeishuHRActions key={managing.applicationId} target={managing}
-        onClose={() => setManaging(null)} onResult={setNotice} />}
+        onClose={closeManaging} onResult={setNotice} />}
     </>
   );
 }
@@ -285,7 +304,7 @@ export function FeishuInterviews() {
                         setNotice(null);
                         setManaging({ applicationId: row.application_id, candidateName: row.candidate_name,
                           expectedStage: row.application_stage, interviewId: row.id });
-                      }}>HR 操作</Button>}
+                      }}>跟进候选人</Button>}
                     <FeishuRecordLink url={row.feishu_url} />
                   </div>
                 </td>

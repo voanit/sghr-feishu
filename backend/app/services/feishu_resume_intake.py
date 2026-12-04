@@ -356,20 +356,22 @@ class FeishuResumeIntake:
         ids = list(dict.fromkeys([p["id"] for p in current] + [p["id"] for p in self.access]))
         return self._update(table, row, {"可访问人员": [{"id": p} for p in ids]})
 
-    def _linked_record(self, fields: dict, name: str, table: str) -> dict | None:
+    def _linked_record(self, fields: dict, name: str, table: str, *, observed: dict | None = None) -> dict | None:
         ids = _links(fields.get(name), target_table_id=self.tables[table])
         if len(ids) > 1:
             raise IntakeReview(f"{name}关联不唯一，等待人工核对")
         if not ids:
             return None
         self._renew()
-        try:
-            row = self.client.get_record(self.tables[table], ids[0])
-        except FeishuError as exc:
-            # 只有已证实的记录不存在才允许重建，权限和网络错误必须保留当前检查点。
-            if exc.code in {1254043, 1254041}:
-                return None
-            raise
+        row = observed
+        if row is None or row.get("record_id") != ids[0]:
+            try:
+                row = self.client.get_record(self.tables[table], ids[0])
+            except FeishuError as exc:
+                # 只有已证实的记录不存在才允许重建，权限和网络错误必须保留当前检查点。
+                if exc.code in {1254043, 1254041}:
+                    return None
+                raise
         if row.get("record_id") != ids[0] or not isinstance(row.get("fields"), dict):
             raise FeishuError("Base 关联记录读回格式不符")
         return row
@@ -398,11 +400,12 @@ class FeishuResumeIntake:
         if status not in {"已导入", "待确认归岗"} or application is None:
             return False
         candidate = self._linked_record(resume["fields"], "关联候选人", "候选人")
-        assigned = self._linked_record(application["fields"], "候选人", "候选人")
-        current = self._linked_record(application["fields"], "当前简历", "简历版本")
+        # 同一附件的只读校验复用刚读回的记录，关联目标和唯一性仍逐字段核对，其他 ID 继续 GET。
+        assigned = self._linked_record(application["fields"], "候选人", "候选人", observed=candidate)
+        current = self._linked_record(application["fields"], "当前简历", "简历版本", observed=resume)
         if not candidate or not assigned or candidate["record_id"] != assigned["record_id"] or not self._has_original(current):
             return False
-        current_candidate = self._linked_record(current["fields"], "关联候选人", "候选人")
+        current_candidate = self._linked_record(current["fields"], "关联候选人", "候选人", observed=candidate)
         if not current_candidate or current_candidate["record_id"] != candidate["record_id"]:
             return False
         result.application_record_ids.append(application["record_id"])

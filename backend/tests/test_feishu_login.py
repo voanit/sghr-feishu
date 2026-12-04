@@ -104,7 +104,9 @@ def test_foreign_tenant_never_receives_session():
     assert not any(":session:" in key for key in runtime.redis.values)
 
 
-def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout():
+@pytest.mark.parametrize("destination", ["/", "/applications?application_id=rec_candidate",
+                                        "https://external.example/", "//external.example/", "/\\external.example/", "/\nexternal"])
+def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout(destination):
     runtime = Runtime()
     origin = "https://hr.example.com"
     prefix = "/api/feishu-recruitment"
@@ -118,7 +120,7 @@ def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout():
         me = f"{prefix}/auth/me"
         logout = f"{prefix}/auth/logout"
         assert browser.get(me).status_code == 401
-        start = browser.get(f"{prefix}/auth/start")
+        start = browser.get(f"{prefix}/auth/start", params={"next": destination})
         authorization = urlsplit(start.headers["Location"])
         assert authorization.hostname == "accounts.feishu.cn"
         state = parse_qs(authorization.query)["state"][0]
@@ -130,7 +132,8 @@ def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout():
 
         response = browser.get(callback, params=params)
         assert response.status_code == 303
-        assert response.headers["Location"] == "/"
+        expected = destination if destination.startswith("/applications?") else "/"
+        assert response.headers["Location"] == expected
         assert response.headers["Cache-Control"] == "no-store"
         assert response.headers["Referrer-Policy"] == "no-referrer"
         live_cookie, = response.cookies.jar
@@ -145,6 +148,8 @@ def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout():
             skill_login.authenticate(live_cookie.value)
         assert browser.get(callback, params=params).headers["Location"] == "/login?feishu_error=1"
         assert len(requests) == 2
+        browser.cookies.set("__Host-feishu-recruitment-state", "invalid")
+        assert browser.get(callback, params=params).headers["Location"] == "/login?feishu_error=1"
 
         assert browser.post(logout, headers={"Origin": "https://other.example.com"}).status_code == 403
         assert browser.get(me).status_code == 200

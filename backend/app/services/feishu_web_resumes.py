@@ -293,6 +293,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 raise HTTPException(422, "面试起止时间或地点未配置完整，请先在飞书核对")
             if interview["status"] != "已安排":
                 raise HTTPException(422, "请先在飞书将面试设为已安排")
+            if interview["confirmation"] == "不参加":
+                raise HTTPException(409, "该候选人已确认不参加，请先核对面试答复或重新安排")
             snapshot["interview"] = interview
             people.extend(interview["interviewers"])
             start, end = interview["start_at"], interview["end_at"]
@@ -800,6 +802,10 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     runtime.redis.delete(pending_key)
                 if current == body.confirmation:
                     return {"confirmation": current}
+                # 已结束的应聘或非待进行面试不再接受参加答复，避免历史轮次被误改。
+                if (fields.get("状态") != "已安排" or application.get("流程状态") == "已结束"
+                        or application.get("阶段") not in _SCHEDULABLE_STAGES):
+                    raise HTTPException(409, "该面试已不处于待进行状态，请核对当前应聘与面试安排")
                 if current != body.expected_confirmation:
                     raise HTTPException(409, "面试确认已变化，请刷新后操作")
                 definition = runtime._schema(tables["面试记录"], {"面试确认": 3})

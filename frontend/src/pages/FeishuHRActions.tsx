@@ -14,7 +14,7 @@ const DATE_TIME = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeSty
 export type HRApplicationTarget = {
   applicationId: string;
   candidateName: string;
-  expectedStage: string;
+  expectedStage?: string;
   interviewId?: string;
 };
 type Notice = { text: string; error?: boolean };
@@ -75,6 +75,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
 }) {
   const client = useQueryClient();
   const [expectedStage, setExpectedStage] = useState(target.expectedStage);
+  const [selectedStage, setSelectedStage] = useState("");
   const [interviewId, setInterviewId] = useState(target.interviewId ?? "");
   const [scheduling, setScheduling] = useState(false);
   const [scheduleRequestId, setScheduleRequestId] = useState<string>(() => crypto.randomUUID());
@@ -100,6 +101,11 @@ export function FeishuHRActions({ target, onClose, onResult }: {
     gcTime: 0,
   });
   const data = context.data;
+  const candidateName = data?.candidate.name || target.candidateName;
+  useEffect(() => {
+    // 群链接只携带应聘 ID，首次读回后冻结阶段快照，后续刷新仍能发现并发变更。
+    if (expectedStage === undefined && data?.id === target.applicationId) setExpectedStage(data.stage);
+  }, [data?.id, data?.stage, expectedStage, target.applicationId]);
   useEffect(() => {
     const saved = data?.pending_interview_schedule;
     if (!saved || restoredSchedule === saved.request_id) return;
@@ -118,8 +124,9 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   }, [data?.pending_interview_schedule, restoredSchedule]);
   const interview = data?.interviews.find((item) => item.id === interviewId)
     ?? (data?.interviews.length === 1 ? data.interviews[0] : undefined);
-  const stale = data !== undefined && (data.id !== target.applicationId || data.stage !== expectedStage);
-  const writable = data?.can_manage === true && !stale;
+  const stale = data !== undefined && (data.id !== target.applicationId
+    || (expectedStage !== undefined && data.stage !== expectedStage));
+  const writable = expectedStage !== undefined && data?.can_manage === true && !stale;
   const canSchedule = writable && data?.phase !== "已结束"
     && ["待联系", "已联系", "待面试", "面试中", "待决策"].includes(data?.stage ?? "");
   const groupChannel = data?.notification_channels.find((channel) => channel.channel === "feishu_group");
@@ -134,6 +141,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
     && interviewLocation.trim() !== "" && interviewerIds.length > 0;
   const status = useMutation<StatusResult, Error, StatusAction>({
     mutationFn: (action: StatusAction) => {
+      if (expectedStage === undefined) throw new Error("应聘阶段尚未读取，请稍后重试。");
       // 写入绑定弹窗打开时的应聘阶段，面试确认还核对所选轮次的原确认值。
       if ("stage" in action) {
         return fetchJSON<{ stage: string; phase: string }>(`${API}/applications/${encodeURIComponent(target.applicationId)}/stage`, {
@@ -147,7 +155,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
       });
     },
     onSuccess: (_result, action) => finish({ text: "stage" in action
-      ? `已将${target.candidateName || "该候选人"}标记为「${action.stage === "已联系" ? "已沟通" : action.stage}」。`
+      ? `已将${candidateName || "该候选人"}标记为「${action.stage === "已联系" ? "已沟通" : action.stage}」。`
       : `面试参加状态已记录为「${action.confirmation}」。` }),
     onError: (error) => {
       if (error instanceof ApiError && error.status === 409) {
@@ -182,14 +190,17 @@ export function FeishuHRActions({ target, onClose, onResult }: {
     },
   });
   const preview = useMutation({
-    mutationFn: () => fetchJSON<NotificationPreview>(`${API}/applications/${encodeURIComponent(target.applicationId)}/notifications/preview`, {
-      method: "POST",
-      body: JSON.stringify({ kind: notificationKind, expected_stage: expectedStage,
-        ...(notificationKind === "interview" ? { interview_id: interview?.id } : {
-          start_at: startAtMillis, location: location.trim(), contact_name: contactName.trim(), contact_phone: contactPhone.trim(),
+    mutationFn: () => {
+      if (expectedStage === undefined) throw new Error("应聘阶段尚未读取，请稍后重试。");
+      return fetchJSON<NotificationPreview>(`${API}/applications/${encodeURIComponent(target.applicationId)}/notifications/preview`, {
+        method: "POST",
+        body: JSON.stringify({ kind: notificationKind, expected_stage: expectedStage,
+          ...(notificationKind === "interview" ? { interview_id: interview?.id } : {
+            start_at: startAtMillis, location: location.trim(), contact_name: contactName.trim(), contact_phone: contactPhone.trim(),
+          }),
         }),
-      }),
-    }),
+      });
+    },
     onSuccess: (draft) => setPreviewState({ draft, expiresAt: Date.now() + draft.expires_in * 1000 }),
   });
   const send = useMutation({
@@ -214,6 +225,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const actionsBlocked = pending || scheduleRequest !== null;
 
   function saveSchedule() {
+    if (expectedStage === undefined) return;
     // 首次提交冻结内容和请求编号，网络失败后的按钮仅恢复这一笔安排。
     const request = scheduleRequest ?? { request_id: scheduleRequestId, expected_stage: expectedStage,
       round_name: roundName.trim(), start_at: interviewStartMillis, end_at: interviewEndMillis,
@@ -234,7 +246,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   }
 
   return (
-    <Modal open width={680} title={previewState ? "确认发送内部群通知" : "HR 操作"} description={target.candidateName || "姓名待核对"}
+    <Modal open width={680} title={previewState ? "确认发送内部群通知" : "候选人跟进"} description={candidateName || "姓名待核对"}
       onClose={() => { if (!pending) onClose(); }}
       footer={previewState ? (
         <>
@@ -288,6 +300,20 @@ export function FeishuHRActions({ target, onClose, onResult }: {
                 onClick={() => status.mutate({ stage: "已联系" })}>{data.stage === "已联系" ? "已沟通" : "标记已沟通"}</Button>
               <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || data.stage === "不合适" || !data.stage_options.includes("不合适")}
                 onClick={() => status.mutate({ stage: "不合适" })}>标记不合适</Button>
+              <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || data.stage === "候选人放弃" || !data.stage_options.includes("候选人放弃")}
+                onClick={() => status.mutate({ stage: "候选人放弃" })}>候选人放弃</Button>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex min-w-44 flex-col gap-1.5 text-sm">应聘阶段
+                <select className={SELECT_STYLE} value={selectedStage || data.stage} disabled={!writable || actionsBlocked}
+                  onChange={(event) => setSelectedStage(event.target.value)}>
+                  {!data.stage && <option value="" disabled>请选择阶段</option>}
+                  {data.stage_options.map((stage) => <option key={stage} value={stage}>{stage}</option>)}
+                </select>
+              </label>
+              <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !selectedStage
+                || selectedStage === data.stage || !data.stage_options.includes(selectedStage)}
+                onClick={() => status.mutate({ stage: selectedStage })}>保存阶段</Button>
             </div>
           </section>
           <section className="space-y-3" aria-label="面试参加确认">
@@ -347,7 +373,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
                 <div className="flex flex-wrap gap-2">
                   {["确认参加", "不参加"].map((confirmation) => (
                     <Button key={confirmation} type="button" variant="secondary"
-                      disabled={!writable || actionsBlocked || !interview || interview.confirmation === confirmation
+                      disabled={!canSchedule || actionsBlocked || !interview || interview.status !== "已安排" || interview.confirmation === confirmation
                         || !data.confirmation_options.includes(confirmation)}
                       onClick={() => { if (interview) status.mutate({ interview, confirmation }); }}>{confirmation}</Button>
                   ))}
@@ -381,7 +407,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
             {!groupChannel?.available && <p className={`text-sm ${SECONDARY}`}>{groupChannel?.reason || "内部群通知尚未配置。"}</p>}
             {emailChannel && !emailChannel.available && <p className={`text-xs ${SECONDARY}`}>候选人邮件暂不可用，{emailChannel.reason}</p>}
             <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !groupChannel?.available
-              || (notificationKind === "interview" ? !interview || interview.status === "已取消" : !onboardingComplete)}
+              || (notificationKind === "interview" ? !interview || interview.status !== "已安排" || interview.confirmation === "不参加" : !onboardingComplete)}
               onClick={() => { preview.reset(); send.reset(); preview.mutate(); }}>{preview.isPending ? "正在生成预览…" : "预览通知"}</Button>
             {preview.isError && <p role="alert" className={ERROR_STYLE}>{preview.error instanceof ApiError
               ? preview.error.message : "未能生成通知预览，请重试。"}</p>}

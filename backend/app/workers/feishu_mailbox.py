@@ -251,6 +251,7 @@ class MailboxPoller:
                  authorized_connection: Mapping[str, Any],
                  notify_enabled: bool = True,
                  notify_chat_id: str = "", default_owner_id: str = "",
+                 website_base_url: str = "",
                  fetcher=fetch_resume_attachments) -> None:
         self.runtime, self.client, self.redis = runtime, runtime.client, runtime.redis
         self.intake, self.table_ids, self.schema = intake, table_ids, schema
@@ -261,6 +262,7 @@ class MailboxPoller:
         self.authorized_connection = dict(authorized_connection)
         self.notify_enabled = notify_enabled
         self.notify_chat_id, self.default_owner_id = notify_chat_id, default_owner_id
+        self.website_base_url = website_base_url
         self.prefix = mailbox_scope(runtime.app_id, connection_id)
         self.target_generation = intake_target_generation(base_scope, table_ids)
         # 网页控制队列沿用邮箱 scope，游标和通知按目标表隔离以支持原表删除后的重新入库。
@@ -357,6 +359,14 @@ class MailboxPoller:
         resume_url = f"{self.runtime.base_url}?table={self.table_ids['简历版本']}&record={resume_id}"
         inbox_url = (f"{self.runtime.base_url}?table={self.table_ids['投递来源']}"
                      f"&view={inbox_view['view_id']}&record={source_id}")
+        # 原生附件入口继续保留，唯一应聘另提供网站直达，实际操作仍由登录身份核权。
+        applications = bitable_links(source.get("关联应聘"), target_table_id=self.table_ids["应聘记录"])
+        followup = []
+        if self.website_base_url and len(applications) == 1:
+            followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "跟进候选人"},
+                             "type": "default", "width": "fill",
+                             "behaviors": [{"type": "open_url", "default_url":
+                                 f"{self.website_base_url}/applications?application_id={applications[0]}"}]})
         return {
             "schema": "2.0",
             "card_link": {"url": resume_url},
@@ -371,6 +381,7 @@ class MailboxPoller:
                          {"tag": "button", "text": {"tag": "plain_text", "content": "查看简历"},
                           "type": "primary_filled", "width": "fill",
                           "behaviors": [{"type": "open_url", "default_url": inbox_url}]},
+                         *followup,
                      ]},
         }
 
@@ -726,13 +737,17 @@ def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLe
             except Exception:
                 raise MailboxError("邮箱专用凭据无法解密，本轮未连接 IMAP") from None
 
+        web_callback = urlsplit(env.get("FEISHU_WEB_LOGIN_REDIRECT_URI", ""))
+        website_base_url = (f"{web_callback.scheme}://{web_callback.netloc}"
+                            if web_callback.scheme in {"http", "https"} and web_callback.netloc else "")
         poller = MailboxPoller(runtime, intake, table_ids=tables, schema=schema, base_scope=env["FEISHU_APP_TOKEN"],
                              connection_id=env["FEISHU_MAILBOX_CONNECTION_ID"], email=config["email"],
                              legacy_account_id=config["legacy_account_id"], owner_id=owner_id,
                              admin_ids=admin_ids, start_date=start, password_reader=read_password,
                              ensure_lease=lease.renew, authorized_connection=config,
                              notify_enabled=env.get("FEISHU_MAILBOX_NOTIFY_ENABLED", "1") == "1",
-                             notify_chat_id=chat_id, default_owner_id=default_owner)
+                             notify_chat_id=chat_id, default_owner_id=default_owner,
+                             website_base_url=website_base_url)
         poller.job_llm = job_llm
         return poller
     except MailboxError:

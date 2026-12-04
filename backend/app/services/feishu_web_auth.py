@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -13,6 +14,15 @@ from app.services.feishu_login import FeishuLogin
 from app.services.feishu_recruitment import RecruitmentError
 
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def _return_path(value: str) -> str:
+    """登录后仅返回本站路径，群卡片中的候选人定位可跨扫码流程保留。"""
+    if len(value) > 2048 or "\\" in value or any(ord(char) < 32 for char in value):
+        return "/"
+    if not value.startswith("/") or value.startswith("//"):
+        return "/"
+    return value
 
 
 def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool] | None = None) -> tuple[
@@ -45,9 +55,12 @@ def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool]
         return read_identity(request)["open_id"]
 
     @router.get("/auth/start")
-    def start() -> RedirectResponse:
+    def start(next: str = "/") -> RedirectResponse:
         try:
             pending = login.start(browser=True)
+            # 目标跟随浏览器的一次性登录凭证存入服务端，回调不接收外部传入的跳转地址。
+            login.redis.set(login._key("web-return", pending["login_secret"]), _return_path(next),
+                            ex=pending["expires_in"])
         except login_errors:
             return RedirectResponse(failure_url, status_code=303, headers=_HEADERS)
         response = RedirectResponse(pending["authorization_url"], status_code=303, headers=_HEADERS)
@@ -59,13 +72,21 @@ def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool]
     def callback(request: Request, code: str = "", state: str = "", error: str = "") -> RedirectResponse:
         session = None
         browser_secret = request.cookies.get(state_cookie, "")
+        try:
+            saved_return = login.redis.getdel(login._key("web-return", browser_secret)) if browser_secret else None
+        except login_errors:
+            saved_return = None
+        if isinstance(saved_return, bytes):
+            saved_return = saved_return.decode()
+        return_to = _return_path(saved_return) if isinstance(saved_return, str) else "/"
         if not error and code and state and browser_secret:
             try:
                 session = login.web_callback(code, state, browser_secret)
             except login_errors:
                 # 取消、过期和授权失败均回到登录页，避免将飞书返回的明细传给浏览器。
                 pass
-        response = RedirectResponse("/" if session else failure_url, status_code=303, headers=_HEADERS)
+        failed_return = failure_url + "&" + urlencode({"next": return_to}) if return_to != "/" else failure_url
+        response = RedirectResponse(return_to if session else failed_return, status_code=303, headers=_HEADERS)
         response.delete_cookie(state_cookie, **cookie_settings)
         if session:
             response.set_cookie(session_cookie, session, **cookie_settings, max_age=login.session_ttl)

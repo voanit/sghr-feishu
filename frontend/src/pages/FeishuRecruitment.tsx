@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Navigate, NavLink, Outlet, useMatch, useOutletContext, useSearchParams } from "react-router-dom";
+import { Navigate, NavLink, Outlet, useLocation, useMatch, useOutletContext, useSearchParams } from "react-router-dom";
 import { CalendarDays, ClipboardList, FileText, ListTodo, RefreshCw, Settings, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
@@ -17,6 +17,7 @@ import { ApiError, fetchJSON } from "@/lib/api";
 import { FeishuHRActions, type HRApplicationTarget } from "@/pages/FeishuHRActions";
 
 const API = "/api/feishu-recruitment";
+const LOGIN_RETURN_KEY = "feishu-recruitment-return";
 const RESUMES_KEY = ["feishu-recruitment", "resumes"];
 export const APPLICATIONS_KEY = ["feishu-recruitment", "applications"];
 export const JOB_CATEGORIES = ["教研", "区域运营", "伴学师", "技术"];
@@ -100,7 +101,7 @@ export function FeishuRecruitmentLogin() {
           <p role="alert" className={ERROR_STYLE}>飞书登录未完成。请用已开通招聘权限的飞书账号重试。</p>
         )}
         {/* 走飞书官方授权页，由后端回跳首页并建立本站会话。 */}
-        <Button type="button" fullWidth onClick={() => window.location.assign(`${API}/auth/start`)}>
+        <Button type="button" fullWidth onClick={() => window.location.assign(`${API}/auth/start?${new URLSearchParams({ next: params.get("next") ?? sessionStorage.getItem(LOGIN_RETURN_KEY) ?? "/" })}`)}>
           飞书扫码登录
         </Button>
       </div>
@@ -109,10 +110,17 @@ export function FeishuRecruitmentLogin() {
 }
 
 export function FeishuRecruitmentLayout() {
+  const location = useLocation();
   const inSettings = useMatch("/settings/*");
   const member = useQuery({
     queryKey: ["feishu-recruitment", "member"],
-    queryFn: ({ signal }) => fetchJSON<Member>(`${API}/auth/me`, { signal }),
+    queryFn: async ({ signal }) => {
+      // 公共请求封装遇 401 会整页进入登录页，先在本标签页保留群卡片的候选人地址。
+      sessionStorage.setItem(LOGIN_RETURN_KEY, location.pathname + location.search);
+      const current = await fetchJSON<Member>(`${API}/auth/me`, { signal });
+      sessionStorage.removeItem(LOGIN_RETURN_KEY);
+      return current;
+    },
     retry: false,
     gcTime: 0,
   });
@@ -123,7 +131,7 @@ export function FeishuRecruitmentLayout() {
   });
 
   if (member.error instanceof ApiError && member.error.status === 401) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={`/login?${new URLSearchParams({ next: location.pathname + location.search })}`} replace />;
   }
   if (!member.data) {
     return (
@@ -505,7 +513,7 @@ function ResumeRow({ resume, onEdit, onManage, editable, manageable, busy }: {
             {(editable || manageable) && (
               <div className="mt-2 flex flex-wrap gap-2">
                 {manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onManage(resume)} disabled={busy}>
-                  HR 操作
+                  跟进候选人
                 </Button>}
                 {editable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onEdit(resume)} disabled={busy}>
                   修改阶段

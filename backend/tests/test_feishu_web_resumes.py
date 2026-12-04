@@ -439,6 +439,13 @@ def test_interview_confirmation_is_independent_and_checks_stage_and_association(
     assert interview["状态"] == "已安排" and interview["结果"] == "待反馈"
     assert base.tables["应聘记录"]["rec_app"]["阶段"] == "待联系"
     assert base.writes == [("面试记录", "rec_interview")]
+    for status in ["已取消", "已完成", "未到场"]:
+        interview["状态"] = status
+        assert client.patch(url, json={**body, "confirmation": "不参加", "expected_confirmation": "确认参加"}).status_code == 409
+    interview["状态"] = "已安排"
+    base.tables["应聘记录"]["rec_app"]["流程状态"] = "已结束"
+    assert client.patch(url, json={**body, "confirmation": "不参加", "expected_confirmation": "确认参加"}).status_code == 409
+    assert base.writes == [("面试记录", "rec_interview")]
     interview["关联应聘"] = ["rec_changed"]
     assert client.patch(url, json=body).status_code == 409
 
@@ -616,6 +623,9 @@ def test_group_notification_preview_confirm_rechecks_and_persists_receipt():
     base.send_group_text_message = send
     prefix = "/applications/rec_app/notifications"
     body = {"kind": "interview", "expected_stage": "待联系", "interview_id": "rec_interview"}
+    base.tables["面试记录"]["rec_interview"]["面试确认"] = "不参加"
+    assert client.post(f"{prefix}/preview", json=body).status_code == 409
+    base.tables["面试记录"]["rec_interview"]["面试确认"] = "未确认"
     preview = client.post(f"{prefix}/preview", json=body).json()
     assert sends == []
     assert preview["recipient"] == {"chat_id": "oc_recruitment", "mentions": [

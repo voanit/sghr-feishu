@@ -205,16 +205,31 @@ def test_import_preserves_original_and_exact_relations(runtime):
     assert {p["id"] for p in resume["fields"]["可访问人员"]} == {"ou_owner", "ou_admin"}
 
 
-def test_source_replay_and_cross_mailbox_reuse_do_not_reset_application(runtime):
+@pytest.mark.parametrize("different_current", [False, True])
+def test_source_replay_and_cross_mailbox_reuse_do_not_reset_application(runtime, different_current):
     standard_job(runtime)
     run(runtime)
-    app = runtime.client.rows["应聘记录"][0]["fields"]
+    application = runtime.client.rows["应聘记录"][0]
+    resume = runtime.client.rows["简历版本"][0]
+    candidate = runtime.client.rows["候选人"][0]
+    app = application["fields"]
     app.update({"阶段": "已联系", "招聘负责人": [{"id": "ou_other"}]})
+    expected_reads = [("应聘记录", application["record_id"]), ("简历版本", resume["record_id"]),
+                      ("候选人", candidate["record_id"])]
+    if different_current:
+        current = copy.deepcopy(resume)
+        current["record_id"] = "rec_current_resume"
+        current["fields"]["内容SHA256"] = "other-content"
+        runtime.client.rows["简历版本"].append(current)
+        app["当前简历"] = [current["record_id"]]
+        expected_reads.append(("简历版本", current["record_id"]))
+    runtime.client.readbacks.clear()
     replay = run(runtime, operation="batch2")
+    assert [read for read in runtime.client.readbacks if read[0] != "操作任务与发送记录"] == expected_reads
     other = run(runtime, operation="batch3", connection="recOther", mailbox="other@example.com")
     assert replay.messages[0].new_sources == 0
     assert other.messages[0].new_sources == 1 and other.messages[0].new_resumes == 0
-    assert len(runtime.client.rows["简历版本"]) == 1
+    assert len(runtime.client.rows["简历版本"]) == 1 + int(different_current)
     assert len(runtime.client.rows["投递来源"]) == 2
     assert len(runtime.client.rows["应聘记录"]) == 1
     assert app["阶段"] == "已联系" and app["招聘负责人"] == [{"id": "ou_other"}]
@@ -774,6 +789,9 @@ def test_link_fragment_must_match_observed_type_ids_and_target(runtime, fragment
     runtime.contract["投递来源"]["邮箱连接"]["expected_target"] = "邮箱连接"
     with pytest.raises(ValueError, match="关联"):
         runtime._matches("投递来源", {"邮箱连接": [fragment]}, {"邮箱连接": ["rec1"]})
+    with pytest.raises(ValueError, match="关联"):
+        runtime._linked_record({"邮箱连接": [fragment]}, "邮箱连接", "邮箱连接",
+                               observed={"record_id": "rec1", "fields": {}})
 
 
 def test_search_link_objects_and_get_fragments_share_relations_without_reupload(runtime):

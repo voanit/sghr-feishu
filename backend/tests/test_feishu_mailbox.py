@@ -413,11 +413,12 @@ def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(po
     poller.roles["ou_default"] = "招聘专员"
     poller.roles["ou_other"] = "招聘专员"
     poller.notification_boundary = ("INBOX", "v1", 10)
+    poller.website_base_url = "https://hr.example.com"
     poller.table_ids["简历版本"] = "tbl_resumes"
     records = {
         "rec_source_1": {"邮件标识": '["INBOX","v1","11"]', "接收时间": 1793491200000,
                          "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
-                         "处理状态": "待确认归岗"},
+                         "处理状态": "待确认归岗", "关联应聘": ["rec_application"]},
         "rec_source_2": {"邮件标识": '["INBOX","v1","9"]', "接收时间": 1793491200000,
                          "邮箱连接": ["rec_mail"], "关联简历": ["rec_resume"],
                          "处理状态": "已导入"},
@@ -439,6 +440,11 @@ def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(po
     assert elements[2]["behaviors"][0]["default_url"] == (
         "https://example.feishu.cn/base/test?table=tbl_sources&view=vew_inbox&record=rec_source_1")
     assert card["card_link"]["url"] == "https://example.feishu.cn/base/test?table=tbl_resumes&record=rec_resume"
+    assert elements[3]["text"]["content"] == "跟进候选人"
+    assert elements[3]["behaviors"][0]["default_url"] == "https://hr.example.com/applications?application_id=rec_application"
+    records["rec_source_1"]["关联应聘"] = []
+    assert len(poller._resume_notification_card("rec_source_1", ["ou_owner"])["body"]["elements"]) == 3
+    records["rec_source_1"]["关联应聘"] = ["rec_application"]
     poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_1"])])
     poller.outbox.drain()
     assert len(poller.client.sent) == 1
