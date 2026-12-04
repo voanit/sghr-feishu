@@ -123,6 +123,45 @@ def test_record_mutations_readback_and_reply_use_official_payloads() -> None:
     ]
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_slow_request_logs_only_fixed_metadata_without_request_or_response_secrets(monkeypatch, caplog, failure):
+    now = [10.0]
+    monkeypatch.setattr(feishu_client.time, "monotonic", lambda: now[0])
+    secret = "private-candidate-and-api-secret"
+
+    def handler(request):
+        now[0] += 3
+        if failure:
+            raise httpx.ReadTimeout(secret, request=request)
+        return httpx.Response(200, json={"code": 0, "data": {"record": {
+            "record_id": "rec_private", "fields": {"private": secret}}}, "msg": secret})
+
+    caplog.set_level("WARNING", logger="feishu_mailbox")
+    with FeishuClient("cli_private", secret, "base_private", transport=httpx.MockTransport(handler)) as client:
+        if failure:
+            with pytest.raises(FeishuError):
+                client._send("POST", "/private-url", action="创建飞书记录", token=secret,
+                             body={"private": secret}, write=True)
+        else:
+            client._send("POST", "/private-url", action="创建飞书记录", token=secret,
+                         body={"private": secret}, write=True)
+    messages = [record.getMessage() for record in caplog.records if record.name == "feishu_mailbox"]
+    assert len(messages) == 1
+    assert "action=创建飞书记录 method=POST elapsed=3.000" in messages[0] and "write=True" in messages[0]
+    assert f"status={None if failure else 200}" in messages[0]
+    for forbidden in (secret, "Bearer", "private-url", "open.feishu.cn", "rec_private", "base_private"):
+        assert forbidden not in messages[0]
+
+
+def test_fast_request_does_not_emit_slow_warning(monkeypatch, caplog):
+    monkeypatch.setattr(feishu_client.time, "monotonic", lambda: 10.0)
+    caplog.set_level("WARNING", logger="feishu_mailbox")
+    with FeishuClient("cli_test", "secret-test", "base_test",
+                     transport=httpx.MockTransport(lambda _: _ok({"items": [], "has_more": False}))) as client:
+        client._send("GET", "/private-url", action="读取飞书字段")
+    assert not [record for record in caplog.records if record.name == "feishu_mailbox"]
+
+
 @pytest.mark.parametrize("failure", ["http", "business", "json", "network", "data"])
 def test_errors_never_echo_original_response_or_exception(failure: str) -> None:
     secret = "secret-test must not leak with candidate-private-text"

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -16,6 +17,7 @@ import httpx
 
 _API_BASE = "https://open.feishu.cn/open-apis"
 _MAX_RESUME_BYTES = 20 * 1024 * 1024
+logger = logging.getLogger("feishu_mailbox")
 
 
 class FeishuError(RuntimeError):
@@ -143,6 +145,8 @@ class FeishuClient:
         files: dict[str, tuple[str, bytes, str]] | None = None,
     ) -> dict:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        started = time.monotonic()
+        response = None
         try:
             response = self._http.request(
                 method,
@@ -156,6 +160,18 @@ class FeishuClient:
         except httpx.HTTPError:
             # 原始异常可能包含 URL、Authorization 或请求正文，不挂接到可展示异常链。
             raise FeishuError(f"{action}失败：网络异常", outcome_unknown=write) from None
+        finally:
+            elapsed = time.monotonic() - started
+            if elapsed >= 2:
+                # 慢请求仅记录固定动作和数值诊断，URL、鉴权头和业务正文均留在请求内部。
+                api_code = None
+                try:
+                    api_code = response.json().get("code") if response is not None else None
+                except (ValueError, AttributeError):
+                    pass
+                logger.warning("飞书慢请求 action=%s method=%s elapsed=%.3f status=%s api_code=%s write=%s",
+                               action, method, elapsed, response.status_code if response is not None else None,
+                               api_code if type(api_code) is int else None, write)
         if not response.is_success:
             try:
                 error_code = response.json().get("code")

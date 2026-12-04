@@ -42,6 +42,7 @@ _TABLES = {"邮箱连接", "投递来源", "简历版本", "应聘记录", "候�
 _RECORD_ID = r"^rec[A-Za-z0-9_-]{1,100}$"
 JobCategory = Literal["", "教研", "区域运营", "伴学师", "技术"]
 _CONFIRMATIONS = ["未确认", "确认参加", "不参加"]
+_SCHEDULABLE_STAGES = {"待联系", "已联系", "待面试", "面试中", "待决策"}
 
 
 class StageChange(BaseModel):
@@ -560,6 +561,9 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 receipt = json.loads(raw) if raw else None
                 if receipt is not None and (receipt.get("request") != request or receipt.get("open_id") != open_id):
                     raise HTTPException(409, "本次安排请求已绑定其他内容或操作人，请核对原安排")
+                if receipt is None and (application.get("阶段") not in _SCHEDULABLE_STAGES
+                                        or application.get("流程状态") == "已结束"):
+                    raise HTTPException(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
                 active = runtime.redis.get(active_key)
                 if active and json.loads(active).get("key") != key:
                     raise HTTPException(409, "该应聘有尚未完成的面试安排，请先核对原请求")
@@ -593,6 +597,9 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     if found is None:
                         if receipt and receipt.get("status") == "sending":
                             raise HTTPException(409, "面试创建结果尚未核实，请保留本次请求稍后重试或在飞书核对")
+                        if (application.get("阶段") not in _SCHEDULABLE_STAGES
+                                or application.get("流程状态") == "已结束"):
+                            raise HTTPException(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
                         valid_ids = {person["id"] for person in enabled_interviewers()}
                         if not set(body.interviewer_ids) <= valid_ids:
                             raise HTTPException(422, "面试官须从本企业已启用的招聘成员中选择")
@@ -631,6 +638,12 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 stage_receipt = json.loads(raw_stage) if raw_stage else None
                 application = managed_application(application_id, open_id)
                 if stage_receipt is None or stage_receipt.get("status") != "done":
+                    # 新轮排期与旧请求恢复均不能把终态或已取消面试重新推进为待面试。
+                    if fields.get("状态") != "已安排":
+                        raise HTTPException(409, "面试已创建，但当前已取消或已完成，请在飞书核对，应聘阶段未自动推进")
+                    if (application.get("阶段") not in _SCHEDULABLE_STAGES
+                            or application.get("流程状态") == "已结束"):
+                        raise HTTPException(409, "面试已创建，但应聘已进入其他阶段或流程已结束，请在飞书核对，应聘阶段未自动推进")
                     updates = stage_receipt["updates"] if stage_receipt else {
                         "阶段": "待面试", "阶段更新时间": int(time.time() * 1000),
                     }

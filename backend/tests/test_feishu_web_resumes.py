@@ -535,6 +535,53 @@ def test_interview_schedule_known_create_failure_can_retry_and_success_replay_pr
     assert len(base.creates) == 2 and len(base.writes) == 1
 
 
+def test_interview_schedule_rejects_terminal_or_paused_applications_without_writes():
+    for stage in ["Offer", "待入职", "已入职", "不合适", "候选人放弃", "暂缓"]:
+        base = hr_base()
+        base.tables["应聘记录"]["rec_app"]["阶段"] = stage
+        client, _ = site(base)
+        response = client.post("/applications/rec_app/interviews", json={**schedule_body(), "expected_stage": stage})
+        assert response.status_code == 409
+        assert base.tables["应聘记录"]["rec_app"]["阶段"] == stage
+        assert not base.creates and not base.writes
+    base = hr_base()
+    base.tables["应聘记录"]["rec_app"]["流程状态"] = "已结束"
+    client, _ = site(base)
+    assert client.post("/applications/rec_app/interviews", json=schedule_body()).status_code == 409
+    assert not base.creates and not base.writes
+
+
+def test_interview_schedule_recovery_keeps_receipt_without_advancing_cancelled_or_completed_interview():
+    for interview_status in ["已取消", "已完成", "候选人未到"]:
+        client, base = site(hr_base())
+        base.update_error = FeishuError("rejected", outcome_unknown=False)
+        url = "/applications/rec_app/interviews"
+        assert client.post(url, json=schedule_body()).status_code == 502
+        created_id = "rec_created_1"
+        base.tables["面试记录"][created_id]["状态"] = interview_status
+        base.update_error = None
+        writes_before = len(base.writes)
+        response = client.post(url, json=schedule_body())
+        assert response.status_code == 409
+        assert "应聘阶段未自动推进" in response.json()["detail"]
+        assert base.tables["应聘记录"]["rec_app"]["阶段"] == "待联系"
+        assert len(base.creates) == 1 and len(base.writes) == writes_before
+        assert client.get("/applications/rec_app/hr-context").json()["pending_interview_schedule"] == schedule_body()
+
+
+def test_interview_schedule_recovery_does_not_advance_application_after_it_closes():
+    client, base = site(hr_base())
+    base.update_error = FeishuError("rejected", outcome_unknown=False)
+    url = "/applications/rec_app/interviews"
+    assert client.post(url, json=schedule_body()).status_code == 502
+    base.update_error = None
+    base.tables["应聘记录"]["rec_app"].update({"阶段": "已入职", "流程状态": "已结束"})
+    writes_before = len(base.writes)
+    assert client.post(url, json=schedule_body()).status_code == 409
+    assert base.tables["应聘记录"]["rec_app"]["阶段"] == "已入职"
+    assert len(base.creates) == 1 and len(base.writes) == writes_before
+
+
 def test_interview_schedule_unknown_stage_is_read_before_retry_and_does_not_recreate():
     client, base = site(hr_base())
     base.update_error = FeishuError("timeout", outcome_unknown=True)
