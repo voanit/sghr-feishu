@@ -60,41 +60,64 @@ const PRESETS: Preset[] = [
   },
 ];
 
-export function LLMSettings() {
+// 飞书工作台直接使用 OpenAI 兼容协议，模型名按服务方配置原样传递。
+const SHARED_PRESETS: Preset[] = [
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { label: "通义千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+];
+
+export function LLMSettings({ apiPrefix = "/api/llm", shared = false }: { apiPrefix?: string; shared?: boolean }) {
   const [editing, setEditing] = useState<Provider | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const { data, isLoading } = useQuery({
-    queryKey: ["llm-providers"],
-    queryFn: () => fetchJSON<Provider[]>("/api/llm/providers"),
+  const providersPath = `${apiPrefix}/providers`;
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+    // 旧站 Provider 按账号保存，飞书工作台使用独立的全站配置，两边不共用列表缓存。
+    queryKey: ["llm-providers", providersPath],
+    queryFn: ({ signal }) => fetchJSON<Provider[]>(providersPath, { signal }),
+    retry: (count, error) => count === 0 && !(error instanceof ApiError && error.status < 500),
   });
 
   return (
-    <main className="p-8 flex flex-col gap-6 max-w-[1200px] mx-auto w-full">
-      <div className="flex items-start justify-between gap-4">
+    <main className="p-4 sm:p-8 flex flex-col gap-6 max-w-7xl mx-auto w-full">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex flex-col gap-1.5">
           <h2 className="font-heading font-semibold text-2xl text-[var(--color-text-primary)]">
             LLM 配置
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] font-body">
-            管理你的大模型 endpoint · API key · 每位登录用户独立生效
+            {shared ? "配置保存在飞书多维表格，激活后供招聘工作台共用。" : "管理你的大模型 endpoint · API key · 每位登录用户独立生效"}
           </p>
         </div>
-        <Button onClick={() => setShowCreate(true)}>
+        <Button type="button" disabled={isLoading || isError} onClick={() => setShowCreate(true)}>
           <Plus className="w-4 h-4" />
           添加 Provider
         </Button>
       </div>
+
+      {shared && data && data.length > 0 && !data.some((provider) => provider.is_active) && (
+        <p role="status" className="rounded-lg bg-[var(--color-warning-soft)] px-4 py-3 text-sm text-[var(--color-warning-text)]">
+          请选择一个 Provider 并激活，作为网站默认模型。
+        </p>
+      )}
 
       <div className="bg-white border border-[var(--color-border-subtle)] rounded-2xl overflow-hidden">
         {isLoading ? (
           <div className="p-12 text-center text-sm text-[var(--color-text-tertiary)] font-body">
             加载中…
           </div>
+        ) : isError ? (
+          <div className="space-y-3 p-6 text-sm">
+            <p role="alert" className="text-red-800">
+              {error instanceof ApiError ? error.message : "LLM 配置加载失败，请重试。"}
+            </p>
+            <Button type="button" variant="secondary" disabled={isFetching} onClick={() => void refetch()}>重试</Button>
+          </div>
         ) : !data || data.length === 0 ? (
           <Empty
             icon={Plug}
             title="还没有 LLM Provider"
-            description="添加并激活个人 Provider 后，AI 功能会使用你的配置；未配置时会明确提示。"
+            description={shared ? "添加并激活一个 Provider 后，飞书招聘工作台的 AI 功能会使用该配置。" : "添加并激活个人 Provider 后，AI 功能会使用你的配置；未配置时会明确提示。"}
             action={
               <Button onClick={() => setShowCreate(true)}>
                 添加 Provider
@@ -106,6 +129,7 @@ export function LLMSettings() {
             <ProviderRow
               key={p.id}
               provider={p}
+              providersPath={providersPath}
               isLast={i === data.length - 1}
               onEdit={() => setEditing(p)}
             />
@@ -116,6 +140,8 @@ export function LLMSettings() {
       <ProviderModal
         open={showCreate || !!editing}
         provider={editing}
+        providersPath={providersPath}
+        shared={shared}
         onClose={() => {
           setShowCreate(false);
           setEditing(null);
@@ -127,15 +153,19 @@ export function LLMSettings() {
 
 function ProviderRow({
   provider,
+  providersPath,
   isLast,
   onEdit,
 }: {
   provider: Provider;
+  providersPath: string;
   isLast: boolean;
   onEdit: () => void;
 }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const providerPath = `${providersPath}/${encodeURIComponent(provider.id)}`;
+  const [actionError, setActionError] = useState<string | null>(null);
   const [testing, setTesting] = useState<{
     ok: boolean;
     message: string;
@@ -144,7 +174,7 @@ function ProviderRow({
   const test = useMutation({
     mutationFn: () =>
       fetchJSON<{ ok: boolean; message: string; sample: string | null }>(
-        `/api/llm/providers/${provider.id}/test`,
+        `${providerPath}/test`,
         { method: "POST" },
       ),
     onSuccess: (res) => setTesting({ ok: res.ok, message: res.message }),
@@ -156,22 +186,23 @@ function ProviderRow({
   });
   const activate = useMutation({
     mutationFn: () =>
-      fetchJSON(`/api/llm/providers/${provider.id}/activate`, {
+      fetchJSON(`${providerPath}/activate`, {
         method: "POST",
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers"] }),
+    onMutate: () => setActionError(null),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers", providersPath] }),
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "未能确认激活，请刷新后核对。"),
   });
   const del = useMutation({
-    mutationFn: () =>
-      fetchJSON(`/api/llm/providers/${provider.id}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers"] }),
-    onError: (e: unknown) =>
-      alert(e instanceof ApiError ? e.message : "删除失败"),
+    mutationFn: () => fetchJSON(providerPath, { method: "DELETE" }),
+    onMutate: () => setActionError(null),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers", providersPath] }),
+    onError: (e) => setActionError(e instanceof ApiError ? e.message : "未能确认删除，请刷新后核对。"),
   });
 
   return (
     <div
-      className={`flex items-center gap-4 px-6 py-4 ${
+      className={`flex flex-wrap items-center gap-4 px-4 py-4 sm:px-6 ${
         isLast ? "" : "border-b border-[var(--color-border-row)]"
       }`}
     >
@@ -195,7 +226,7 @@ function ProviderRow({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)] font-mono">
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-text-secondary)] font-mono">
           <span>{provider.model}</span>
           <span>·</span>
           <span>{provider.api_key_masked}</span>
@@ -220,6 +251,7 @@ function ProviderRow({
             {testing.message}
           </div>
         )}
+        {actionError && <div role="alert" className="mt-1 text-xs text-red-800">{actionError}</div>}
       </div>
       <div className="flex items-center gap-2 shrink-0">
         <button
@@ -239,7 +271,7 @@ function ProviderRow({
         {!provider.is_active && (
           <button
             onClick={() => activate.mutate()}
-            disabled={activate.isPending}
+            disabled={activate.isPending || del.isPending}
             className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-primary)] bg-[var(--color-bg-subtle)] hover:bg-[var(--color-border-subtle)] transition-colors"
           >
             激活
@@ -247,6 +279,7 @@ function ProviderRow({
         )}
         <button
           onClick={onEdit}
+          disabled={activate.isPending || del.isPending}
           className="px-3 py-1.5 rounded-md text-[12px] font-medium font-body text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-muted)] transition-colors"
         >
           编辑
@@ -266,6 +299,7 @@ function ProviderRow({
             }}
             className="text-[var(--color-text-tertiary)] hover:text-[var(--color-danger)] p-1 transition-colors"
             aria-label="删除"
+            disabled={activate.isPending || del.isPending}
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -281,10 +315,14 @@ function ProviderRow({
 function ProviderModal({
   open,
   provider,
+  providersPath,
+  shared,
   onClose,
 }: {
   open: boolean;
   provider: Provider | null;
+  providersPath: string;
+  shared: boolean;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -328,16 +366,14 @@ function ProviderModal({
         api_key: apiKey.trim() || null,
         model: model.trim(),
       };
-      const url = isEdit
-        ? `/api/llm/providers/${provider!.id}`
-        : "/api/llm/providers";
+      const url = provider ? `${providersPath}/${encodeURIComponent(provider.id)}` : providersPath;
       return fetchJSON<Provider>(url, {
         method: isEdit ? "PUT" : "POST",
         body: JSON.stringify(body),
       });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["llm-providers"] });
+      void qc.invalidateQueries({ queryKey: ["llm-providers", providersPath] });
       onClose();
     },
     onError: (e: unknown) =>
@@ -346,6 +382,7 @@ function ProviderModal({
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
+    if (save.isPending) return;
     if (!name.trim() || !model.trim() || !baseUrl.trim()) {
       setError("名称、Base URL、模型均不能为空");
       return;
@@ -361,34 +398,34 @@ function ProviderModal({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!save.isPending) onClose(); }}
       title={isEdit ? "编辑 Provider" : "添加 LLM Provider"}
       description={
         isEdit
           ? "API key 留空表示保留原值;非空则覆盖"
-          : "配置原生模型或任意 OpenAI 兼容 endpoint"
+          : shared ? "配置工作台共用的模型服务。" : "配置原生模型或任意 OpenAI 兼容 endpoint"
       }
       width={580}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={save.isPending}>
             取消
           </Button>
-          <Button onClick={onSubmit} disabled={save.isPending}>
+          <Button type="submit" form="llm-provider-form" disabled={save.isPending}>
             <CheckCircle2 className="w-4 h-4" />
             {save.isPending ? "保存中…" : "保存"}
           </Button>
         </>
       }
     >
-      <form onSubmit={onSubmit} className="flex flex-col gap-4 py-2">
+      <form id="llm-provider-form" onSubmit={onSubmit} className="flex flex-col gap-4 py-2">
         {!isEdit && (
           <div className="flex flex-col gap-1.5">
             <span className="text-[12px] text-[var(--color-text-tertiary)] font-body">
               快速填充(可选,点了帮你预填 Base URL + 模型)
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {PRESETS.map((p) => (
+            {(shared ? SHARED_PRESETS : PRESETS).map((p) => (
                 <button
                   key={p.label}
                   type="button"
@@ -433,10 +470,16 @@ function ProviderModal({
           <Input
             value={model}
             onChange={(e) => setModel(e.target.value)}
-            placeholder="openai/gpt-4o-mini"
+            placeholder={shared ? "gpt-4o-mini" : "openai/gpt-4o-mini"}
             required
           />
-          {showModelHelp && <ModelHelp />}
+          {showModelHelp && (
+            shared ? (
+              <p className="rounded-md bg-[var(--color-bg-subtle)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
+                填写兼容接口使用的模型名称，例如 deepseek-chat。自建网关和 vLLM 模型请使用服务端公布的完整名称。
+              </p>
+            ) : <ModelHelp />
+          )}
         </div>
         <Input
           label={isEdit ? "API key (留空则不变)" : "API key"}
@@ -448,10 +491,9 @@ function ProviderModal({
         />
         <div className="flex gap-2 items-start text-[12px] bg-[var(--color-warning-soft)] border border-[var(--color-warning-stroke)] text-[var(--color-warning-text)] rounded-md px-3 py-2 font-body">
           <span aria-hidden>⚠️</span>
-          <span>
-            Base URL 决定数据流向 — 指向公网服务时, 简历内容、面试问答会发送给该供应商。
-            如需数据完全不出公司, 请填写贵公司内网部署的模型服务地址(自建网关 / vLLM / Ollama 等)。
-          </span>
+          <span>{shared
+            ? "AI 助手会把对话内容交给此模型服务处理。请使用公司批准的服务地址。"
+            : "Base URL 决定数据流向。指向公网服务时，简历内容和面试问答会发送给该供应商。如需数据完全不出公司，请填写公司内网部署的模型服务地址。"}</span>
         </div>
         {error && (
           <div className="text-[13px] text-[var(--color-danger)] bg-[var(--color-danger-soft)] px-3 py-2 rounded-md font-body">

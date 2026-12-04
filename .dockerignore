@@ -1,0 +1,15 @@
+# 飞书镜像只需依赖清单和后端源码，构建上下文使用白名单避免传入本地授权文件。
+**
+!deploy/
+!deploy/Dockerfile.feishu-bot
+!deploy/feishu-bot-requirements.txt
+!backend/
+!backend/app/
+!backend/app/**
+
+**/__pycache__/
+**/*.py[cod]
+**/.env
+**/.env.*
+**/.feishu-mailboxes/
+**/.DS_Store

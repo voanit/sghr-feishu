@@ -1,0 +1,393 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
+import { ApiError, fetchJSON } from "@/lib/api";
+
+const API = "/api/feishu-recruitment";
+const SELECT_STYLE = "h-10 rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 text-sm";
+const ERROR_STYLE = "rounded-lg bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-red-800";
+const SECONDARY = "text-[var(--color-text-secondary)]";
+const DATE_TIME = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
+
+export type HRApplicationTarget = {
+  applicationId: string;
+  candidateName: string;
+  expectedStage: string;
+  interviewId?: string;
+};
+type Notice = { text: string; error?: boolean };
+type Interview = {
+  id: string;
+  start_at: number | null;
+  end_at: number | null;
+  method: string;
+  location: string;
+  status: string;
+  result: string;
+  confirmation: string;
+  interviewers: { id: string; name: string }[];
+};
+type HRContext = {
+  id: string;
+  stage: string;
+  phase: string;
+  can_manage: boolean;
+  candidate: { name: string; email: string; phone: string };
+  interviews: Interview[];
+  stage_options: string[];
+  confirmation_options: string[];
+  interviewer_options: { id: string; name: string }[];
+  interview_method_options: string[];
+  pending_interview_schedule: ScheduleRequest | null;
+  notification_channels: { channel: "feishu_group" | "email"; available: boolean; reason?: string }[];
+};
+type StatusAction = { stage: string } | { interview: Interview; confirmation: string };
+type StatusResult = { stage: string; phase: string } | { confirmation: string };
+type NotificationKind = "interview" | "onboarding";
+type NotificationPreview = {
+  confirmation_id: string;
+  expires_in: number;
+  kind: NotificationKind;
+  channel: "feishu_group";
+  recipient: { chat_id: string; mentions: { id: string; name: string }[] };
+  subject: string;
+  body: string;
+  attachments: { name: string }[];
+};
+type PreviewState = { draft: NotificationPreview; expiresAt: number };
+type ScheduleRequest = {
+  request_id: string;
+  expected_stage: string;
+  round_name: string;
+  start_at: number;
+  end_at: number;
+  method: string;
+  location: string;
+  interviewer_ids: string[];
+};
+
+export function FeishuHRActions({ target, onClose, onResult }: {
+  target: HRApplicationTarget;
+  onClose: () => void;
+  onResult: (notice: Notice) => void;
+}) {
+  const client = useQueryClient();
+  const [expectedStage, setExpectedStage] = useState(target.expectedStage);
+  const [interviewId, setInterviewId] = useState(target.interviewId ?? "");
+  const [scheduling, setScheduling] = useState(false);
+  const [scheduleRequestId, setScheduleRequestId] = useState<string>(() => crypto.randomUUID());
+  const [scheduleRequest, setScheduleRequest] = useState<ScheduleRequest | null>(null);
+  const [roundName, setRoundName] = useState("初试");
+  const [interviewStart, setInterviewStart] = useState("");
+  const [interviewEnd, setInterviewEnd] = useState("");
+  const [interviewMethod, setInterviewMethod] = useState("");
+  const [interviewLocation, setInterviewLocation] = useState("");
+  const [interviewerIds, setInterviewerIds] = useState<string[]>([]);
+  const [localNotice, setLocalNotice] = useState("");
+  const [restoredSchedule, setRestoredSchedule] = useState("");
+  const [notificationKind, setNotificationKind] = useState<NotificationKind>("interview");
+  const [startAt, setStartAt] = useState("");
+  const [location, setLocation] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [previewState, setPreviewState] = useState<PreviewState | null>(null);
+  const context = useQuery({
+    queryKey: ["feishu-recruitment", "hr-context", target.applicationId],
+    queryFn: ({ signal }) => fetchJSON<HRContext>(`${API}/applications/${encodeURIComponent(target.applicationId)}/hr-context`, { signal }),
+    retry: false,
+    gcTime: 0,
+  });
+  const data = context.data;
+  useEffect(() => {
+    const saved = data?.pending_interview_schedule;
+    if (!saved || restoredSchedule === saved.request_id) return;
+    setRestoredSchedule(saved.request_id);
+    setScheduleRequest(saved);
+    setScheduleRequestId(saved.request_id);
+    setExpectedStage(saved.expected_stage);
+    setRoundName(saved.round_name);
+    setInterviewStart(new Date(saved.start_at + 8 * 60 * 60 * 1000).toISOString().slice(0, 16));
+    setInterviewEnd(new Date(saved.end_at + 8 * 60 * 60 * 1000).toISOString().slice(0, 16));
+    setInterviewMethod(saved.method);
+    setInterviewLocation(saved.location);
+    setInterviewerIds(saved.interviewer_ids);
+    setScheduling(true);
+    setLocalNotice("已恢复上次未确认完成的面试安排，请重试本次安排核对结果。");
+  }, [data?.pending_interview_schedule, restoredSchedule]);
+  const interview = data?.interviews.find((item) => item.id === interviewId)
+    ?? (data?.interviews.length === 1 ? data.interviews[0] : undefined);
+  const stale = data !== undefined && (data.id !== target.applicationId || data.stage !== expectedStage);
+  const writable = data?.can_manage === true && !stale;
+  const groupChannel = data?.notification_channels.find((channel) => channel.channel === "feishu_group");
+  const emailChannel = data?.notification_channels.find((channel) => channel.channel === "email");
+  const startAtMillis = new Date(`${startAt}+08:00`).getTime();
+  const onboardingComplete = Number.isFinite(startAtMillis) && location.trim() !== "" && contactName.trim() !== "";
+  const interviewStartMillis = new Date(`${interviewStart}+08:00`).getTime();
+  const interviewEndMillis = new Date(`${interviewEnd}+08:00`).getTime();
+  const selectedMethod = interviewMethod || data?.interview_method_options[0] || "";
+  const scheduleComplete = Number.isFinite(interviewStartMillis) && Number.isFinite(interviewEndMillis)
+    && interviewEndMillis > interviewStartMillis && roundName.trim() !== "" && selectedMethod !== ""
+    && interviewLocation.trim() !== "" && interviewerIds.length > 0;
+  const status = useMutation<StatusResult, Error, StatusAction>({
+    mutationFn: (action: StatusAction) => {
+      // 写入绑定弹窗打开时的应聘阶段，面试确认还核对所选轮次的原确认值。
+      if ("stage" in action) {
+        return fetchJSON<{ stage: string; phase: string }>(`${API}/applications/${encodeURIComponent(target.applicationId)}/stage`, {
+          method: "PATCH", body: JSON.stringify({ stage: action.stage, expected_stage: expectedStage }),
+        });
+      }
+      return fetchJSON<{ confirmation: string }>(`${API}/interviews/${encodeURIComponent(action.interview.id)}/confirmation`, {
+        method: "PATCH", body: JSON.stringify({ application_id: target.applicationId,
+          confirmation: action.confirmation, expected_confirmation: action.interview.confirmation,
+          expected_stage: expectedStage }),
+      });
+    },
+    onSuccess: (_result, action) => finish({ text: "stage" in action
+      ? `已将${target.candidateName || "该候选人"}标记为「${action.stage === "已联系" ? "已沟通" : action.stage}」。`
+      : `面试参加状态已记录为「${action.confirmation}」。` }),
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        return finish({ text: error.message, error: true });
+      }
+    },
+  });
+  const schedule = useMutation({
+    mutationFn: (request: ScheduleRequest) => fetchJSON<{ interview: Interview; stage: string; phase: string }>(
+      `${API}/applications/${encodeURIComponent(target.applicationId)}/interviews`, {
+        method: "POST", body: JSON.stringify(request),
+      }),
+    onSuccess: async (result) => {
+      setExpectedStage(result.stage);
+      setInterviewId(result.interview.id);
+      setScheduling(false);
+      setScheduleRequest(null);
+      setScheduleRequestId(crypto.randomUUID());
+      setLocalNotice("面试已安排，可继续记录参加答复并预览面试通知。");
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["feishu-recruitment", "resumes"] }),
+        client.invalidateQueries({ queryKey: ["feishu-recruitment", "applications"] }),
+        client.invalidateQueries({ queryKey: ["feishu-recruitment", "interviews"] }),
+        context.refetch(),
+      ]);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 422) {
+        setScheduleRequest(null);
+        setScheduleRequestId(crypto.randomUUID());
+      }
+    },
+  });
+  const preview = useMutation({
+    mutationFn: () => fetchJSON<NotificationPreview>(`${API}/applications/${encodeURIComponent(target.applicationId)}/notifications/preview`, {
+      method: "POST",
+      body: JSON.stringify({ kind: notificationKind, expected_stage: expectedStage,
+        ...(notificationKind === "interview" ? { interview_id: interview?.id } : {
+          start_at: startAtMillis, location: location.trim(), contact_name: contactName.trim(), contact_phone: contactPhone.trim(),
+        }),
+      }),
+    }),
+    onSuccess: (draft) => setPreviewState({ draft, expiresAt: Date.now() + draft.expires_in * 1000 }),
+  });
+  const send = useMutation({
+    mutationFn: async () => {
+      if (!previewState || Date.now() >= previewState.expiresAt) {
+        throw new Error("通知预览已过期，请返回重新预览。");
+      }
+      // 确认仅提交服务端冻结的预览编号，收件人与内容始终使用本次预览的快照。
+      return fetchJSON<{ status: "sent" | "unknown"; message_id?: string }>(
+        `${API}/applications/${encodeURIComponent(target.applicationId)}/notifications/send`, {
+          method: "POST", body: JSON.stringify({ confirmation_id: previewState.draft.confirmation_id }),
+        });
+    },
+    onSuccess: (result) => finish(result.status === "sent"
+      ? { text: "内部飞书群通知已发送。" }
+      : { text: "通知发送结果待核实，请在飞书群核对本条消息后再处理。", error: true }),
+    onError: () => {
+      void client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context", target.applicationId] });
+    },
+  });
+  const pending = status.isPending || schedule.isPending || preview.isPending || send.isPending;
+  const actionsBlocked = pending || scheduleRequest !== null;
+
+  function saveSchedule() {
+    // 首次提交冻结内容和请求编号，网络失败后的按钮仅恢复这一笔安排。
+    const request = scheduleRequest ?? { request_id: scheduleRequestId, expected_stage: expectedStage,
+      round_name: roundName.trim(), start_at: interviewStartMillis, end_at: interviewEndMillis,
+      method: selectedMethod, location: interviewLocation.trim(), interviewer_ids: interviewerIds };
+    setScheduleRequest(request);
+    schedule.mutate(request);
+  }
+
+  async function finish(notice: Notice) {
+    onResult(notice);
+    onClose();
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "resumes"] }),
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "applications"] }),
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "interviews"] }),
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context", target.applicationId] }),
+    ]);
+  }
+
+  return (
+    <Modal open width={680} title={previewState ? "确认发送内部群通知" : "HR 操作"} description={target.candidateName || "姓名待核对"}
+      onClose={() => { if (!pending) onClose(); }}
+      footer={previewState ? (
+        <>
+          <Button type="button" variant="secondary" disabled={pending} onClick={() => { setPreviewState(null); send.reset(); }}>返回修改</Button>
+          <Button type="button" disabled={pending || send.isError} onClick={() => send.mutate()}>
+            {send.isPending ? "正在发送…" : "确认发送到飞书群"}
+          </Button>
+        </>
+      ) : <Button type="button" variant="secondary" disabled={pending} onClick={onClose}>关闭</Button>}>
+      {previewState ? (
+        <div className="space-y-4 pb-4 text-sm">
+          <p className={SECONDARY}>内部招聘协作提醒，收件目标为下列飞书群。</p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
+            <dt className={SECONDARY}>收件群</dt>
+            <dd className="wrap-anywhere"><a className="underline underline-offset-2" target="_blank" rel="noopener noreferrer"
+              href={`https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(previewState.draft.recipient.chat_id)}`}>
+              打开收件群</a><span className={`ml-2 ${SECONDARY}`}>{previewState.draft.recipient.chat_id}</span></dd>
+            <dt className={SECONDARY}>提醒人员</dt>
+            <dd className="wrap-anywhere">{previewState.draft.recipient.mentions.map((person) => person.name || person.id).join("、") || "未指定"}</dd>
+            <dt className={SECONDARY}>标题</dt><dd className="wrap-anywhere">{previewState.draft.subject}</dd>
+          </dl>
+          <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-muted)] p-4">
+            <p className="whitespace-pre-wrap wrap-anywhere leading-6">{previewState.draft.body}</p>
+          </div>
+          {previewState.draft.attachments.length > 0 && <div>
+            <p className={`mb-1 ${SECONDARY}`}>附件</p>
+            <ul className="list-inside list-disc">{previewState.draft.attachments.map((file, index) => <li key={index} className="wrap-anywhere">{file.name}</li>)}</ul>
+          </div>}
+          <p className={`text-xs ${SECONDARY}`}>本次预览在 {DATE_TIME.format(previewState.expiresAt)} 前有效。</p>
+          {send.isError && <p role="alert" className={ERROR_STYLE}>{send.error instanceof ApiError
+            ? send.error.message : Date.now() >= previewState.expiresAt
+              ? "通知预览已过期，请返回重新预览。" : "未能确认发送结果，请先到飞书群核对。"}</p>}
+        </div>
+      ) : context.isError ? (
+        <div className="space-y-3 pb-3">
+          <p role="alert" className={ERROR_STYLE}>{context.error instanceof ApiError ? context.error.message : "暂时无法读取应聘信息。"}</p>
+          <Button type="button" variant="secondary" disabled={context.isFetching} onClick={() => void context.refetch()}>重新读取</Button>
+        </div>
+      ) : !data ? <p role="status" className={`pb-5 text-sm ${SECONDARY}`}>正在读取应聘与面试信息…</p> : (
+        <div className="space-y-6 pb-4">
+          <div className={`text-sm ${SECONDARY}`}>
+            当前阶段 {data.stage || "未设置"}{data.phase && ` · ${data.phase}`}
+          </div>
+          {stale && <p role="alert" className={ERROR_STYLE}>应聘阶段已变化，请关闭后刷新列表，再重新操作。</p>}
+          {!data.can_manage && <p role="alert" className={ERROR_STYLE}>当前飞书账号无权操作这条应聘记录。</p>}
+          {localNotice && <p role="status" className="rounded-lg bg-[var(--color-success-soft)] px-4 py-3 text-sm text-emerald-900">{localNotice}</p>}
+          <section className="space-y-3" aria-label="快速标记">
+            <h4 className="text-sm font-semibold">快速标记</h4>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || data.stage !== "待联系" || !data.stage_options.includes("已联系")}
+                onClick={() => status.mutate({ stage: "已联系" })}>{data.stage === "已联系" ? "已沟通" : "标记已沟通"}</Button>
+              <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || data.stage === "不合适" || !data.stage_options.includes("不合适")}
+                onClick={() => status.mutate({ stage: "不合适" })}>标记不合适</Button>
+            </div>
+          </section>
+          <section className="space-y-3" aria-label="面试参加确认">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-semibold">面试安排与参加确认</h4>
+              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs" disabled={!writable || pending}
+                onClick={() => setScheduling(!scheduling)}>{scheduling ? "收起安排表单" : "安排面试"}</Button>
+            </div>
+            {scheduling && <div className="space-y-3 rounded-xl border border-[var(--color-border-subtle)] p-4">
+              <fieldset disabled={pending || scheduleRequest !== null} className="grid gap-3 sm:grid-cols-2">
+                <Input label="面试轮次" name="hr-interview-round" value={roundName} maxLength={100} onChange={(event) => setRoundName(event.target.value)} />
+                <label className="flex flex-col gap-1.5 text-sm">面试方式
+                  <select className={SELECT_STYLE} value={selectedMethod} onChange={(event) => setInterviewMethod(event.target.value)}>
+                    {data.interview_method_options.map((method) => <option key={method} value={method}>{method}</option>)}
+                  </select>
+                </label>
+                <Input label="开始时间（北京时间）" name="hr-interview-start" type="datetime-local" value={interviewStart} onChange={(event) => setInterviewStart(event.target.value)} />
+                <Input label="结束时间（北京时间）" name="hr-interview-end" type="datetime-local" value={interviewEnd} onChange={(event) => setInterviewEnd(event.target.value)} />
+                <div className="sm:col-span-2"><Input label="地点或会议链接" name="hr-interview-location" value={interviewLocation} maxLength={1000} onChange={(event) => setInterviewLocation(event.target.value)} /></div>
+                <fieldset className="space-y-2 sm:col-span-2">
+                  <legend className="mb-2 text-sm">面试官</legend>
+                  {data.interviewer_options.length === 0 ? <p className={`text-sm ${SECONDARY}`}>暂无启用成员，请先在飞书招聘成员表中配置。</p>
+                    : <div className="flex flex-wrap gap-x-4 gap-y-2">{data.interviewer_options.map((person) => (
+                      <label key={person.id} className="inline-flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={interviewerIds.includes(person.id)} onChange={(event) => setInterviewerIds(
+                          event.target.checked ? [...interviewerIds, person.id] : interviewerIds.filter((id) => id !== person.id),
+                        )} />{person.name}
+                      </label>
+                    ))}</div>}
+                </fieldset>
+              </fieldset>
+              {interviewStart && interviewEnd && interviewEndMillis <= interviewStartMillis && <p role="alert" className="text-sm text-red-800">结束时间须晚于开始时间。</p>}
+              <Button type="button" disabled={pending || (!scheduleRequest && (!writable || !scheduleComplete))} onClick={saveSchedule}>
+                {schedule.isPending ? "正在保存安排…" : scheduleRequest ? "重试本次安排" : "保存面试安排"}
+              </Button>
+              {scheduleRequest && <p className={`text-xs ${SECONDARY}`}>本次提交内容已保留，重试将核对原安排及应聘阶段。</p>}
+              {schedule.isError && <p role="alert" className={ERROR_STYLE}>{schedule.error instanceof ApiError
+                ? schedule.error.message : "未能确认安排结果，请保留本次表单并重试核对。"}</p>}
+            </div>}
+            {data.interviews.length === 0 ? <p className={`text-sm ${SECONDARY}`}>暂无面试安排，点击“安排面试”录入后可记录参加答复。</p> : (
+              <>
+                <label className="flex flex-col gap-2 text-sm">
+                  面试安排
+                  <select className={SELECT_STYLE} value={interview?.id ?? ""} disabled={pending}
+                    onChange={(event) => setInterviewId(event.target.value)}>
+                    <option value="" disabled>请选择具体面试安排</option>
+                    {data.interviews.map((item) => <option key={item.id} value={item.id}>
+                      {item.start_at === null ? "时间待设置" : DATE_TIME.format(item.start_at)} · {item.method || "方式待设置"} · {item.status || "状态待设置"}
+                    </option>)}
+                  </select>
+                </label>
+                {interview && <div className={`space-y-1 text-sm ${SECONDARY}`}>
+                  <p>当前答复 {interview.confirmation || "未确认"}</p>
+                  {interview.location && <p className="whitespace-pre-wrap wrap-anywhere">{interview.location}</p>}
+                </div>}
+                <div className="flex flex-wrap gap-2">
+                  {["确认参加", "不参加"].map((confirmation) => (
+                    <Button key={confirmation} type="button" variant="secondary"
+                      disabled={!writable || actionsBlocked || !interview || interview.confirmation === confirmation
+                        || !data.confirmation_options.includes(confirmation)}
+                      onClick={() => { if (interview) status.mutate({ interview, confirmation }); }}>{confirmation}</Button>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+          <section className="space-y-3" aria-label="发送通知">
+            <h4 className="text-sm font-semibold">发送内部群通知</h4>
+            <p className={`text-sm ${SECONDARY}`}>发送给招聘负责人、面试官等内部协作人员，发送前可核对实际收件目标与内容。</p>
+            <label className="flex flex-col gap-2 text-sm">
+              通知类型
+              <select className={SELECT_STYLE} value={notificationKind} disabled={pending}
+                onChange={(event) => { setNotificationKind(event.target.value as NotificationKind); preview.reset(); }}>
+                <option value="interview">面试通知</option>
+                <option value="onboarding">入职通知</option>
+              </select>
+            </label>
+            {notificationKind === "interview" ? (
+              <p className={`text-sm ${SECONDARY}`}>{interview
+                ? "将使用上方所选面试的时间、地点和面试官生成通知。"
+                : "请先在上方选择一条面试安排。"}</p>
+            ) : (
+              <fieldset disabled={pending} className="grid gap-3 sm:grid-cols-2">
+                <Input label="入职时间（北京时间）" name="hr-onboarding-start" type="datetime-local" value={startAt} onChange={(event) => setStartAt(event.target.value)} />
+                <Input label="入职地点" name="hr-onboarding-location" value={location} onChange={(event) => setLocation(event.target.value)} maxLength={500} />
+                <Input label="入职联系人" name="hr-onboarding-contact" value={contactName} onChange={(event) => setContactName(event.target.value)} maxLength={100} />
+                <Input label="联系人电话（选填）" name="hr-onboarding-phone" type="tel" value={contactPhone} onChange={(event) => setContactPhone(event.target.value)} maxLength={100} />
+              </fieldset>
+            )}
+            {!groupChannel?.available && <p className={`text-sm ${SECONDARY}`}>{groupChannel?.reason || "内部群通知尚未配置。"}</p>}
+            {emailChannel && !emailChannel.available && <p className={`text-xs ${SECONDARY}`}>候选人邮件暂不可用，{emailChannel.reason}</p>}
+            <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !groupChannel?.available
+              || (notificationKind === "interview" ? !interview || interview.status === "已取消" : !onboardingComplete)}
+              onClick={() => { preview.reset(); send.reset(); preview.mutate(); }}>{preview.isPending ? "正在生成预览…" : "预览通知"}</Button>
+            {preview.isError && <p role="alert" className={ERROR_STYLE}>{preview.error instanceof ApiError
+              ? preview.error.message : "未能生成通知预览，请重试。"}</p>}
+          </section>
+          {status.isPending && <p role="status" className={`text-sm ${SECONDARY}`}>正在保存到飞书…</p>}
+          {status.isError && <p role="alert" className={ERROR_STYLE}>{status.error instanceof ApiError
+            ? status.error.message : "未能确认保存结果，请刷新后核对。"}</p>}
+        </div>
+      )}
+    </Modal>
+  );
+}

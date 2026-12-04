@@ -1,9 +1,12 @@
 """IMAP 附件批次内存上限回归测试。"""
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
+from imap_tools import MailBox
 
 from app.integrations.email import imap_collector
 
@@ -76,6 +79,7 @@ def test_fetch_caps_total_attachment_bytes_and_retries_unprocessed_uid(
 
     assert [a.file_name for b in result.bundles for a in b.attachments] == ["one.txt"]
     assert result.last_uid == 1
+    assert result.current_max_uid == 2
     assert mailbox.fetch_options["bulk"] is False
 
     # 已提交批次的 UID 游标用于下一轮，不能漏掉因上限而未处理的邮件。
@@ -86,3 +90,125 @@ def test_fetch_caps_total_attachment_bytes_and_retries_unprocessed_uid(
     )
     assert [a.file_name for b in next_result.bundles for a in b.attachments] == ["two.txt"]
     assert next_result.last_uid == 2
+
+
+@pytest.mark.parametrize("last_uid,cursor_uid_validity,expected", [
+    (None, None, ["2", "3"]), (1, "1", ["2", "3"]), (2, "1", ["3"]),
+    (99, "old", ["2", "3"]),
+])
+def test_bounded_date_scan_intersects_uid_cursor_and_does_not_cross_upper_day(
+    monkeypatch, last_uid, cursor_uid_validity, expected,
+):
+    mailbox = _FakeMailbox()
+    criteria = []
+
+    def uids(query):
+        if query == "ALL":
+            return ["1", "2", "3", "4", "5"]
+        criteria.append(str(query))
+        return ["2", "3"]  # 仅 11/27；UID1在11/26，UID4/5在11/28之后。
+
+    monkeypatch.setattr(mailbox, "uids", uids)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    selected = []
+
+    def fetch(*, uid_list, **kwargs):
+        selected.extend(uid_list)
+        return iter(())
+
+    monkeypatch.setattr(mailbox, "fetch", fetch)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 27), until=datetime(2026, 11, 28),
+        last_uid=last_uid, cursor_uid_validity=cursor_uid_validity,
+    )
+    assert selected == expected
+    assert len(criteria) == 1
+    assert 'SINCE 27-Nov-2026' in criteria[0]
+    assert 'BEFORE 28-Nov-2026' in criteria[0]
+    assert result.last_uid == 3
+    assert result.current_max_uid == 5
+
+
+@pytest.mark.parametrize("last_uid,cursor_uid_validity,expected", [(None, None, 0), (3, "1", 3), (99, "old", 0)])
+def test_empty_bounded_date_scan_never_advances_to_mailbox_highwater(
+    monkeypatch, last_uid, cursor_uid_validity, expected,
+):
+    mailbox = _FakeMailbox()
+    monkeypatch.setattr(mailbox, "uids", lambda query: ["1", "2", "3", "4"] if query == "ALL" else [])
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 27), until=datetime(2026, 11, 28),
+        last_uid=last_uid, cursor_uid_validity=cursor_uid_validity,
+    )
+    assert result.last_uid == expected
+    assert result.current_max_uid == 4
+
+
+@pytest.mark.parametrize("until", [None, datetime(2026, 11, 28)])
+def test_date_search_sends_unwrapped_criteria_to_real_imap_tools_uids(monkeypatch, until):
+    """腾讯企业邮箱对最外层括号存在兼容问题，检查真实库发出的 UID SEARCH。"""
+    searches = []
+    selected = []
+    mailbox = _FakeMailbox()
+
+    def uid(command, *args):
+        assert command == "SEARCH"
+        criteria = args[-1]
+        searches.append(criteria)
+        if criteria == b"ALL":
+            return "OK", [b"1 2 3 4 5"]
+        # 复现服务端：包裹最外层括号会错误返回全部 UID；标准裸条件才按日期筛选。
+        return "OK", [b"1 2 3 4 5" if criteria.startswith(b"(") else b"2 3"]
+
+    mailbox.client.uid = uid
+    mailbox.uids = MailBox.uids.__get__(mailbox, _FakeMailbox)
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+
+    def fetch(*, uid_list, **kwargs):
+        selected.extend(uid_list)
+        return iter(())
+
+    monkeypatch.setattr(mailbox, "fetch", fetch)
+    imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 27), until=until,
+    )
+    expected = b"SINCE 27-Nov-2026" + (b" BEFORE 28-Nov-2026" if until is not None else b"")
+    assert searches == [b"ALL", expected]
+    assert selected == ["2", "3"]
+
+
+@pytest.mark.parametrize("last_uid,cursor_uid_validity", [(None, None), (0, "1"), (99, "old")])
+@pytest.mark.parametrize("until,expected", [(None, ["2", "3", "4"]), (datetime(2026, 11, 2), ["2", "3"])])
+def test_downloaded_message_dates_enforce_china_window_even_if_server_ignores_search(
+    monkeypatch, last_uid, cursor_uid_validity, until, expected,
+):
+    """服务端日期筛选失效时，旧邮件和日期缺失邮件也不能进入简历入库。"""
+    mailbox = _FakeMailbox()
+    china = ZoneInfo("Asia/Shanghai")
+    dates = [
+        datetime(2026, 10, 31, 23, 59, tzinfo=china),
+        datetime(2026, 10, 31, 16, 0, tzinfo=UTC),
+        datetime(2026, 11, 1, 23, 59, tzinfo=china),
+        datetime(2026, 11, 2, 0, 0, tzinfo=china),
+        None,
+        datetime(2026, 10, 31, 15, 59, tzinfo=UTC),
+    ]
+    mailbox._messages = [
+        SimpleNamespace(**{**vars(mailbox._messages[0]), "uid": str(index), "date": date})
+        for index, date in enumerate(dates, start=1)
+    ]
+    # 复现邮箱返回全部 UID，包含日期范围外的邮件。
+    monkeypatch.setattr(mailbox, "uids", lambda _query: [message.uid for message in mailbox._messages])
+    monkeypatch.setattr(imap_collector, "_open_mailbox", lambda **_kwargs: mailbox)
+
+    result = imap_collector.fetch_resume_attachments(
+        host="imap.example.com", port=993, ssl=True, email="hr@example.com", password="secret",
+        since=datetime(2026, 11, 1), until=until,
+        last_uid=last_uid, cursor_uid_validity=cursor_uid_validity,
+    )
+
+    assert [bundle.message_uid for bundle in result.bundles] == expected
+    assert result.last_uid == 6

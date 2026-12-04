@@ -1,4 +1,4 @@
-var _a;
+var _a, _b;
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -15,8 +15,11 @@ export default defineConfig({
         host: "0.0.0.0",
         port: 6688,
         proxy: {
+            "/api/feishu-recruitment": {
+                target: (_a = process.env.VITE_FEISHU_API_PROXY) !== null && _a !== void 0 ? _a : "http://127.0.0.1:8791",
+            },
             "/api": {
-                target: (_a = process.env.VITE_API_PROXY) !== null && _a !== void 0 ? _a : "http://backend:8000",
+                target: (_b = process.env.VITE_API_PROXY) !== null && _b !== void 0 ? _b : "http://backend:8000",
                 changeOrigin: true,
             },
         },

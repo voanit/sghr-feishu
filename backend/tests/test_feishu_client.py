@@ -1,0 +1,485 @@
+"""飞书协议定向验证：只走 MockTransport，不连接飞书、业务库或真实凭据。"""
+from __future__ import annotations
+
+import json
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from email.parser import BytesParser
+from email.policy import default
+
+import httpx
+import pytest
+
+from app.integrations.feishu import FeishuClient, FeishuError
+from app.integrations.feishu import client as feishu_client
+
+_AUTH_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
+_TABLE_PATH = "/open-apis/bitable/v1/apps/base_test/tables/tbl_test"
+
+
+def _token_response(token: str = "tenant-test-token", expire: int = 7200) -> httpx.Response:
+    return httpx.Response(200, json={"code": 0, "tenant_access_token": token, "expire": expire})
+
+
+def _ok(data: dict) -> httpx.Response:
+    return httpx.Response(200, json={"code": 0, "data": data})
+
+
+def test_fields_and_search_follow_real_pagination_without_changing_person_ids() -> None:
+    requests: list[httpx.Request] = []
+    member = {"id": "ou_verified", "name": "已验证成员"}
+    filter = {"conjunction": "and", "conditions": [{"field_name": "成员", "operator": "is", "value": ["ou_verified"]}]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.scheme == "https" and request.url.host == "open.feishu.cn"
+        if request.url.path == _AUTH_PATH:
+            assert request.method == "POST"
+            assert json.loads(request.content) == {"app_id": "cli_test", "app_secret": "secret-test"}
+            assert "authorization" not in request.headers
+            return _token_response()
+        assert request.headers["authorization"] == "Bearer tenant-test-token"
+        if request.url.path == f"{_TABLE_PATH}/fields":
+            assert request.method == "GET"
+            assert request.url.params["page_size"] == "100"
+            assert "user_id_type" not in request.url.params
+            if "page_token" not in request.url.params:
+                return _ok({"items": [{"field_id": "fld_member", "field_name": "成员", "type": 11}], "has_more": True, "page_token": "fields-next"})
+            assert request.url.params["page_token"] == "fields-next"
+            return _ok({"items": [{"field_id": "fld_enabled", "field_name": "启用", "type": 7}], "has_more": False})
+        assert request.url.path == f"{_TABLE_PATH}/records/search"
+        assert request.method == "POST"
+        assert request.url.params["user_id_type"] == "open_id"
+        assert request.url.params["page_size"] == "2"
+        assert json.loads(request.content) == {"filter": filter, "field_names": ["成员", "启用"]}
+        if "page_token" not in request.url.params:
+            return _ok({"items": [{"record_id": "rec_first", "fields": {"成员": [member], "启用": True}}], "has_more": True, "page_token": "records-next"})
+        assert request.url.params["page_token"] == "records-next"
+        return _ok({"items": [{"record_id": "rec_second", "fields": {"成员": [member], "启用": False}}], "has_more": False})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert [field["field_id"] for field in client.list_fields("tbl_test")] == ["fld_member", "fld_enabled"]
+        records = client.search_records("tbl_test", filter, page_size=2, field_names=["成员", "启用"])
+    assert [record["record_id"] for record in records] == ["rec_first", "rec_second"]
+    assert records[0]["fields"]["成员"] == [member]
+    assert len([request for request in requests if request.url.path == _AUTH_PATH]) == 1
+
+
+def test_token_expiry_refreshes_once_for_concurrent_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(feishu_client.time, "monotonic", lambda: now[0])
+    auth_requests: list[httpx.Request] = []
+    gate = threading.Barrier(4)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            auth_requests.append(request)
+            return _token_response(f"token-{len(auth_requests)}", expire=100)
+        assert request.headers["authorization"] == f"Bearer token-{len(auth_requests)}"
+        return _ok({"items": [], "has_more": False})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        client.list_fields("tbl_test")
+        now[0] = 191.0
+
+        def read() -> list[dict]:
+            gate.wait(timeout=3)
+            return client.list_fields("tbl_test")
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            assert list(executor.map(lambda _: read(), range(4))) == [[], [], [], []]
+    assert len(auth_requests) == 2
+
+
+def test_record_mutations_readback_and_reply_use_official_payloads() -> None:
+    requests: list[httpx.Request] = []
+    fields = {"状态": "已完成", "执行人": [{"id": "ou_verified"}]}
+    record = {"record_id": "rec_test", "fields": fields}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        if request.url.path == "/open-apis/im/v1/messages/om_inbound/reply":
+            assert request.method == "POST"
+            body = json.loads(request.content)
+            assert body == {"msg_type": "text", "content": json.dumps({"text": "招聘待办已完成"}, ensure_ascii=False), "uuid": "stable-event-id"}
+            return _ok({"message_id": "om_reply", "parent_id": "om_inbound"})
+        assert request.url.params["user_id_type"] == "open_id"
+        if request.method in {"PUT", "POST"}:
+            assert json.loads(request.content) == {"fields": fields}
+        return _ok({"record": record})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert client.update_record("tbl_test", "rec_test", fields) == record
+        assert client.get_record("tbl_test", "rec_test") == record
+        assert client.create_record("tbl_test", fields) == record
+        assert client.reply_message("om_inbound", "招聘待办已完成", uuid="stable-event-id")["message_id"] == "om_reply"
+    assert [(request.method, request.url.path) for request in requests[1:4]] == [
+        ("PUT", f"{_TABLE_PATH}/records/rec_test"),
+        ("GET", f"{_TABLE_PATH}/records/rec_test"),
+        ("POST", f"{_TABLE_PATH}/records"),
+    ]
+
+
+@pytest.mark.parametrize("failure", ["http", "business", "json", "network", "data"])
+def test_errors_never_echo_original_response_or_exception(failure: str) -> None:
+    secret = "secret-test must not leak with candidate-private-text"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        if failure == "http":
+            return httpx.Response(403, text=secret)
+        if failure == "business":
+            return httpx.Response(200, json={"code": 1254302, "msg": secret, "error": {"detail": secret}})
+        if failure == "json":
+            return httpx.Response(200, text=secret)
+        if failure == "network":
+            raise httpx.ReadTimeout(secret, request=request)
+        return httpx.Response(200, json={"code": 0, "data": secret})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.get_record("tbl_test", "rec_test")
+    displayed = str(caught.value) + repr(caught.value) + "".join(traceback.format_exception(caught.value))
+    assert secret not in displayed
+    assert "Bearer" not in displayed
+    assert caught.value.__cause__ is None
+    assert caught.value.outcome_unknown is False
+    assert caught.value.code == (1254302 if failure == "business" else None)
+    assert caught.value.http_status == (403 if failure == "http" else None)
+
+
+@pytest.mark.parametrize("operation", ["update", "create", "reply", "upload", "send"])
+@pytest.mark.parametrize("failure", ["timeout", "http", "json", "data", "record"])
+def test_unknown_write_outcomes_are_never_retried(operation: str, failure: str) -> None:
+    writes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        writes.append(request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("response lost", request=request)
+        if failure == "http":
+            return httpx.Response(503, text="private-response")
+        if failure == "json":
+            return httpx.Response(200, text="truncated-response")
+        if failure == "data":
+            return httpx.Response(200, json={"code": 0})
+        return _ok({"record": None, "message_id": None})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            if operation == "update":
+                client.update_record("tbl_test", "rec_test", {"状态": "已完成"})
+            elif operation == "create":
+                client.create_record("tbl_test", {"操作": "完成待办"})
+            elif operation == "reply":
+                client.reply_message("om_inbound", "处理完成", uuid="stable-event-id")
+            elif operation == "upload":
+                client.upload_bitable_file("resume.pdf", b"%PDF-test-resume")
+            else:
+                client.send_text_message("ou_verified", "发现新招聘来信", uuid="stable-mail-recipient-id")
+    assert caught.value.outcome_unknown is True
+    assert len(writes) == 1
+
+
+def test_auth_failure_happens_before_write_and_is_not_an_unknown_outcome() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        raise httpx.ConnectTimeout("do not expose the application secret", request=request)
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.update_record("tbl_test", "rec_test", {"状态": "已完成"})
+    assert caught.value.outcome_unknown is False
+    assert len(requests) == 1 and requests[0].url.path == _AUTH_PATH
+
+
+def test_api_redirect_never_sends_token_to_another_domain() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        return httpx.Response(307, headers={"location": "https://other.example/collect"})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.get_record("tbl_test", "rec_test")
+    assert caught.value.http_status == 307
+    assert len(requests) == 2
+    assert all(request.url.host == "open.feishu.cn" for request in requests)
+
+
+@pytest.mark.parametrize("page_token", [None, "", "repeated"])
+def test_broken_or_repeated_pagination_never_returns_partial_results(page_token: str | None) -> None:
+    reads: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        reads.append(request)
+        return _ok({"items": [{"record_id": "rec_partial", "fields": {}}], "has_more": True, "page_token": page_token})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError, match="分页游标无效"):
+            client.search_records("tbl_test")
+    assert len(reads) == (2 if page_token else 1)
+
+
+@pytest.mark.parametrize("identifier", ["https://other.example/base", "../base_other", "base?override=1", "base/other", "", ".."])
+def test_resource_identifiers_cannot_retarget_base_or_domain(identifier: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("非法资源标识不能发起网络请求")
+
+    with pytest.raises(FeishuError, match="标识格式无效"):
+        FeishuClient("cli_test", "secret-test", identifier, transport=httpx.MockTransport(handler))
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError, match="标识格式无效"):
+            client.list_fields(identifier)
+        with pytest.raises(FeishuError, match="标识格式无效"):
+            client.get_record("tbl_test", identifier)
+        with pytest.raises(FeishuError, match="标识格式无效"):
+            client.reply_message(identifier, "当前消息")
+
+
+def test_upload_attaches_original_bytes_to_only_the_configured_base() -> None:
+    requests: list[httpx.Request] = []
+    original = b"%PDF-1.7\noriginal-resume\x00\xff\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert request.method == "POST"
+        assert str(request.url) == "https://open.feishu.cn/open-apis/drive/v1/medias/upload_all"
+        assert request.headers["authorization"] == "Bearer tenant-test-token"
+        assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+        parsed = BytesParser(policy=default).parsebytes(
+            f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode() + request.content
+        )
+        parts = {part.get_param("name", header="content-disposition"): part for part in parsed.iter_parts()}
+        assert set(parts) == {"file_name", "parent_type", "parent_node", "size", "file"}
+        assert parts["file_name"].get_payload(decode=True).decode() == "候选人简历.pdf"
+        assert parts["parent_type"].get_payload(decode=True) == b"bitable_file"
+        assert parts["parent_node"].get_payload(decode=True) == b"base_test"
+        assert parts["size"].get_payload(decode=True) == str(len(original)).encode()
+        assert parts["file"].get_payload(decode=True) == original
+        assert parts["file"].get_content_type() == "application/octet-stream"
+        return _ok({"file_token": "box_original_resume"})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert client.upload_bitable_file("候选人简历.pdf", original) == {"file_token": "box_original_resume"}
+        assert client.upload_bitable_file("候选人简历.pdf", original)["file_token"] == "box_original_resume"
+    assert len([request for request in requests if request.url.path == _AUTH_PATH]) == 1
+
+
+def test_attachment_download_uses_verified_base_cell_for_advanced_permissions() -> None:
+    original = b"%PDF-1.7\noriginal-resume\x00\xff\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert request.method == "GET"
+        assert request.url.host == "open.feishu.cn"
+        assert request.url.path == "/open-apis/drive/v1/medias/box_resume/download"
+        assert json.loads(request.url.params["extra"]) == {"bitablePerm": {
+            "tableId": "tbl_resume", "attachments": {"fld_resume": {"rec_resume": ["box_resume"]}},
+        }}
+        return httpx.Response(200, content=original, headers={"Content-Type": "application/pdf"})
+
+    with FeishuClient("cli_test", "offline-fixture", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert client.download_bitable_file("box_resume", table_id="tbl_resume",
+                                            field_id="fld_resume", record_id="rec_resume") == original
+
+    def missing_scope(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        return httpx.Response(400, json={"code": 99991672, "msg": "private diagnostic must stay hidden"})
+
+    with FeishuClient("cli_test", "offline-fixture", "base_test", transport=httpx.MockTransport(missing_scope)) as client:
+        with pytest.raises(FeishuError, match="下载云文档中的图片和附件") as caught:
+            client.download_bitable_file("box_resume", table_id="tbl_resume",
+                                         field_id="fld_resume", record_id="rec_resume")
+        assert caught.value.code == 99991672
+        assert "private diagnostic" not in str(caught.value)
+
+
+def test_attachment_link_uses_selected_file_and_live_base_permission_context() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert request.url.path == "/open-apis/drive/v1/medias/batch_get_tmp_download_url"
+        assert request.url.params.get_list("file_tokens") == ["box_resume"]
+        assert json.loads(request.url.params["extra"]) == {"bitablePerm": {
+            "tableId": "tbl_resume", "attachments": {"fld_resume": {"rec_resume": ["box_resume"]}},
+        }}
+        return _ok({"tmp_download_urls": [{"file_token": "box_resume", "tmp_download_url": "https://files.feishu.cn/selected.pdf"}]})
+
+    with FeishuClient("cli_test", "offline-fixture", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert client.bitable_attachment_url("box_resume", table_id="tbl_resume", field_id="fld_resume",
+                                             record_id="rec_resume") == "https://files.feishu.cn/selected.pdf"
+
+
+def test_send_text_targets_explicit_open_id_and_preserves_stable_uuid() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert request.method == "POST"
+        assert request.url.host == "open.feishu.cn"
+        assert request.url.path == "/open-apis/im/v1/messages"
+        assert dict(request.url.params) == {"receive_id_type": "open_id"}
+        assert request.headers["authorization"] == "Bearer tenant-test-token"
+        assert json.loads(request.content) == {
+            "receive_id": "ou_verified", "msg_type": "text",
+            "content": json.dumps({"text": "发现新招聘来信\n请到 Base 查看简历"}, ensure_ascii=False),
+            "uuid": "stable-mail-recipient-id",
+        }
+        return _ok({"message_id": "om_new_mail", "chat_id": "oc_private"})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        result = client.send_text_message("ou_verified", "发现新招聘来信\n请到 Base 查看简历", uuid="stable-mail-recipient-id")
+    assert result == {"message_id": "om_new_mail", "chat_id": "oc_private"}
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("file_name,data", [
+    ("../resume.pdf", b"pdf"), ("/tmp/resume.pdf", b"pdf"), ("C:\\resume.pdf", b"pdf"),
+    ("https://other.example/resume.pdf", b"pdf"), ("", b"pdf"), ("a" * 251, b"pdf"),
+    ("resume\r\n.pdf", b"pdf"), ("resume.pdf", b""), ("resume.pdf", b"x" * (20 * 1024 * 1024 + 1)),
+    ("resume.pdf", "/tmp/resume.pdf"),
+])
+def test_upload_rejects_paths_or_invalid_files_before_auth(file_name: str, data) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("非法附件不能发起网络请求")
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.upload_bitable_file(file_name, data)
+    assert caught.value.outcome_unknown is False
+
+
+def test_send_group_text_uses_chat_target_and_exact_mentions():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert dict(request.url.params) == {"receive_id_type": "chat_id"}
+        payload = json.loads(request.content)
+        assert payload["receive_id"] == "oc_recruitment" and payload["uuid"] == "source-event"
+        assert json.loads(payload["content"])["text"] == (
+            '<at user_id="ou_owner"></at> <at user_id="ou_fallback"></at>\n简历原件已保存')
+        return _ok({"message_id": "om_group", "chat_id": "oc_recruitment"})
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        result = client.send_group_text_message("oc_recruitment", "简历原件已保存",
+                                                  ["ou_owner", "ou_fallback", "ou_owner"], "source-event")
+    assert result["message_id"] == "om_group"
+
+
+def test_send_group_card_keeps_interactive_payload_and_stable_uuid():
+    card = {"schema": "2.0", "body": {"elements": [{"tag": "markdown", "content": "简历附件"}]}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert dict(request.url.params) == {"receive_id_type": "chat_id"}
+        payload = json.loads(request.content)
+        assert payload == {"receive_id": "oc_recruitment", "msg_type": "interactive",
+                           "content": json.dumps(card, ensure_ascii=False), "uuid": "source-card-event"}
+        return _ok({"message_id": "om_card", "chat_id": "oc_recruitment"})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        result = client.send_group_card_message("oc_recruitment", card, "source-card-event")
+    assert result["message_id"] == "om_card"
+
+
+@pytest.mark.parametrize("card", [{}, {"schema": "1.0", "body": {}},
+                                   {"schema": "2.0", "body": {"text": "x" * (30 * 1024)}}])
+def test_group_card_rejects_invalid_or_oversized_payload_before_auth(card):
+    def handler(request):
+        pytest.fail("无效卡片不能发起网络请求")
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError):
+            client.send_group_card_message("oc_recruitment", card, "source-card-event")
+
+
+@pytest.mark.parametrize("chat,mentions", [("ou_user", ["ou_owner"]), ("oc_group", []),
+                                           ("oc_group", ["all"]), ("oc_group", "ou_owner")])
+def test_group_notification_rejects_invalid_target_before_auth(chat, mentions):
+    def handler(request):
+        pytest.fail("无效群目标不能发送网络请求")
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError):
+            client.send_group_text_message(chat, "简历已保存", mentions, "source-event")
+
+
+@pytest.mark.parametrize("open_id,text,uuid", [
+    ("candidate@example.com", "新招聘来信", "stable"), ("oc_group", "新招聘来信", "stable"),
+    ("ou_", "新招聘来信", "stable"), ("ou_verified", "新招聘来信", ""),
+    ("ou_verified", "新招聘来信", "x" * 51), ("ou_verified", "新招聘来信", None),
+    ("ou_verified", "", "stable"), ("ou_verified", "x" * (150 * 1024), "stable"),
+])
+def test_send_requires_open_id_and_bounded_stable_uuid_before_auth(open_id, text, uuid) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("非法通知参数不能发起网络请求")
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.send_text_message(open_id, text, uuid=uuid)
+    assert caught.value.outcome_unknown is False
+
+
+@pytest.mark.parametrize("operation", ["upload", "send"])
+@pytest.mark.parametrize("failure", ["business", "network", "redirect"])
+def test_new_writes_keep_errors_safe_without_retries_or_redirects(operation, failure) -> None:
+    secret = "secret-test attachment-bytes private-message-text"
+    writes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        writes.append(request)
+        if failure == "network":
+            raise httpx.ReadTimeout(secret, request=request)
+        if failure == "redirect":
+            return httpx.Response(307, headers={"location": "https://other.example/collect"}, text=secret)
+        return httpx.Response(200, json={"code": 1061073, "msg": secret, "error": {"detail": secret}})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            if operation == "upload":
+                client.upload_bitable_file("resume.pdf", secret.encode())
+            else:
+                client.send_text_message("ou_verified", secret, uuid="stable")
+    assert len(writes) == 1
+    assert writes[0].url.host == "open.feishu.cn"
+    assert secret not in "".join(traceback.format_exception(caught.value))
+    assert caught.value.outcome_unknown is (failure == "network")
+    assert caught.value.code == (1061073 if failure == "business" else None)
+
+
+@pytest.mark.parametrize("code", [1061001, 1061006, 1061045])
+def test_upload_internal_timeout_or_error_keeps_unknown_outcome_without_retry(code) -> None:
+    writes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        writes.append(request)
+        return httpx.Response(200, json={"code": code, "msg": "internal service outcome"})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError) as caught:
+            client.upload_bitable_file("resume.pdf", b"original resume")
+    assert caught.value.code == code
+    assert caught.value.outcome_unknown is True
+    assert len(writes) == 1

@@ -1,0 +1,85 @@
+name: freeaihr-feishu
+
+services:
+  recruitment-redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    restart: unless-stopped
+    volumes:
+      - recruitment-state:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # HTTP 服务的 lifespan 持有定时与手动采集执行器，收件无需用户登录。
+  feishu-skills:
+    image: freeaihr-feishu-api:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.feishu-bot
+    command: ["python", "app/workers/feishu_skills.py"]
+    env_file: ${FEISHU_RUNTIME_ENV_FILE:?请指定飞书版服务配置文件}
+    environment:
+      FEISHU_REDIS_URL: redis://recruitment-redis:6379/3
+      FEISHU_LEGACY_REDIS_URL: ${FEISHU_LEGACY_REDIS_URL:-redis://shiguang-hr-redis-1:6379/0}
+      FEISHU_MAILBOX_CONFIG_DIR: /app/.feishu-mailboxes
+      FEISHU_TABLE_SCHEMA_PATH: /app/recruitment-table-schema.json
+    volumes:
+      - recruitment-mailboxes:/app/.feishu-mailboxes
+      - ../skills/shiguang-recruitment/references/table-schema.json:/app/recruitment-table-schema.json:ro
+    depends_on:
+      recruitment-redis:
+        condition: service_healthy
+    networks:
+      - default
+      - legacy
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 120s
+
+  feishu-bot:
+    image: freeaihr-feishu-api:local
+    command: ["python", "app/workers/feishu_bot.py"]
+    env_file: ${FEISHU_RUNTIME_ENV_FILE:?请指定飞书版服务配置文件}
+    environment:
+      FEISHU_REDIS_URL: redis://recruitment-redis:6379/3
+      FEISHU_LEGACY_REDIS_URL: ${FEISHU_LEGACY_REDIS_URL:-redis://shiguang-hr-redis-1:6379/0}
+      FEISHU_MAILBOX_CONFIG_DIR: /app/.feishu-mailboxes
+      FEISHU_TABLE_SCHEMA_PATH: /app/recruitment-table-schema.json
+      FEISHU_SKILLS_ENABLED: "true"
+    volumes:
+      - recruitment-mailboxes:/app/.feishu-mailboxes
+      - ../skills/shiguang-recruitment/references/table-schema.json:/app/recruitment-table-schema.json:ro
+    depends_on:
+      recruitment-redis:
+        condition: service_healthy
+    networks:
+      - default
+      - legacy
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 120s
+
+  frontend:
+    image: freeaihr-feishu-frontend:local
+    build:
+      context: ../frontend
+      dockerfile: ../deploy/Dockerfile.frontend
+      args:
+        VITE_RECRUITMENT_SOURCE: feishu
+    depends_on:
+      - feishu-skills
+    ports:
+      - "127.0.0.1:${PORT:-16688}:80"
+    restart: unless-stopped
+
+volumes:
+  recruitment-state:
+  recruitment-mailboxes:
+
+networks:
+  legacy:
+    external: true
+    name: shiguang-hr_default

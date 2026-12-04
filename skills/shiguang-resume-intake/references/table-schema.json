@@ -1,0 +1,1914 @@
+{
+  "schema_version": 2,
+  "observed_on": "2026-12-04",
+  "scope": "13张可访问业务表的字段名、类型、字段ID、关联目标及单选枚举由2026-12-04飞书官方API只读核对；业务键候选人、简历版本分别对应当前候选人、简历档案表。Offer、跟进与阶段记录当前表映射返回1254041，暂保留旧字段基线待重新核对。不含业务记录，运行时仍须校验真实字段与权限。",
+  "tables": {
+    "招聘成员与权限": [
+      {
+        "name": "迁移键",
+        "type": "文本",
+        "field_id": "fld616JdMT",
+        "api_type": 1
+      },
+      {
+        "name": "旧用户编号",
+        "type": "文本",
+        "field_id": "fldBiUS5OP",
+        "api_type": 1
+      },
+      {
+        "name": "旧登录邮箱",
+        "type": "文本",
+        "field_id": "fld6DdP2x9",
+        "api_type": 1
+      },
+      {
+        "name": "原系统角色",
+        "type": "文本",
+        "field_id": "fld4xZIWYC",
+        "api_type": 1
+      },
+      {
+        "name": "原系统状态",
+        "type": "文本",
+        "field_id": "fld7HI5wwE",
+        "api_type": 1
+      },
+      {
+        "name": "招聘联系人",
+        "type": "文本",
+        "field_id": "fld3NiWFCT",
+        "api_type": 1
+      },
+      {
+        "name": "招聘联系电话",
+        "type": "文本",
+        "field_id": "fld7cDSucO",
+        "api_type": 1
+      },
+      {
+        "name": "飞书人员",
+        "type": "人员",
+        "field_id": "fld3gBRvcH",
+        "api_type": 11
+      },
+      {
+        "name": "招聘角色",
+        "type": "单选",
+        "field_id": "fld2GueCKN",
+        "api_type": 3,
+        "options": [
+          "待授权",
+          "招聘助理",
+          "招聘专员",
+          "招聘负责人",
+          "面试官",
+          "管理层查看",
+          "招聘管理员"
+        ]
+      },
+      {
+        "name": "身份映射状态",
+        "type": "文本",
+        "field_id": "fld4pK6QDc",
+        "api_type": 1
+      },
+      {
+        "name": "启用",
+        "type": "复选框",
+        "field_id": "fld7nbBGgR",
+        "api_type": 7
+      },
+      {
+        "name": "企业标识",
+        "type": "文本",
+        "field_id": "fld1hjiP6l",
+        "api_type": 1
+      },
+      {
+        "name": "应用内用户标识",
+        "type": "文本",
+        "field_id": "fld75AmPE4",
+        "api_type": 1
+      },
+      {
+        "name": "所属部门",
+        "type": "文本",
+        "field_id": "fld4YSnJKG",
+        "api_type": 1
+      },
+      {
+        "name": "可见范围",
+        "type": "文本",
+        "field_id": "fld3ZwFxtD",
+        "api_type": 1
+      },
+      {
+        "name": "默认发件连接",
+        "type": "单向关联",
+        "field_id": "fld5NyA54r",
+        "api_type": 18,
+        "expected_target": "邮箱连接",
+        "multiple": false
+      }
+    ],
+    "邮箱连接": [
+      {
+        "name": "迁移键",
+        "type": "文本",
+        "field_id": "fld4m5Uklr",
+        "api_type": 1
+      },
+      {
+        "name": "用途",
+        "type": "单选",
+        "field_id": "fldDB4P9PS",
+        "api_type": 3,
+        "options": [
+          "收件",
+          "发件"
+        ]
+      },
+      {
+        "name": "邮箱地址",
+        "type": "文本",
+        "field_id": "fld2ABhyiX",
+        "api_type": 1
+      },
+      {
+        "name": "旧连接编号",
+        "type": "文本",
+        "field_id": "fld2FNhIyh",
+        "api_type": 1
+      },
+      {
+        "name": "旧用户编号",
+        "type": "文本",
+        "field_id": "fld13fZeEH",
+        "api_type": 1
+      },
+      {
+        "name": "旧用户联系邮箱",
+        "type": "文本",
+        "field_id": "fld1GnotMq",
+        "api_type": 1
+      },
+      {
+        "name": "旧用户关联语义",
+        "type": "文本",
+        "field_id": "fld3MnCnu6",
+        "api_type": 1
+      },
+      {
+        "name": "飞书所有人",
+        "type": "人员",
+        "field_id": "fld7p9nmA7",
+        "api_type": 11
+      },
+      {
+        "name": "归属确认状态",
+        "type": "文本",
+        "field_id": "fld1fSJKlj",
+        "api_type": 1
+      },
+      {
+        "name": "原系统启用",
+        "type": "文本",
+        "field_id": "fld4dBafV6",
+        "api_type": 1
+      },
+      {
+        "name": "迁入启用",
+        "type": "复选框",
+        "field_id": "fld5sKKbEJ",
+        "api_type": 7
+      },
+      {
+        "name": "原最近状态",
+        "type": "文本",
+        "field_id": "fld1LvPXCq",
+        "api_type": 1
+      },
+      {
+        "name": "连接状态",
+        "type": "文本",
+        "field_id": "fld5lc0vTN",
+        "api_type": 1
+      },
+      {
+        "name": "凭据保管位置",
+        "type": "文本",
+        "field_id": "fld2cOgybs",
+        "api_type": 1
+      },
+      {
+        "name": "凭据引用",
+        "type": "文本",
+        "field_id": "fldbhubH0Z",
+        "api_type": 1
+      },
+      {
+        "name": "旧配置更新时间",
+        "type": "文本",
+        "field_id": "fld4LW3rNK",
+        "api_type": 1
+      },
+      {
+        "name": "IMAP主机",
+        "type": "文本",
+        "field_id": "fld3pbem3H",
+        "api_type": 1
+      },
+      {
+        "name": "IMAP端口",
+        "type": "文本",
+        "field_id": "fld7bGZa4q",
+        "api_type": 1
+      },
+      {
+        "name": "IMAP加密方式",
+        "type": "文本",
+        "field_id": "fld3XuGQDg",
+        "api_type": 1
+      },
+      {
+        "name": "收件文件夹",
+        "type": "文本",
+        "field_id": "fld2ejGqji",
+        "api_type": 1
+      },
+      {
+        "name": "发件人筛选",
+        "type": "文本",
+        "field_id": "fld65TCdz4",
+        "api_type": 1
+      },
+      {
+        "name": "拉取起始日期",
+        "type": "文本",
+        "field_id": "fld1YIVKPd",
+        "api_type": 1
+      },
+      {
+        "name": "原最近同步时间",
+        "type": "文本",
+        "field_id": "fld4yCjoG5",
+        "api_type": 1
+      },
+      {
+        "name": "SMTP主机",
+        "type": "文本",
+        "field_id": "fld4AK40u6",
+        "api_type": 1
+      },
+      {
+        "name": "SMTP端口",
+        "type": "文本",
+        "field_id": "fld6R5mtae",
+        "api_type": 1
+      },
+      {
+        "name": "SMTP加密方式",
+        "type": "文本",
+        "field_id": "fld4u7S12W",
+        "api_type": 1
+      },
+      {
+        "name": "SMTP登录账号",
+        "type": "文本",
+        "field_id": "fld3OCdNrK",
+        "api_type": 1
+      },
+      {
+        "name": "发件名称",
+        "type": "文本",
+        "field_id": "fld6qS3Xrw",
+        "api_type": 1
+      },
+      {
+        "name": "原最近测试时间",
+        "type": "文本",
+        "field_id": "fld335Dp4D",
+        "api_type": 1
+      },
+      {
+        "name": "个人或共享类型",
+        "type": "文本",
+        "field_id": "fld5lwuoTt",
+        "api_type": 1
+      },
+      {
+        "name": "允许代理人员",
+        "type": "人员",
+        "field_id": "fld7Jrflcj",
+        "api_type": 11
+      },
+      {
+        "name": "邮箱提供方",
+        "type": "文本",
+        "field_id": "fld2HwMGVT",
+        "api_type": 1
+      },
+      {
+        "name": "默认同步集合",
+        "type": "文本",
+        "field_id": "fld1wqcNGT",
+        "api_type": 1
+      },
+      {
+        "name": "自动拉取设置",
+        "type": "文本",
+        "field_id": "fld6uGMIkx",
+        "api_type": 1
+      },
+      {
+        "name": "默认分配负责人",
+        "type": "人员",
+        "field_id": "fld6Ks1ExL",
+        "api_type": 11
+      },
+      {
+        "name": "最近任务",
+        "type": "单向关联",
+        "field_id": "fld3pq8eXH",
+        "api_type": 18,
+        "expected_target": "操作任务与发送记录",
+        "multiple": false
+      },
+      {
+        "name": "IMAP授权码密文",
+        "type": "文本",
+        "field_id": "fldaa3WRML",
+        "api_type": 1
+      },
+      {
+        "name": "拉取间隔秒数",
+        "type": "数字",
+        "field_id": "fld6ajnLez",
+        "api_type": 2
+      }
+    ],
+    "邮件模板": [
+      {
+        "name": "迁移键",
+        "type": "文本",
+        "field_id": "fldyDk7IDr",
+        "api_type": 1
+      },
+      {
+        "name": "用途编码",
+        "type": "文本",
+        "field_id": "fld3FVDGHn",
+        "api_type": 1
+      },
+      {
+        "name": "来源类型",
+        "type": "文本",
+        "field_id": "fldfnhYBHG",
+        "api_type": 1
+      },
+      {
+        "name": "来源用途编码",
+        "type": "文本",
+        "field_id": "fld2EbfvMK",
+        "api_type": 1
+      },
+      {
+        "name": "来源数据库编号",
+        "type": "文本",
+        "field_id": "fld3iVaSuh",
+        "api_type": 1
+      },
+      {
+        "name": "来源更新时间",
+        "type": "文本",
+        "field_id": "fldS1fcxqE",
+        "api_type": 1
+      },
+      {
+        "name": "原配置主题",
+        "type": "文本",
+        "field_id": "fld1Y6foHx",
+        "api_type": 1
+      },
+      {
+        "name": "实际发送主题",
+        "type": "文本",
+        "field_id": "fld67JljHs",
+        "api_type": 1
+      },
+      {
+        "name": "主题规则",
+        "type": "文本",
+        "field_id": "fld46SnI2Z",
+        "api_type": 1
+      },
+      {
+        "name": "正文纯文本",
+        "type": "文本",
+        "field_id": "fld5FWkfGI",
+        "api_type": 1
+      },
+      {
+        "name": "正文HTML",
+        "type": "文本",
+        "field_id": "fld4r2av8C",
+        "api_type": 1
+      },
+      {
+        "name": "允许变量",
+        "type": "文本",
+        "field_id": "fld5j0kfUp",
+        "api_type": 1
+      },
+      {
+        "name": "版本",
+        "type": "文本",
+        "field_id": "fld2yB27Us",
+        "api_type": 1
+      },
+      {
+        "name": "发布状态",
+        "type": "单选",
+        "field_id": "fld3MuwVjH",
+        "api_type": 3,
+        "options": [
+          "迁入待核对",
+          "草稿",
+          "已发布",
+          "停用"
+        ]
+      },
+      {
+        "name": "可发送",
+        "type": "复选框",
+        "field_id": "fld32lGhib",
+        "api_type": 7
+      },
+      {
+        "name": "启用建议",
+        "type": "文本",
+        "field_id": "fld4F8tdHn",
+        "api_type": 1
+      },
+      {
+        "name": "内容SHA256",
+        "type": "文本",
+        "field_id": "fld1p4ftr9",
+        "api_type": 1
+      },
+      {
+        "name": "模板名称",
+        "type": "文本",
+        "field_id": "fld74nj8Tu",
+        "api_type": 1
+      },
+      {
+        "name": "必填变量",
+        "type": "文本",
+        "field_id": "fld2kosbBI",
+        "api_type": 1
+      },
+      {
+        "name": "公司名称",
+        "type": "文本",
+        "field_id": "fld1jyFKMh",
+        "api_type": 1
+      },
+      {
+        "name": "通用附件",
+        "type": "附件",
+        "field_id": "fld7jLbsC7",
+        "api_type": 17
+      },
+      {
+        "name": "发布人",
+        "type": "人员",
+        "field_id": "fld21qSXIK",
+        "api_type": 11
+      },
+      {
+        "name": "发布时间",
+        "type": "日期",
+        "field_id": "fld21UmztS",
+        "api_type": 5
+      }
+    ],
+    "岗位库": [
+      {
+        "name": "岗位编号",
+        "type": "文本",
+        "field_id": "fld2QVthb1",
+        "api_type": 1
+      },
+      {
+        "name": "标准名称",
+        "type": "文本",
+        "field_id": "fld1EkDu9s",
+        "api_type": 1
+      },
+      {
+        "name": "岗位职责",
+        "type": "文本",
+        "field_id": "fld6jzhbfh",
+        "api_type": 1
+      },
+      {
+        "name": "岗位类别",
+        "type": "文本",
+        "field_id": "fld6KqveKl",
+        "api_type": 1
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld3oJIo7G",
+        "api_type": 3,
+        "options": [
+          "启用",
+          "归并",
+          "停用"
+        ]
+      },
+      {
+        "name": "建档来源",
+        "type": "文本",
+        "field_id": "fld63yIorF",
+        "api_type": 1
+      },
+      {
+        "name": "核实状态",
+        "type": "单选",
+        "field_id": "fld2YchAsw",
+        "api_type": 3,
+        "options": [
+          "自动创建／待核实",
+          "已核实",
+          "待确认归岗"
+        ]
+      },
+      {
+        "name": "归并目标",
+        "type": "单向关联",
+        "field_id": "fld6wz8T2C",
+        "api_type": 18,
+        "expected_target": "岗位库",
+        "multiple": false
+      },
+      {
+        "name": "负责人",
+        "type": "人员",
+        "field_id": "fld5NVUNmG",
+        "api_type": 11
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld576poar",
+        "api_type": 1001
+      },
+      {
+        "name": "更新时间",
+        "type": "更新时间",
+        "field_id": "fld4ZCC4st",
+        "api_type": 1002
+      }
+    ],
+    "招聘需求": [
+      {
+        "name": "需求编号",
+        "type": "文本",
+        "field_id": "fld6Utu8rX",
+        "api_type": 1
+      },
+      {
+        "name": "关联岗位",
+        "type": "单向关联",
+        "field_id": "fldWFfcFmw",
+        "api_type": 18,
+        "expected_target": "岗位库",
+        "multiple": true
+      },
+      {
+        "name": "部门",
+        "type": "文本",
+        "field_id": "fld7nYKKdl",
+        "api_type": 1
+      },
+      {
+        "name": "城市",
+        "type": "文本",
+        "field_id": "fld10cAPFL",
+        "api_type": 1
+      },
+      {
+        "name": "用工类型",
+        "type": "单选",
+        "field_id": "fld74UQeUE",
+        "api_type": 3,
+        "options": [
+          "社招",
+          "应届",
+          "实习"
+        ]
+      },
+      {
+        "name": "级别要求",
+        "type": "文本",
+        "field_id": "fld2MsAycB",
+        "api_type": 1
+      },
+      {
+        "name": "计划人数",
+        "type": "数字",
+        "field_id": "fldAOB9dB3",
+        "api_type": 2
+      },
+      {
+        "name": "需求人",
+        "type": "人员",
+        "field_id": "fld7hw3In5",
+        "api_type": 11
+      },
+      {
+        "name": "招聘负责人",
+        "type": "人员",
+        "field_id": "fld4VWrSj6",
+        "api_type": 11
+      },
+      {
+        "name": "开始日期",
+        "type": "日期",
+        "field_id": "fld1mlDvU7",
+        "api_type": 5
+      },
+      {
+        "name": "截止日期",
+        "type": "日期",
+        "field_id": "fld5OHuyhs",
+        "api_type": 5
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld4yh14V4",
+        "api_type": 3,
+        "options": [
+          "草稿",
+          "进行中",
+          "暂停",
+          "完成",
+          "关闭"
+        ]
+      },
+      {
+        "name": "薪资范围",
+        "type": "文本",
+        "field_id": "fldJOSDbKY",
+        "api_type": 1
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld5L2Y2hS",
+        "api_type": 1001
+      },
+      {
+        "name": "更新时间",
+        "type": "更新时间",
+        "field_id": "fld78jVuy4",
+        "api_type": 1002
+      },
+      {
+        "name": "招聘群",
+        "type": "群组",
+        "field_id": "fld1VYgoEl",
+        "api_type": 23
+      },
+      {
+        "name": "简历审核人",
+        "type": "人员",
+        "field_id": "fldJoJehLt",
+        "api_type": 11
+      },
+      {
+        "name": "约面负责人",
+        "type": "人员",
+        "field_id": "fldWAf3Dyv",
+        "api_type": 11
+      },
+      {
+        "name": "默认面试官",
+        "type": "人员",
+        "field_id": "fldybqAZ8j",
+        "api_type": 11
+      },
+      {
+        "name": "招聘岗位",
+        "type": "公式",
+        "field_id": "fld6v0kAGw",
+        "api_type": 20
+      },
+      {
+        "name": "应聘人数",
+        "type": "公式",
+        "field_id": "fldruwITPY",
+        "api_type": 20
+      }
+    ],
+    "渠道岗位映射": [
+      {
+        "name": "映射编号",
+        "type": "文本",
+        "field_id": "fld6C8ptuF",
+        "api_type": 1
+      },
+      {
+        "name": "渠道",
+        "type": "文本",
+        "field_id": "fld6f4EN9i",
+        "api_type": 1
+      },
+      {
+        "name": "招聘账号或邮箱范围",
+        "type": "文本",
+        "field_id": "fld6rTMlJW",
+        "api_type": 1
+      },
+      {
+        "name": "来源职位ID",
+        "type": "文本",
+        "field_id": "fld6LFqGf2",
+        "api_type": 1
+      },
+      {
+        "name": "原始职位名",
+        "type": "文本",
+        "field_id": "fldyoILHXS",
+        "api_type": 1
+      },
+      {
+        "name": "适用城市",
+        "type": "文本",
+        "field_id": "fld4PCGD9c",
+        "api_type": 1
+      },
+      {
+        "name": "适用部门",
+        "type": "文本",
+        "field_id": "fld3ptOLq6",
+        "api_type": 1
+      },
+      {
+        "name": "用工条件",
+        "type": "文本",
+        "field_id": "fld3Gq67SM",
+        "api_type": 1
+      },
+      {
+        "name": "关联岗位",
+        "type": "单向关联",
+        "field_id": "fld56pquZ2",
+        "api_type": 18,
+        "expected_target": "岗位库",
+        "multiple": false
+      },
+      {
+        "name": "关联需求",
+        "type": "单向关联",
+        "field_id": "fld8CTVCQn",
+        "api_type": 18,
+        "expected_target": "招聘需求",
+        "multiple": false
+      },
+      {
+        "name": "匹配依据",
+        "type": "文本",
+        "field_id": "fld7LFVCjl",
+        "api_type": 1
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld4CoDFuh",
+        "api_type": 3,
+        "options": [
+          "自动待核实",
+          "已确认",
+          "冲突待确认",
+          "停用"
+        ]
+      },
+      {
+        "name": "确认人",
+        "type": "人员",
+        "field_id": "fld7wKcAuv",
+        "api_type": 11
+      },
+      {
+        "name": "确认时间",
+        "type": "日期",
+        "field_id": "fld58mKaUm",
+        "api_type": 5
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld5xWhaEn",
+        "api_type": 1001
+      }
+    ],
+    "候选人": [
+      {
+        "name": "姓名",
+        "type": "文本",
+        "field_id": "fldAdgSL0d",
+        "api_type": 1
+      },
+      {
+        "name": "候选人编号",
+        "type": "文本",
+        "field_id": "fldGrdA6K1",
+        "api_type": 1
+      },
+      {
+        "name": "手机号",
+        "type": "文本",
+        "field_id": "fldbpkJNon",
+        "api_type": 1
+      },
+      {
+        "name": "邮箱",
+        "type": "文本",
+        "field_id": "fldp32vek0",
+        "api_type": 1
+      },
+      {
+        "name": "城市",
+        "type": "文本",
+        "field_id": "fldeQTLQRE",
+        "api_type": 1
+      },
+      {
+        "name": "工作经历摘要",
+        "type": "文本",
+        "field_id": "fldJGKDOs3",
+        "api_type": 1
+      },
+      {
+        "name": "技能",
+        "type": "文本",
+        "field_id": "fld9JfdcM8",
+        "api_type": 1
+      },
+      {
+        "name": "标签",
+        "type": "文本",
+        "field_id": "fld9VJyH5E",
+        "api_type": 1
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld1uf5fKS",
+        "api_type": 3,
+        "options": [
+          "有效",
+          "归档",
+          "待核对身份"
+        ]
+      },
+      {
+        "name": "可访问人员",
+        "type": "人员",
+        "field_id": "fld0NVilTf",
+        "api_type": 11
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fldiHVUiUF",
+        "api_type": 1001
+      },
+      {
+        "name": "更新时间",
+        "type": "更新时间",
+        "field_id": "fldf1kkDTM",
+        "api_type": 1002
+      }
+    ],
+    "简历版本": [
+      {
+        "name": "原始文件名",
+        "type": "文本",
+        "field_id": "fldy75PPb8",
+        "api_type": 1
+      },
+      {
+        "name": "解析状态",
+        "type": "单选",
+        "field_id": "fld9vZbfsD",
+        "api_type": 3,
+        "options": [
+          "待解析",
+          "解析中",
+          "已解析",
+          "失败待重试"
+        ]
+      },
+      {
+        "name": "版本时间",
+        "type": "日期",
+        "field_id": "fldnMCMxdT",
+        "api_type": 5
+      },
+      {
+        "name": "简历附件",
+        "type": "附件",
+        "field_id": "fldLMi8N6s",
+        "api_type": 17
+      },
+      {
+        "name": "简历编号",
+        "type": "文本",
+        "field_id": "fldWG2qazd",
+        "api_type": 1
+      },
+      {
+        "name": "内容SHA256",
+        "type": "文本",
+        "field_id": "flde9XTUNA",
+        "api_type": 1
+      },
+      {
+        "name": "结构化经历与技能",
+        "type": "文本",
+        "field_id": "fldyJGXsgo",
+        "api_type": 1
+      },
+      {
+        "name": "解析文本",
+        "type": "文本",
+        "field_id": "fldfiviDJi",
+        "api_type": 1
+      },
+      {
+        "name": "关联候选人",
+        "type": "单向关联",
+        "field_id": "fldcJjC3fW",
+        "api_type": 18,
+        "expected_target": "候选人",
+        "multiple": false
+      },
+      {
+        "name": "可访问人员",
+        "type": "人员",
+        "field_id": "fldgwWf0Hk",
+        "api_type": 11
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fldoyGP7DD",
+        "api_type": 1001
+      }
+    ],
+    "投递来源": [
+      {
+        "name": "来源编号",
+        "type": "文本",
+        "field_id": "fld2b4xK19",
+        "api_type": 1
+      },
+      {
+        "name": "关联简历",
+        "type": "单向关联",
+        "field_id": "fld59nb08O",
+        "api_type": 18,
+        "expected_target": "简历版本",
+        "multiple": false
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fldpk1N6S2",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": false
+      },
+      {
+        "name": "邮箱连接",
+        "type": "单向关联",
+        "field_id": "fld1TmqsOg",
+        "api_type": 18,
+        "expected_target": "邮箱连接",
+        "multiple": false
+      },
+      {
+        "name": "邮箱所有人快照",
+        "type": "文本",
+        "field_id": "fldCz5D0ra",
+        "api_type": 1
+      },
+      {
+        "name": "触发人",
+        "type": "人员",
+        "field_id": "fld6V45emG",
+        "api_type": 11
+      },
+      {
+        "name": "渠道",
+        "type": "文本",
+        "field_id": "fld6CTKpMA",
+        "api_type": 1
+      },
+      {
+        "name": "原始职位名",
+        "type": "文本",
+        "field_id": "fld5grFKFS",
+        "api_type": 1
+      },
+      {
+        "name": "来源职位ID",
+        "type": "文本",
+        "field_id": "fld5G8lkUN",
+        "api_type": 1
+      },
+      {
+        "name": "邮件标识",
+        "type": "文本",
+        "field_id": "fldGpDmZkJ",
+        "api_type": 1
+      },
+      {
+        "name": "附件标识",
+        "type": "文本",
+        "field_id": "fld6WBr4W3",
+        "api_type": 1
+      },
+      {
+        "name": "接收时间",
+        "type": "日期",
+        "field_id": "fld69sMXNS",
+        "api_type": 5
+      },
+      {
+        "name": "首次导入时间",
+        "type": "日期",
+        "field_id": "fldlvovPwW",
+        "api_type": 5
+      },
+      {
+        "name": "归岗依据",
+        "type": "文本",
+        "field_id": "fldU8BF2Nq",
+        "api_type": 1
+      },
+      {
+        "name": "导入任务",
+        "type": "单向关联",
+        "field_id": "fld6qWORpn",
+        "api_type": 18,
+        "expected_target": "操作任务与发送记录",
+        "multiple": false
+      },
+      {
+        "name": "处理状态",
+        "type": "单选",
+        "field_id": "fld6UIuo8h",
+        "api_type": 3,
+        "options": [
+          "待处理",
+          "已导入",
+          "待确认归岗",
+          "失败待重试"
+        ]
+      },
+      {
+        "name": "候选人姓名",
+        "type": "公式",
+        "field_id": "fldSHouWFt",
+        "api_type": 20
+      },
+      {
+        "name": "收件邮箱",
+        "type": "公式",
+        "field_id": "fldWpkZBvR",
+        "api_type": 20
+      },
+      {
+        "name": "邮箱负责人",
+        "type": "公式",
+        "field_id": "flddjmWQ1m",
+        "api_type": 20
+      },
+      {
+        "name": "简历附件",
+        "type": "公式",
+        "field_id": "fldFihfZSr",
+        "api_type": 20
+      },
+      {
+        "name": "简历名称",
+        "type": "公式",
+        "field_id": "fldMlMxfiz",
+        "api_type": 20
+      }
+    ],
+    "应聘记录": [
+      {
+        "name": "应聘编号",
+        "type": "文本",
+        "field_id": "fld3wdMNcV",
+        "api_type": 1
+      },
+      {
+        "name": "候选人姓名",
+        "type": "公式",
+        "field_id": "fldgiE1laN",
+        "api_type": 20
+      },
+      {
+        "name": "招聘岗位",
+        "type": "公式",
+        "field_id": "fldgcxApQR",
+        "api_type": 20
+      },
+      {
+        "name": "候选人",
+        "type": "单向关联",
+        "field_id": "fld6XchagD",
+        "api_type": 18,
+        "expected_target": "候选人",
+        "multiple": false
+      },
+      {
+        "name": "岗位",
+        "type": "单向关联",
+        "field_id": "fld2mwAUih",
+        "api_type": 18,
+        "expected_target": "岗位库",
+        "multiple": false
+      },
+      {
+        "name": "招聘需求",
+        "type": "单向关联",
+        "field_id": "fld7pvprSe",
+        "api_type": 18,
+        "expected_target": "招聘需求",
+        "multiple": false
+      },
+      {
+        "name": "当前简历",
+        "type": "单向关联",
+        "field_id": "fld1P8bYts",
+        "api_type": 18,
+        "expected_target": "简历版本",
+        "multiple": false
+      },
+      {
+        "name": "招聘负责人",
+        "type": "人员",
+        "field_id": "fld5uyNdu6",
+        "api_type": 11
+      },
+      {
+        "name": "协作人",
+        "type": "人员",
+        "field_id": "fld4BDWgah",
+        "api_type": 11
+      },
+      {
+        "name": "阶段",
+        "type": "单选",
+        "field_id": "fld4H60anM",
+        "api_type": 3,
+        "options": [
+          "待联系",
+          "已联系",
+          "待面试",
+          "面试中",
+          "待决策",
+          "Offer",
+          "待入职",
+          "已入职",
+          "不合适",
+          "候选人放弃",
+          "暂缓"
+        ]
+      },
+      {
+        "name": "阶段更新时间",
+        "type": "日期",
+        "field_id": "fld6mWGtlb",
+        "api_type": 5
+      },
+      {
+        "name": "流程状态",
+        "type": "单选",
+        "field_id": "fld7M8POEQ",
+        "api_type": 3,
+        "options": [
+          "进行中",
+          "储备",
+          "暂缓",
+          "已结束"
+        ]
+      },
+      {
+        "name": "最近跟进",
+        "type": "文本",
+        "field_id": "fld5O2xjD0",
+        "api_type": 1
+      },
+      {
+        "name": "下次跟进时间",
+        "type": "日期",
+        "field_id": "fld1KifWI9",
+        "api_type": 5
+      },
+      {
+        "name": "可访问人员",
+        "type": "人员",
+        "field_id": "fld2YUYgdc",
+        "api_type": 11
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld5DmZkyX",
+        "api_type": 1001
+      },
+      {
+        "name": "更新时间",
+        "type": "更新时间",
+        "field_id": "fld7dDORTW",
+        "api_type": 1002
+      },
+      {
+        "name": "简历附件",
+        "type": "公式",
+        "field_id": "fld6QLT4Mn",
+        "api_type": 20
+      }
+    ],
+    "面试记录": [
+      {
+        "name": "面试编号",
+        "type": "文本",
+        "field_id": "fld7I9wY75",
+        "api_type": 1
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fld3rsQ0Bj",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": false
+      },
+      {
+        "name": "轮次",
+        "type": "文本",
+        "field_id": "fld4scXQWQ",
+        "api_type": 1
+      },
+      {
+        "name": "面试方式",
+        "type": "单选",
+        "field_id": "fld4B5kmBE",
+        "api_type": 3,
+        "options": [
+          "线上",
+          "线下",
+          "电话"
+        ]
+      },
+      {
+        "name": "开始时间",
+        "type": "日期",
+        "field_id": "fld2gV80Gz",
+        "api_type": 5
+      },
+      {
+        "name": "结束时间",
+        "type": "日期",
+        "field_id": "fld5JW3bBX",
+        "api_type": 5
+      },
+      {
+        "name": "时区",
+        "type": "文本",
+        "field_id": "fld1kGElD1",
+        "api_type": 1
+      },
+      {
+        "name": "面试官",
+        "type": "人员",
+        "field_id": "fld1CSrAya",
+        "api_type": 11
+      },
+      {
+        "name": "地点或会议链接",
+        "type": "文本",
+        "field_id": "fld3x5hEki",
+        "api_type": 1
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld1O4b63d",
+        "api_type": 3,
+        "options": [
+          "待安排",
+          "已安排",
+          "已完成",
+          "已取消",
+          "候选人未到"
+        ]
+      },
+      {
+        "name": "评价",
+        "type": "文本",
+        "field_id": "fld2CNDA61",
+        "api_type": 1
+      },
+      {
+        "name": "结果",
+        "type": "单选",
+        "field_id": "fld6qvfiWR",
+        "api_type": 3,
+        "options": [
+          "待反馈",
+          "通过",
+          "不通过",
+          "待决策"
+        ]
+      },
+      {
+        "name": "日程状态",
+        "type": "单选",
+        "field_id": "fldqNkMjpp",
+        "api_type": 3,
+        "options": [
+          "未创建",
+          "待创建",
+          "已创建",
+          "已取消",
+          "创建失败"
+        ]
+      },
+      {
+        "name": "外部日程引用",
+        "type": "文本",
+        "field_id": "fld1cU3ZUu",
+        "api_type": 1
+      },
+      {
+        "name": "通知任务",
+        "type": "单向关联",
+        "field_id": "fld4vkl03Q",
+        "api_type": 18,
+        "expected_target": "操作任务与发送记录",
+        "multiple": false
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld35aAVYF",
+        "api_type": 1001
+      },
+      {
+        "name": "候选人姓名",
+        "type": "公式",
+        "field_id": "fldsSiMQIs",
+        "api_type": 20
+      },
+      {
+        "name": "招聘岗位",
+        "type": "公式",
+        "field_id": "fldR665a89",
+        "api_type": 20
+      },
+      {
+        "name": "面试确认",
+        "type": "单选",
+        "field_id": "fldYjj2cmp",
+        "api_type": 3,
+        "options": [
+          "未确认",
+          "确认参加",
+          "不参加"
+        ]
+      }
+    ],
+    "Offer": [
+      {
+        "name": "Offer编号",
+        "type": "文本",
+        "field_id": "fld2h2nvne",
+        "api_type": 1
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fld1Tsvmxf",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": false
+      },
+      {
+        "name": "模板版本",
+        "type": "单向关联",
+        "field_id": "fld1Grgqfk",
+        "api_type": 18,
+        "expected_target": "邮件模板",
+        "multiple": false
+      },
+      {
+        "name": "类型",
+        "type": "单选",
+        "field_id": "fld17nWWYs",
+        "api_type": 3,
+        "options": [
+          "社招",
+          "应届",
+          "实习"
+        ]
+      },
+      {
+        "name": "薪资或补贴",
+        "type": "文本",
+        "field_id": "fld5as5KE7",
+        "api_type": 1
+      },
+      {
+        "name": "入职日期",
+        "type": "日期",
+        "field_id": "fld7mSC8Jv",
+        "api_type": 5
+      },
+      {
+        "name": "试用信息",
+        "type": "文本",
+        "field_id": "fldLqsnzFU",
+        "api_type": 1
+      },
+      {
+        "name": "工作地点",
+        "type": "文本",
+        "field_id": "fld3ZdMPSW",
+        "api_type": 1
+      },
+      {
+        "name": "专属附件",
+        "type": "附件",
+        "field_id": "fld41bgN5L",
+        "api_type": 17
+      },
+      {
+        "name": "审核状态",
+        "type": "单选",
+        "field_id": "fld7MAx3tS",
+        "api_type": 3,
+        "options": [
+          "草稿",
+          "待审核",
+          "已通过",
+          "已拒绝",
+          "需修改"
+        ]
+      },
+      {
+        "name": "审核人",
+        "type": "人员",
+        "field_id": "fld5kjjUuc",
+        "api_type": 11
+      },
+      {
+        "name": "发送任务",
+        "type": "单向关联",
+        "field_id": "fld7okAQiJ",
+        "api_type": 18,
+        "expected_target": "操作任务与发送记录",
+        "multiple": false
+      },
+      {
+        "name": "发送状态",
+        "type": "单选",
+        "field_id": "fld6QLyS2k",
+        "api_type": 3,
+        "options": [
+          "未发送",
+          "待发送",
+          "发送中",
+          "已发送",
+          "发送失败",
+          "结果待核对"
+        ]
+      },
+      {
+        "name": "候选人回应",
+        "type": "单选",
+        "field_id": "fld5i4jN6p",
+        "api_type": 3,
+        "options": [
+          "未回应",
+          "已接受",
+          "已拒绝",
+          "待沟通"
+        ]
+      },
+      {
+        "name": "回应证据",
+        "type": "文本",
+        "field_id": "fld3EOMGdF",
+        "api_type": 1
+      },
+      {
+        "name": "回应时间",
+        "type": "日期",
+        "field_id": "fld4rwUdR6",
+        "api_type": 5
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fld69cnma6",
+        "api_type": 1001
+      }
+    ],
+    "跟进与阶段记录": [
+      {
+        "name": "记录编号",
+        "type": "文本",
+        "field_id": "fld1sPP7j1",
+        "api_type": 1
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fld5lj3Ug1",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": false
+      },
+      {
+        "name": "类型",
+        "type": "单选",
+        "field_id": "fld3Jo8mKq",
+        "api_type": 3,
+        "options": [
+          "跟进",
+          "备注",
+          "阶段变化"
+        ]
+      },
+      {
+        "name": "内容",
+        "type": "文本",
+        "field_id": "fld4ehYBzk",
+        "api_type": 1
+      },
+      {
+        "name": "操作人",
+        "type": "人员",
+        "field_id": "fld1YvXTA2",
+        "api_type": 11
+      },
+      {
+        "name": "发生时间",
+        "type": "日期",
+        "field_id": "fld3ipMxEH",
+        "api_type": 5
+      },
+      {
+        "name": "变更前阶段",
+        "type": "文本",
+        "field_id": "fld2kJNhva",
+        "api_type": 1
+      },
+      {
+        "name": "变更后阶段",
+        "type": "文本",
+        "field_id": "fld3g9yl6u",
+        "api_type": 1
+      },
+      {
+        "name": "下次跟进时间",
+        "type": "日期",
+        "field_id": "fld8m2YMsr",
+        "api_type": 5
+      }
+    ],
+    "操作任务与发送记录": [
+      {
+        "name": "操作编号",
+        "type": "文本",
+        "field_id": "fld6xeTU3t",
+        "api_type": 1
+      },
+      {
+        "name": "操作类型",
+        "type": "文本",
+        "field_id": "fld3mGbsK0",
+        "api_type": 1
+      },
+      {
+        "name": "触发人",
+        "type": "人员",
+        "field_id": "fld5PatyPA",
+        "api_type": 11
+      },
+      {
+        "name": "实际执行身份",
+        "type": "文本",
+        "field_id": "fld5g8YGvS",
+        "api_type": 1
+      },
+      {
+        "name": "邮箱所有人",
+        "type": "人员",
+        "field_id": "fld5A6pRE2",
+        "api_type": 11
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fldyB4eL3b",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": false
+      },
+      {
+        "name": "关联Offer",
+        "type": "单向关联",
+        "field_id": "fld1gpk01Y",
+        "api_type": 18,
+        "expected_target": "Offer",
+        "multiple": false
+      },
+      {
+        "name": "开始时间",
+        "type": "日期",
+        "field_id": "fld1eMD7wS",
+        "api_type": 5
+      },
+      {
+        "name": "结束时间",
+        "type": "日期",
+        "field_id": "fld52i4aCH",
+        "api_type": 5
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld2xg37AS",
+        "api_type": 3,
+        "options": [
+          "待执行",
+          "执行中",
+          "成功",
+          "部分失败",
+          "失败",
+          "结果待核对",
+          "已取消"
+        ]
+      },
+      {
+        "name": "成功数量",
+        "type": "数字",
+        "field_id": "fld1aCYaFs",
+        "api_type": 2
+      },
+      {
+        "name": "失败数量",
+        "type": "数字",
+        "field_id": "fld46zPtI3",
+        "api_type": 2
+      },
+      {
+        "name": "错误摘要",
+        "type": "文本",
+        "field_id": "fld6VbP9nH",
+        "api_type": 1
+      },
+      {
+        "name": "重试信息",
+        "type": "文本",
+        "field_id": "fld6jZ5GDb",
+        "api_type": 1
+      },
+      {
+        "name": "发件连接",
+        "type": "单向关联",
+        "field_id": "fld2ta7aSW",
+        "api_type": 18,
+        "expected_target": "邮箱连接",
+        "multiple": false
+      },
+      {
+        "name": "收件人",
+        "type": "文本",
+        "field_id": "fld3FM5zlh",
+        "api_type": 1
+      },
+      {
+        "name": "模板版本",
+        "type": "单向关联",
+        "field_id": "fld1Wg0bK3",
+        "api_type": 18,
+        "expected_target": "邮件模板",
+        "multiple": false
+      },
+      {
+        "name": "冻结主题",
+        "type": "文本",
+        "field_id": "fld5YFrqMt",
+        "api_type": 1
+      },
+      {
+        "name": "冻结正文",
+        "type": "文本",
+        "field_id": "fld2RsdC0m",
+        "api_type": 1
+      },
+      {
+        "name": "冻结附件",
+        "type": "附件",
+        "field_id": "fld5Yf6dBl",
+        "api_type": 17
+      },
+      {
+        "name": "外部结果标识",
+        "type": "文本",
+        "field_id": "fld4lVed5R",
+        "api_type": 1
+      },
+      {
+        "name": "幂等键",
+        "type": "文本",
+        "field_id": "fld3VfLCMw",
+        "api_type": 1
+      }
+    ],
+    "招聘待办": [
+      {
+        "name": "任务编号",
+        "type": "文本",
+        "field_id": "fldYOAWKtt",
+        "api_type": 1
+      },
+      {
+        "name": "任务标题",
+        "type": "文本",
+        "field_id": "fldi5qMkBx",
+        "api_type": 1
+      },
+      {
+        "name": "任务类型",
+        "type": "单选",
+        "field_id": "fldYkQXwAz",
+        "api_type": 3,
+        "options": [
+          "简历初筛",
+          "约面联系",
+          "面试反馈",
+          "归岗确认"
+        ]
+      },
+      {
+        "name": "状态",
+        "type": "单选",
+        "field_id": "fld83luaxl",
+        "api_type": 3,
+        "options": [
+          "待分配",
+          "待处理",
+          "处理中",
+          "已完成",
+          "已取消"
+        ]
+      },
+      {
+        "name": "处理人",
+        "type": "人员",
+        "field_id": "fld0EtqZIm",
+        "api_type": 11
+      },
+      {
+        "name": "关联应聘",
+        "type": "单向关联",
+        "field_id": "fldUkXnQCW",
+        "api_type": 18,
+        "expected_target": "应聘记录",
+        "multiple": true
+      },
+      {
+        "name": "截止时间",
+        "type": "日期",
+        "field_id": "fldOUtVUDQ",
+        "api_type": 5
+      },
+      {
+        "name": "处理结果",
+        "type": "文本",
+        "field_id": "fldjpkB6P6",
+        "api_type": 1
+      },
+      {
+        "name": "结果说明",
+        "type": "文本",
+        "field_id": "fldeYkHfmS",
+        "api_type": 1
+      },
+      {
+        "name": "通知卡片标识",
+        "type": "文本",
+        "field_id": "fldwi1oJdW",
+        "api_type": 1
+      },
+      {
+        "name": "幂等键",
+        "type": "文本",
+        "field_id": "fldfrC6rht",
+        "api_type": 1
+      },
+      {
+        "name": "完成时间",
+        "type": "日期",
+        "field_id": "fldevuR9JE",
+        "api_type": 5
+      },
+      {
+        "name": "最近催办时间",
+        "type": "日期",
+        "field_id": "fld4sYNtOm",
+        "api_type": 5
+      },
+      {
+        "name": "下一次催办时间",
+        "type": "日期",
+        "field_id": "fldLRRXPzP",
+        "api_type": 5
+      },
+      {
+        "name": "任务版本",
+        "type": "数字",
+        "field_id": "fldKjcaJsW",
+        "api_type": 2
+      },
+      {
+        "name": "催办次数",
+        "type": "数字",
+        "field_id": "fldkzjW1R4",
+        "api_type": 2
+      },
+      {
+        "name": "关联面试",
+        "type": "单向关联",
+        "field_id": "fldsftx5iC",
+        "api_type": 18,
+        "expected_target": "面试记录",
+        "multiple": false
+      },
+      {
+        "name": "前置任务",
+        "type": "单向关联",
+        "field_id": "fldSD6ct97",
+        "api_type": 18,
+        "expected_target": "招聘待办",
+        "multiple": false
+      },
+      {
+        "name": "创建时间",
+        "type": "创建时间",
+        "field_id": "fldoI4OoVv",
+        "api_type": 1001
+      },
+      {
+        "name": "更新时间",
+        "type": "更新时间",
+        "field_id": "fldvgp183p",
+        "api_type": 1002
+      },
+      {
+        "name": "关联来源",
+        "type": "单向关联",
+        "field_id": "fldxFSmMK2",
+        "api_type": 18,
+        "expected_target": "投递来源",
+        "multiple": false
+      },
+      {
+        "name": "父记录 5",
+        "type": "单向关联",
+        "field_id": "fldPj16bHc",
+        "api_type": 18,
+        "expected_target": "招聘待办",
+        "multiple": false,
+        "note": "页面自动生成的父记录关联；首版执行端不读取或写入。"
+      }
+    ]
+  }
+}

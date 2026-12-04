@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import logging
+import ssl as tls
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from imap_tools import AND, MailBox, MailBoxUnencrypted
 
@@ -77,6 +79,8 @@ class AttachmentFetchResult:
     bundles: list[AttachmentBundle]
     last_uid: int
     uid_validity: str | None
+    # 首次补拉冻结邮箱当前水位，区分历史补拉与之后到达的新 UID。
+    current_max_uid: int = 0
 
 
 _IMAP_ID_ARGS = (
@@ -123,7 +127,8 @@ def _open_mailbox(
 ):
     cls = MailBox if ssl else MailBoxUnencrypted
     try:
-        mb = cls(host, port=port, timeout=timeout)
+        options = {"ssl_context": tls.create_default_context()} if ssl else {}
+        mb = cls(host, port=port, timeout=timeout, **options)
         # 禁止 login 自动 SELECT，网易邮箱必须先上报客户端 ID 才能打开文件夹。
         mb.login(email, password, initial_folder=None)
     except Exception as e:  # noqa: BLE001 — imap_tools 抛多种异常
@@ -150,15 +155,18 @@ def fetch_resume_attachments(
     password: str,
     folder: str = "INBOX",
     since: datetime | None = None,
+    until: datetime | None = None,
     sender_allowlist: list[str] | None = None,
     timeout: int | None = None,
     last_uid: int | None = None,
     cursor_uid_validity: str | None = None,
+    max_messages: int = _MAX_MESSAGES,
 ) -> AttachmentFetchResult:
     """按 IMAP UID 增量拉取简历附件。
 
-    有有效游标时只下载 UID 更大的新邮件；首次同步或 UIDVALIDITY 变化时，
-    按 ``since`` 日期扫描，``since=None`` 表示不设日期限制。
+    按日期范围与 UID 游标的交集下载，调整起始日期后也约束后续增量收件。
+    ``since=None`` 表示不设日期下界。
+    ``until`` 是排他的日期上界；单日试拉传当天 since 和次日 until，不改变常驻起始日期。
     """
     mb = _open_mailbox(
         host=host,
@@ -187,21 +195,35 @@ def fetch_resume_attachments(
             and cursor_uid_validity == uid_validity
         )
 
-        if cursor_valid:
+        if since is not None or until is not None:
+            date_filter = {}
+            if until is not None:
+                date_filter["date_lt"] = until.date()
+            if since is not None:
+                date_filter["date_gte"] = since.date()
+            # 腾讯企业邮箱会忽略带最外层括号的日期组合；保留库的日期编码，只去这一层。
+            date_uids = mb.uids(str(AND(**date_filter))[1:-1])
+            # 已有游标继续去重，同时按当前配置起始日期过滤历史补拉范围。
+            candidate_uids = [str(uid) for uid in date_uids
+                              if not cursor_valid or int(uid) > last_uid]
+        elif cursor_valid:
             candidate_uids = [uid for uid in all_uids if int(uid) > last_uid]
         else:
-            candidate_uids = list(
-                mb.uids(AND(date_gte=since.date())) if since else mb.uids("ALL")
-            )
+            candidate_uids = all_uids
 
         candidate_uids = sorted(set(candidate_uids), key=int)
-        selected_uids = candidate_uids[:_MAX_MESSAGES]
-        if len(candidate_uids) > _MAX_MESSAGES:
-            logger.warning("IMAP 新邮件超过 %d 封，本轮截断", _MAX_MESSAGES)
+        limit = max(1, min(max_messages, _MAX_MESSAGES))
+        selected_uids = candidate_uids[:limit]
+        if len(candidate_uids) > limit:
+            logger.info("IMAP 本轮处理 %d 封邮件，其余保留后续增量拉取", limit)
 
-        if cursor_valid:
+        if until is not None:
+            # 限定日期未覆盖邮箱末尾，不得把日期范围外的来信记成已处理。
+            next_uid = max([last_uid if cursor_valid else 0,
+                            *(int(uid) for uid in selected_uids)])
+        elif cursor_valid:
             next_uid = max([last_uid, *(int(uid) for uid in selected_uids)])
-        elif len(candidate_uids) > _MAX_MESSAGES:
+        elif len(candidate_uids) > limit:
             next_uid = max(int(uid) for uid in selected_uids)
         else:
             # 补偿扫描已覆盖时间窗内全部邮件，可直接追到当前邮箱末尾。
@@ -213,7 +235,20 @@ def fetch_resume_attachments(
             if selected_uids
             else ()
         )
+        date_boundary = since if since is not None else until
+        date_zone = (date_boundary.tzinfo if date_boundary is not None else None) or ZoneInfo("Asia/Shanghai")
         for msg in messages:
+            received_at = msg.date
+            if since is not None or until is not None:
+                # 邮箱可能忽略 SEARCH 日期条件，入库前按配置时区复核邮件日期，防止旧简历重入。
+                if not isinstance(received_at, datetime):
+                    logger.warning("邮件 %s 缺少有效日期，未纳入限定日期的简历采集", msg.uid)
+                    continue
+                dated = received_at if received_at.tzinfo is not None else received_at.replace(tzinfo=UTC)
+                received_day = dated.astimezone(date_zone).date()
+                if ((since is not None and received_day < since.date())
+                        or (until is not None and received_day >= until.date())):
+                    continue
             # 发件人白名单过滤
             if sender_allowlist:
                 sender = (msg.from_ or "").strip()
@@ -257,7 +292,7 @@ def fetch_resume_attachments(
                         message_uid=msg.uid or "",
                         sender=msg.from_ or "",
                         subject=msg.subject or "",
-                        received_at=msg.date or datetime.utcnow(),
+                        received_at=received_at or datetime.now(UTC),
                         attachments=atts,
                     )
                 )
@@ -274,6 +309,7 @@ def fetch_resume_attachments(
         bundles=bundles,
         last_uid=next_uid,
         uid_validity=uid_validity,
+        current_max_uid=current_max_uid,
     )
 
 

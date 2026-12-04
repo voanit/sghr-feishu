@@ -1,0 +1,11 @@
+{
+  "connections": [
+    {
+      "connection_id": "rec_configured_mailbox",
+      "owner_open_id": "ou_verified_owner",
+      "start_date": "2026-11-01",
+      "config_file": "/run/recruitment/mailbox-encrypted.json",
+      "key_file": "/run/recruitment/mailbox.key"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+# 专用环境文件仅配置本机器人所需变量；显式指定路径，禁止默认加载主应用 .env。
+name: shiguang-hr-feishu-bot
+
+services:
+  feishu-bot:
+    image: shiguang-recruitment-feishu:${FEISHU_BOT_IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.feishu-bot
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${FEISHU_BOT_ENV_FILE:?请指定飞书机器人专用环境文件路径}
+      - ${FEISHU_SKILLS_ENV_FILE:-/dev/null}
+    volumes:
+      - ${FEISHU_MAILBOX_CONFIG_DIR:-/dev/null}:/run/recruitment:ro
+    environment:
+      FEISHU_REDIS_URL: redis://redis:6379/3
+    networks:
+      - hr
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 35s
+
+  # 邮箱执行器需显式启用；角色、凭据、附件权限和旧采集交接未完成时不能启动。
+  feishu-mailbox:
+    profiles:
+      - mailbox
+    image: shiguang-recruitment-feishu:${FEISHU_BOT_IMAGE_TAG:-latest}
+    command: ["python", "app/workers/feishu_mailbox.py"]
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${FEISHU_MAILBOX_ENV_FILE:-/dev/null}
+    networks:
+      - hr
+    volumes:
+      - ${FEISHU_MAILBOX_CONFIG_DIR:-/dev/null}:/run/recruitment:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 35s
+
+  # 技能通过本人飞书登录调用；公网访问须由既有 HTTPS 反向代理转发。
+  feishu-skills:
+    profiles:
+      - skills
+    image: shiguang-recruitment-feishu:${FEISHU_BOT_IMAGE_TAG:-latest}
+    command: ["python", "app/workers/feishu_skills.py"]
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${FEISHU_BOT_ENV_FILE:?请指定飞书机器人专用环境文件路径}
+      - ${FEISHU_SKILLS_ENV_FILE:-/dev/null}
+    environment:
+      FEISHU_REDIS_URL: redis://redis:6379/3
+    ports:
+      - "127.0.0.1:8791:8791"
+    networks:
+      - hr
+    volumes:
+      - ${FEISHU_MAILBOX_CONFIG_DIR:-/dev/null}:/run/recruitment:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+
+networks:
+  hr:
+    external: true
+    name: shiguang-hr_default

@@ -2,7 +2,7 @@
 # 私有化交付时整个产物就是静态文件,反代到 backend。
 
 # ---- Build stage ----
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -11,6 +11,8 @@ RUN npm ci --no-audit --no-fund
 COPY tsconfig.json tsconfig.node.json vite.config.ts index.html ./
 COPY src ./src
 
+ARG VITE_RECRUITMENT_SOURCE=legacy
+ENV VITE_RECRUITMENT_SOURCE=${VITE_RECRUITMENT_SOURCE}
 RUN npm run build
 
 # ---- Runtime stage ----

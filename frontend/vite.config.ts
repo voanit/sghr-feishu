@@ -15,6 +15,9 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 6688,
     proxy: {
+      "/api/feishu-recruitment": {
+        target: process.env.VITE_FEISHU_API_PROXY ?? "http://127.0.0.1:8791",
+      },
       "/api": {
         target: process.env.VITE_API_PROXY ?? "http://backend:8000",
         changeOrigin: true,

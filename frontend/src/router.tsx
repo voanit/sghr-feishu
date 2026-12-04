@@ -1,5 +1,12 @@
-import { createBrowserRouter, Navigate } from "react-router-dom";
+/// <reference types="vite/client" />
+
+import { createBrowserRouter, Navigate, type RouteObject } from "react-router-dom";
 import { Login } from "@/pages/Login";
+import { FeishuModelSettingsGate, FeishuRecruitment, FeishuRecruitmentLayout, FeishuRecruitmentLogin, FeishuSettingsLayout } from "@/pages/FeishuRecruitment";
+import { FeishuRecruitmentAssistant } from "@/pages/FeishuRecruitmentAssistant";
+import { FeishuApplications, FeishuInterviews } from "@/pages/FeishuRecruitmentPipeline";
+import { FeishuConnectionSettings, FeishuMailboxSettings } from "@/pages/FeishuRecruitmentSettings";
+import { FeishuDemands, FeishuOfferTemplates } from "@/pages/FeishuRecruitmentBusiness";
 import { Dashboard } from "@/pages/Dashboard";
 import { LLMSettings } from "@/pages/LLMSettings";
 import { EmailSettings } from "@/pages/EmailSettings";
@@ -30,10 +37,12 @@ import { WeComSettings } from "@/pages/WeComSettings";
 import { OfferResponse } from "@/pages/OfferResponse";
 import { AppShell } from "@/components/layout/AppShell";
 
-export const router = createBrowserRouter([
+export const isFeishuRecruitment = import.meta.env.VITE_RECRUITMENT_SOURCE === "feishu";
+
+const legacyRecruitmentRoutes: RouteObject[] = [
   { path: "/login", element: <Login /> },
   { path: "/login/sso-callback", element: <SsoCallback /> },
-  // 候选人侧公开路由 — 无登录态,极简 layout,不挂 AppShell
+  // 候选人邀请绑定旧站后端和旧库，独立的飞书工作台不接管这些链接。
   { path: "/i/:token", element: <CandidateInvite /> },
   { path: "/i/:token/session", element: <CandidateSession /> },
   { path: "/i/:token/done", element: <CandidateDone /> },
@@ -67,5 +76,39 @@ export const router = createBrowserRouter([
       { path: "settings/audit", element: <AuditCenter /> },
     ],
   },
+];
+
+export const router = createBrowserRouter([
+  // 飞书模式下，旧后台链接由兜底路由回到简历收件箱。
+  ...(isFeishuRecruitment
+    ? [
+        { path: "/login", element: <FeishuRecruitmentLogin /> },
+        {
+          path: "/",
+          element: <FeishuRecruitmentLayout />,
+          children: [
+            { index: true, element: <FeishuRecruitment /> },
+            { path: "applications", element: <FeishuApplications /> },
+            { path: "interviews", element: <FeishuInterviews /> },
+            { path: "demands", element: <FeishuDemands /> },
+            {
+              path: "settings",
+              element: <FeishuSettingsLayout />,
+              children: [
+                { index: true, element: <Navigate to="feishu" replace /> },
+                { path: "feishu", element: <FeishuConnectionSettings /> },
+                { path: "email", element: <FeishuMailboxSettings /> },
+                { path: "offer-templates", element: <FeishuOfferTemplates /> },
+                {
+                  element: <FeishuModelSettingsGate />,
+                  children: [{ path: "llm", element: <LLMSettings apiPrefix="/api/feishu-recruitment/llm" shared /> }],
+                },
+              ],
+            },
+            { path: "assistant", element: <FeishuRecruitmentAssistant /> },
+          ],
+        },
+      ]
+    : legacyRecruitmentRoutes),
   { path: "*", element: <Navigate to="/" replace /> },
 ]);

@@ -80,6 +80,18 @@ docker compose up -d --build
 
 完整体验步骤见 [`docs/ops/quickstart.md`](docs/ops/quickstart.md)。
 
+## 飞书招聘工作台
+
+公司统一配置一个飞书自建应用和一个招聘多维表格。招聘同事各自扫码登录，默认按「邮箱连接」的飞书所有人查看投递，也可切换查看全部简历。简历附件、应聘阶段、邮箱设置和共享模型配置读写现有 Base。
+
+1. 按 [`deploy/feishu-web.env.example`](deploy/feishu-web.env.example) 在服务器创建 `/root/freeaihr-feishu-runtime.env`，权限设为 `600`。填写应用、Base、实际表 ID、模型密钥、管理员和通知群。飞书应用需开放招聘成员登录，并具备招聘 Base 和附件访问权限。已存邮箱及模型密文继续使用原 Fernet 密钥。
+2. 公网入口为 `https://101.201.232.190:6688`，外层 Nginx 使用有效证书，将请求代理至 `127.0.0.1:16688`。在飞书应用登记 `https://101.201.232.190:6688/api/feishu-recruitment/auth/callback`，并在代理中关闭或脱敏回调查询参数日志。
+3. 从当前功能分支运行 `./deploy/publish.command --yes "提交说明"`，或使用 `DEPLOY_CONFIRM=yes ./deploy/publish.sh "提交说明"`。入口校验 `origin` 为 `https://github.com/voanit/sghr-feishu.git`，推送并核对精确提交，再通过 Git bundle 部署至 `/root/freeaihr-feishu`。服务器工作区有改动时停止发布。首次部署会在空目录初始化 Git 仓库。
+4. 发布使用 `deploy/docker-compose.feishu-web.yml`，运行前端、飞书 HTTP 服务、飞书长连接机器人和独立持久化 Redis。前端仅绑定 `127.0.0.1:${PORT:-16688}`。新状态与通知回执使用独立 Redis 的 db3，服务通过 `shiguang-hr_default` 网络连接旧容器 `shiguang-hr-redis-1` 的 db0，共用已交接邮箱的执行锁。
+5. HTTP 服务启动即从飞书「邮箱连接」加载自动拉取设置，每 300 秒检查一次，登录会话无需保持。网页手动拉取共用该执行器。交接邮箱时先停旧采集，再启动新服务并核对试投简历和负责人通知。
+
+发布入口检查 `/api/feishu-recruitment/health`，该路径由前端 Nginx 精确代理至飞书服务的 `/health`。发布后还需使用真实飞书账号核对扫码登录、简历列表、原生附件预览及新简历群通知。
+
 ## 配置真实模型
 
 若需要接入真实 LLM，请登录后进入「系统 → LLM 配置」，为当前用户添加并激活
