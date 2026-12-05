@@ -751,7 +751,8 @@ def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLe
         intake = intake_factory(runtime.client, redis_client, table_ids=tables,
                                 schema_path=schema_path, base_scope=env["FEISHU_APP_TOKEN"],
                                 actor_id=None, owner_ids=[owner_id], admin_ids=admin_ids,
-                                job_analyzer=job_analyzer)
+                                job_analyzer=job_analyzer,
+                                application_lock_prefix=runtime.prefix)
 
         def read_password() -> str:
             try:

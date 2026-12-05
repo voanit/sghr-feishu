@@ -71,7 +71,7 @@ FIELDS = {
                  "用工条件": 1, "关联岗位": 18, "关联需求": 18, "匹配依据": 1, "状态": 3},
     "招聘需求": {"需求编号": 1, "关联岗位": 18, "城市": 1, "状态": 3},
     "应聘记录": {"应聘编号": 1, "候选人": 18, "岗位": 18, "招聘需求": 18,
-               "当前简历": 18, "招聘负责人": 11, "阶段": 3, "阶段更新时间": 5,
+               "当前简历": 18, "招聘负责人": 11, "协作人": 11, "阶段": 3, "阶段更新时间": 5,
                "流程状态": 3, "可访问人员": 11},
     "操作任务与发送记录": {"操作编号": 1, "操作类型": 1, "触发人": 11,
                        "实际执行身份": 1, "邮箱所有人": 11, "开始时间": 5, "结束时间": 5,
@@ -94,7 +94,7 @@ OPTIONS = {
 
 class BaseClient:
     def __init__(self):
-        self.rows = {table: [] for table in FIELDS}
+        self.rows = {table: [] for table in ("邮箱连接", *FIELDS)}
         self.calls = []
         self.upload_error = None
         self.create_unknown_table = None
@@ -102,8 +102,12 @@ class BaseClient:
         self.next_id = 1
         self.null_text_properties = False
         self.readbacks = []
+        self.update_unknown_table = None
+        self.update_unknown_record = None
 
     def list_fields(self, table):
+        if table == "邮箱连接":
+            return []
         return [{"field_name": name, "type": kind, "property": None if self.null_text_properties and kind == 1 else {
             "options": [{"name": value} for value in OPTIONS.get((table, name), [])],
         }} for name, kind in FIELDS[table].items()]
@@ -111,10 +115,15 @@ class BaseClient:
     def search_records(self, table, filter=None, **kwargs):
         rows = self.rows[table]
         if filter:
-            rows = [row for row in rows if all(
-                row["fields"].get(c["field_name"]) in c["value"]
-                for c in filter["conditions"]
-            )]
+            def matches(row, condition):
+                actual = row["fields"].get(condition["field_name"])
+                if condition.get("operator") == "contains":
+                    return isinstance(actual, list) and all(value in actual for value in condition["value"])
+                return actual in condition["value"]
+
+            predicate = all if filter.get("conjunction") == "and" else any
+            rows = [row for row in rows if predicate(matches(row, condition)
+                                                      for condition in filter["conditions"])]
         return copy.deepcopy(rows)
 
     def get_record(self, table, record_id):
@@ -125,7 +134,8 @@ class BaseClient:
         return copy.deepcopy(row)
 
     def create_record(self, table, fields):
-        assert not set(fields) - set(FIELDS[table])
+        if table != "邮箱连接":
+            assert not set(fields) - set(FIELDS[table])
         self.calls.append(("create", table, copy.deepcopy(fields)))
         row = {"record_id": f"rec{self.next_id}", "fields": copy.deepcopy(fields)}
         self.next_id += 1
@@ -136,10 +146,15 @@ class BaseClient:
         return copy.deepcopy(row)
 
     def update_record(self, table, record_id, fields):
-        assert not set(fields) - set(FIELDS[table])
+        if table != "邮箱连接":
+            assert not set(fields) - set(FIELDS[table])
         self.calls.append(("update", table, copy.deepcopy(fields)))
         row = next(r for r in self.rows[table] if r["record_id"] == record_id)
         row["fields"].update(copy.deepcopy(fields))
+        if table == self.update_unknown_table and record_id == self.update_unknown_record:
+            self.update_unknown_table = None
+            self.update_unknown_record = None
+            raise FeishuError("更新结果未知", outcome_unknown=True)
         return copy.deepcopy(row)
 
     def upload_bitable_file(self, file_name, data):
@@ -162,7 +177,8 @@ def runtime(tmp_path):
     }}), encoding="utf-8")
     return FeishuResumeIntake(BaseClient(), MemoryRedis(), table_ids={"邮箱连接": "邮箱连接", **{n: n for n in FIELDS}},
                              schema_path=schema_path, base_scope="base_test", actor_id="ou_actor",
-                             owner_ids=["ou_owner"], admin_ids=["ou_admin"])
+                             owner_ids=["ou_owner"], admin_ids=["ou_admin"],
+                             application_lock_prefix="shiguang-hr:feishu:test")
 
 
 def fetched(uid="101", data=b"Email: candidate@example.com\nPhone: 13800000001\nPython", title="Python"):
@@ -184,6 +200,15 @@ def standard_job(runtime):
     return runtime.client.create_record("岗位库", {
         "岗位编号": "job1", "标准名称": "Python", "状态": "启用", "核实状态": "已核实",
     })
+
+
+def mailbox(runtime, record_id="recMailbox", email="hr@example.com"):
+    rows = runtime.client.rows.setdefault("邮箱连接", [])
+    row = {"record_id": record_id, "fields": {
+        "邮箱地址": email, "用途": "收件", "飞书所有人": [{"id": "ou_owner"}],
+    }}
+    rows.append(row)
+    return row
 
 
 def test_import_preserves_original_and_exact_relations(runtime):
@@ -557,6 +582,407 @@ def test_analyzer_failure_keeps_original_and_advances(runtime):
     assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
     assert runtime.client.rows["投递来源"][0]["fields"]["关联简历"]
     assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
+
+
+def test_retry_job_analysis_updates_existing_application_without_resetting_followup(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道广告名称"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    application["fields"].update({
+        "招聘负责人": [{"id": "ou_owner"}], "协作人": [{"id": "ou_partner"}],
+        "最近跟进": "已电话沟通", "下次跟进时间": 1800000000000,
+    })
+    before = copy.deepcopy(application["fields"])
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "updated" and result["source_count"] == 1
+    assert application["fields"]["岗位"] == [job["record_id"]]
+    assert application["fields"]["招聘需求"] == []
+    assert application["fields"]["应聘编号"] != before["应聘编号"]
+    assert source["fields"]["处理状态"] == "已导入"
+    assert source["fields"]["归岗依据"].startswith("标准岗位分析：")
+    for name in ("候选人", "当前简历", "招聘负责人", "协作人", "阶段", "阶段更新时间",
+                 "流程状态", "可访问人员", "最近跟进", "下次跟进时间"):
+        assert application["fields"][name] == before[name]
+
+    calls = len(runtime.client.calls)
+    assert runtime.retry_job_analysis(source["record_id"])["status"] == "already_done"
+    assert len(runtime.client.calls) == calls
+
+
+def test_retry_job_analysis_groups_shared_application_and_requires_one_target(runtime):
+    python = standard_job(runtime)
+    android = runtime.client.create_record("岗位库", {
+        "岗位编号": "android", "标准名称": "安卓开发", "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位", data=b"Email: candidate@example.com\nPython"))
+    run(runtime, fetched(uid="102", title="渠道岗位", data=b"Email: candidate@example.com\nAndroid"),
+        operation="batch2")
+    mailbox(runtime)
+    sources = runtime.client.rows["投递来源"]
+    application = runtime.client.rows["应聘记录"][0]
+    before = copy.deepcopy(application["fields"])
+    runtime.job_analyzer = lambda context: {
+        "job_id": python["record_id"] if "Python" in context["raw_text"] else android["record_id"],
+        "evidence": ["Python" if "Python" in context["raw_text"] else "Android"],
+        "reason": "原文方向",
+    }
+
+    result = runtime.retry_job_analysis(sources[0]["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "shared_application_conflict"
+    assert application["fields"] == before
+    assert all(source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+               for source in sources)
+
+
+def test_retry_job_analysis_refuses_application_shared_with_non_target_source(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    run(runtime, fetched(uid="102", title="渠道岗位", data=b"Email: candidate@example.com\nUpdated"),
+        operation="batch2")
+    mailbox(runtime)
+    sources = runtime.client.rows["投递来源"]
+    sources[1]["fields"].update({"归岗依据": "人工已核对", "处理状态": "已导入"})
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    before = copy.deepcopy(runtime.client.rows["应聘记录"][0]["fields"])
+    calls = len(runtime.client.calls)
+
+    result = runtime.retry_job_analysis(sources[0]["record_id"])
+
+    assert result == {"status": "needs_review", "reason": "shared_with_other_source", "source_count": 2}
+    assert runtime.client.rows["应聘记录"][0]["fields"] == before
+    assert len(runtime.client.calls) == calls
+
+
+def test_retry_job_analysis_stops_when_application_changes_during_model_call(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+
+    def analyze(_context):
+        application["fields"]["阶段"] = "已联系"
+        return {"job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确"}
+
+    runtime.job_analyzer = analyze
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "application_changed"
+    assert application["fields"]["阶段"] == "已联系" and "岗位" not in application["fields"]
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_recovers_after_unknown_application_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    runtime.client.update_unknown_table = "应聘记录"
+    runtime.client.update_unknown_record = application["record_id"]
+
+    first = runtime.retry_job_analysis(source["record_id"])
+    second = runtime.retry_job_analysis(source["record_id"])
+
+    assert first["status"] == "updated" and second["status"] == "already_done"
+    assert application["fields"]["岗位"] == [job["record_id"]]
+    assert source["fields"]["处理状态"] == "已导入"
+    application_updates = [call for call in runtime.client.calls if call[:2] == ("update", "应聘记录")
+                          and "岗位" in call[2]]
+    assert len(application_updates) == 1
+
+
+def test_retry_job_analysis_does_not_adopt_manual_target_as_its_own_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    resume_retry = runtime._resume_job_retry
+    runtime._resume_job_retry = lambda *_args: (_ for _ in ()).throw(RuntimeError("stop before write"))
+
+    with pytest.raises(RuntimeError, match="stop before write"):
+        runtime.retry_job_analysis(source["record_id"])
+
+    receipt = next(json.loads(raw) for key, raw in runtime.redis.data.items() if ":job-retry:" in key)
+    application["fields"].update({
+        "应聘编号": receipt["target_application"]["应聘编号"],
+        "岗位": receipt["target_application"]["岗位"],
+        "招聘需求": receipt["target_application"]["招聘需求"],
+    })
+    runtime._resume_job_retry = resume_retry
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "application_changed"
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_rechecks_context_when_application_write_already_landed(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    resume = runtime.client.rows["简历版本"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    update_record = runtime.client.update_record
+
+    def stop_before_source(table, record_id, fields):
+        if table == "投递来源":
+            raise FeishuError("temporary")
+        return update_record(table, record_id, fields)
+
+    runtime.client.update_record = stop_before_source
+    with pytest.raises(FeishuError, match="temporary"):
+        runtime.retry_job_analysis(source["record_id"])
+    assert application["fields"]["岗位"] == [job["record_id"]]
+    runtime.client.update_record = update_record
+    resume["fields"]["解析文本"] += "\n人工补充了不同求职方向"
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "analysis_context_changed"
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_rereads_application_immediately_before_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    analysis_digest = runtime._analysis_digest
+    digest_calls = 0
+
+    def change_application_after_dependency_check(rows):
+        nonlocal digest_calls
+        result = analysis_digest(rows)
+        digest_calls += 1
+        if digest_calls == 2:
+            application["fields"]["阶段"] = "已联系"
+        return result
+
+    runtime._analysis_digest = change_application_after_dependency_check
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "application_changed"
+    assert "岗位" not in application["fields"]
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_rechecks_dependencies_before_each_source_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    run(runtime, fetched(uid="102", title="渠道岗位", data=b"Email: candidate@example.com\nPython updated"),
+        operation="batch2")
+    mailbox(runtime)
+    sources = runtime.client.rows["投递来源"]
+    resumes = runtime.client.rows["简历版本"]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    update_record = runtime.client.update_record
+    source_updates = 0
+
+    def change_second_resume_after_first_source(table, record_id, fields):
+        nonlocal source_updates
+        result = update_record(table, record_id, fields)
+        if table == "投递来源":
+            source_updates += 1
+            if source_updates == 1:
+                resumes[1]["fields"]["解析文本"] += "\n人工补充了不同求职方向"
+        return result
+
+    runtime.client.update_record = change_second_resume_after_first_source
+
+    result = runtime.retry_job_analysis(sources[0]["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "analysis_context_changed"
+    assert sources[0]["fields"]["处理状态"] == "已导入"
+    assert sources[1]["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_rechecks_completed_source_before_next_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    run(runtime, fetched(uid="102", title="渠道岗位", data=b"Email: candidate@example.com\nPython updated"),
+        operation="batch2")
+    mailbox(runtime)
+    sources = runtime.client.rows["投递来源"]
+    resumes = runtime.client.rows["简历版本"]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    update_record = runtime.client.update_record
+    source_updates = 0
+
+    def change_first_resume_after_its_source_write(table, record_id, fields):
+        nonlocal source_updates
+        result = update_record(table, record_id, fields)
+        if table == "投递来源":
+            source_updates += 1
+            if source_updates == 1:
+                resumes[0]["fields"]["解析文本"] += "\n人工补充了不同求职方向"
+        return result
+
+    runtime.client.update_record = change_first_resume_after_its_source_write
+
+    result = runtime.retry_job_analysis(sources[0]["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "analysis_context_changed"
+    assert sources[0]["fields"]["处理状态"] == "已导入"
+    assert sources[1]["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_reads_all_sources_before_marking_receipt_done(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    run(runtime, fetched(uid="102", title="渠道岗位", data=b"Email: candidate@example.com\nPython updated"),
+        operation="batch2")
+    mailbox(runtime)
+    sources = runtime.client.rows["投递来源"]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    update_record = runtime.client.update_record
+    source_updates = 0
+
+    def change_first_source_after_second_write(table, record_id, fields):
+        nonlocal source_updates
+        result = update_record(table, record_id, fields)
+        if table == "投递来源":
+            source_updates += 1
+            if source_updates == 2:
+                sources[0]["fields"]["归岗依据"] = "人工调整归岗依据"
+        return result
+
+    runtime.client.update_record = change_first_source_after_second_write
+
+    result = runtime.retry_job_analysis(sources[0]["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "source_changed"
+    receipt = next(json.loads(raw) for key, raw in runtime.redis.data.items() if ":job-retry:" in key)
+    assert receipt["state"] != "done"
+
+
+def test_retry_job_analysis_stops_when_source_set_changes_after_preparation(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    resume_retry = runtime._resume_job_retry
+    runtime._resume_job_retry = lambda *_args: (_ for _ in ()).throw(RuntimeError("stop before write"))
+    with pytest.raises(RuntimeError, match="stop before write"):
+        runtime.retry_job_analysis(source["record_id"])
+    added = copy.deepcopy(source)
+    added["record_id"] = "rec_added_source"
+    runtime.client.rows["投递来源"].append(added)
+    runtime._resume_job_retry = resume_retry
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "source_set_changed"
+    assert "岗位" not in application["fields"]
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_rechecks_application_number_before_write(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    resume_retry = runtime._resume_job_retry
+    runtime._resume_job_retry = lambda *_args: (_ for _ in ()).throw(RuntimeError("stop before write"))
+    with pytest.raises(RuntimeError, match="stop before write"):
+        runtime.retry_job_analysis(source["record_id"])
+    receipt = next(json.loads(raw) for key, raw in runtime.redis.data.items() if ":job-retry:" in key)
+    runtime.client.create_record("应聘记录", {"应聘编号": receipt["target_application"]["应聘编号"]})
+    runtime._resume_job_retry = resume_retry
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "needs_review" and result["reason"] == "application_number_conflict"
+    assert "岗位" not in application["fields"]
+
+
+def test_retry_job_analysis_propagates_temporary_model_failure(runtime):
+    standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+
+    with pytest.raises(RuntimeError, match="quota"):
+        runtime.retry_job_analysis(source["record_id"])
+
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_done_job_retry_allows_later_hr_followup_changes(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    assert runtime.retry_job_analysis(source["record_id"])["status"] == "updated"
+    application["fields"].update({
+        "阶段": "已联系", "招聘负责人": [{"id": "ou_new_owner"}],
+        "最近跟进": "HR 已电话沟通", "下次跟进时间": 1800000000000,
+    })
+    writes = len(runtime.client.calls)
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "already_done"
+    assert len(runtime.client.calls) == writes
 
 
 @pytest.mark.parametrize("verified", [True, False])

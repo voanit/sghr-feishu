@@ -20,7 +20,7 @@ from redis.exceptions import RedisError
 from app.integrations.email.imap_collector import AttachmentFetchResult
 from app.integrations.feishu import FeishuError
 from app.integrations.feishu.client import bitable_links as _links
-from app.services.resume_parser import parse_resume
+from app.services.resume_parser import FileMeta, parse_resume
 
 _MAX_BYTES = 20 * 1024 * 1024
 _TABLES = ("投递来源", "简历版本", "候选人", "岗位库", "渠道岗位映射", "招聘需求", "应聘记录", "操作任务与发送记录")
@@ -28,6 +28,7 @@ _TARGET_TABLES = ("邮箱连接", *_TABLES)
 _NUMBERS = {"投递来源": "来源编号", "简历版本": "简历编号", "候选人": "候选人编号",
             "岗位库": "岗位编号", "渠道岗位映射": "映射编号", "应聘记录": "应聘编号",
             "操作任务与发送记录": "操作编号"}
+_JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
 
 
 class IntakePending(RuntimeError):
@@ -116,6 +117,7 @@ class FeishuResumeIntake:
         self, client, redis_client, *, table_ids: Mapping[str, str], schema_path: str | Path,
         base_scope: str, actor_id: str | None, owner_ids: Sequence[str], admin_ids: Sequence[str],
         job_analyzer: Callable[[dict], dict] | None = None,
+        application_lock_prefix: str | None = None,
     ) -> None:
         contract = json.loads(Path(schema_path).read_text(encoding="utf-8"))
         if contract.get("schema_version") != 2 or any(t not in table_ids for t in _TABLES):
@@ -144,6 +146,7 @@ class FeishuResumeIntake:
         self.lock = None
         self.stop_event = None
         self.job_analyzer = job_analyzer
+        self.application_lock_prefix = application_lock_prefix
 
     def _discover(self) -> None:
         if self.schema:
@@ -376,6 +379,18 @@ class FeishuResumeIntake:
             raise FeishuError("Base 关联记录读回格式不符")
         return row
 
+    def _mailbox_record(self, fields: dict) -> dict | None:
+        ids = _links(fields.get("邮箱连接"), target_table_id=self.tables["邮箱连接"])
+        if len(ids) > 1:
+            raise IntakeReview("邮箱连接关联不唯一，等待人工核对")
+        if not ids:
+            return None
+        self._renew()
+        row = self.client.get_record(self.tables["邮箱连接"], ids[0])
+        if row.get("record_id") != ids[0] or not isinstance(row.get("fields"), dict):
+            raise FeishuError("邮箱连接记录读回格式不符")
+        return row
+
     @staticmethod
     def _has_original(resume: dict | None, digest: str | None = None) -> bool:
         if resume is None:
@@ -469,8 +484,11 @@ class FeishuResumeIntake:
         return self._create("候选人", f"candidate:{_key(email, phone, digest if not (email or phone) else '')}", fields)[0]
 
     def _job(self, title: str | None, city: str | None, mailbox: str, channel: str, *,
-             filename: str = "", raw_text: str = "") -> tuple[dict | None, str | None, str, bool]:
-        mappings = [r for r in self._rows("渠道岗位映射")
+             filename: str = "", raw_text: str = "", analysis_rows: dict | None = None,
+             propagate_analyzer_error: bool = False,
+             ) -> tuple[dict | None, str | None, str, bool]:
+        mapping_rows = analysis_rows["mappings"] if analysis_rows is not None else self._rows("渠道岗位映射")
+        mappings = [r for r in mapping_rows
                     if _text(r["fields"].get("渠道")) == channel
                     and _text(r["fields"].get("招聘账号或邮箱范围")) == mailbox
                     and _text(r["fields"].get("原始职位名")) == title
@@ -481,7 +499,8 @@ class FeishuResumeIntake:
                       and not _text(r["fields"].get("适用部门")) and not _text(r["fields"].get("用工条件"))]
         confirmed = [r for r in applicable if r["fields"].get("状态") == "已确认"]
         # 只允许归入人工维护的标准岗位；渠道原名及旧自动建岗记录保留为来源证据。
-        jobs = [r for r in self._rows("岗位库") if r["fields"].get("状态") == "启用"
+        job_rows = analysis_rows["jobs"] if analysis_rows is not None else self._rows("岗位库")
+        jobs = [r for r in job_rows if r["fields"].get("状态") == "启用"
                 and r["fields"].get("核实状态") == "已核实" and not _links(r["fields"].get("归并目标"))
                 and _text(r["fields"].get("标准名称")).strip()]
         by_id = {r["record_id"]: r for r in jobs}
@@ -510,8 +529,10 @@ class FeishuResumeIntake:
         try:
             analysis = self.job_analyzer(context)
         except Exception:
+            if propagate_analyzer_error:
+                raise
             # 模型不可用时原件仍已入库，待人工归岗可推进邮箱游标，后续邮件继续处理。
-            return None, None, "岗位分析暂不可用，保留原件等待确认归岗", True
+            return None, None, _JOB_RETRY_REASON, True
         if not isinstance(analysis, dict):
             return None, None, "岗位分析结果格式无效，等待确认归岗", True
         job_id, evidence, reason = analysis.get("job_id"), analysis.get("evidence"), analysis.get("reason")
@@ -533,20 +554,456 @@ class FeishuResumeIntake:
             return None, None, "岗位分析期间标准岗位发生变化，等待确认归岗", True
         return current, None, f"标准岗位分析：{reason.strip()}；原文依据：{'；'.join(evidence)}", False
 
+    def _demand_id(self, job: dict | None, demand_id: str | None, city: str | None,
+                   analysis_rows: dict | None = None) -> str | None:
+        if job is None:
+            return None
+        demand_rows = analysis_rows["demands"] if analysis_rows is not None else self._rows("招聘需求")
+        demands = [r for r in demand_rows
+                   if job["record_id"] in _links(r["fields"].get("关联岗位"))
+                   and r["fields"].get("状态") == "进行中"
+                   and (not _text(r["fields"].get("城市"))
+                        or _text(r["fields"].get("城市")) == (city or ""))]
+        if demand_id:
+            demands = [r for r in demands if r["record_id"] == demand_id]
+        if len(demands) > 1:
+            raise IntakeReview("同一岗位匹配多个进行中需求，等待人工确认")
+        return demands[0]["record_id"] if len(demands) == 1 else None
+
+    def _analysis_rows(self) -> dict:
+        return {"mappings": self._rows("渠道岗位映射"), "jobs": self._rows("岗位库"),
+                "demands": self._rows("招聘需求")}
+
+    def _analysis_digest(self, rows: dict) -> str:
+        mappings = [{"id": row["record_id"], **{
+            name: _text(row["fields"].get(name)) for name in (
+                "渠道", "招聘账号或邮箱范围", "来源职位ID", "原始职位名", "适用城市",
+                "适用部门", "用工条件", "匹配依据",
+            )}, "状态": row["fields"].get("状态"),
+            "关联岗位": _links(row["fields"].get("关联岗位"), target_table_id=self.tables["岗位库"]),
+            "关联需求": _links(row["fields"].get("关联需求"), target_table_id=self.tables["招聘需求"]),
+        } for row in rows["mappings"]]
+        jobs = [{"id": row["record_id"], **{
+            name: _text(row["fields"].get(name)) for name in ("标准名称", "岗位类别", "岗位职责")
+        }, "状态": row["fields"].get("状态"), "核实状态": row["fields"].get("核实状态"),
+            "归并目标": _links(row["fields"].get("归并目标"), target_table_id=self.tables["岗位库"]),
+        } for row in rows["jobs"]]
+        demands = [{"id": row["record_id"], "状态": row["fields"].get("状态"),
+                    "城市": _text(row["fields"].get("城市")),
+                    "关联岗位": _links(row["fields"].get("关联岗位"),
+                                         target_table_id=self.tables["岗位库"])}
+                   for row in rows["demands"]]
+        return _key(sorted(mappings, key=lambda item: item["id"]),
+                    sorted(jobs, key=lambda item: item["id"]),
+                    sorted(demands, key=lambda item: item["id"]))
+
+    def _retry_context_digest(self, source: dict, resume: dict, mailbox: dict) -> str:
+        fields, resume_fields, mailbox_fields = source["fields"], resume["fields"], mailbox["fields"]
+        attachments = resume_fields.get("简历附件")
+        tokens = sorted(item["file_token"] for item in attachments or []
+                        if isinstance(item, dict) and isinstance(item.get("file_token"), str))
+        return _key({
+            "source_id": source["record_id"],
+            "application": _links(fields.get("关联应聘"), target_table_id=self.tables["应聘记录"]),
+            "resume": _links(fields.get("关联简历"), target_table_id=self.tables["简历版本"]),
+            "mailbox": _links(fields.get("邮箱连接"), target_table_id=self.tables["邮箱连接"]),
+            "title": _text(fields.get("原始职位名")), "channel": _text(fields.get("渠道")),
+            "resume_id": resume["record_id"],
+            "filename": hashlib.sha256(_text(resume_fields.get("原始文件名")).encode()).hexdigest(),
+            "raw_text": hashlib.sha256(_text(resume_fields.get("解析文本")).encode()).hexdigest(),
+            "structured": hashlib.sha256(
+                _text(resume_fields.get("结构化经历与技能")).encode()).hexdigest(),
+            "content_sha256": _text(resume_fields.get("内容SHA256")),
+            "parse_status": resume_fields.get("解析状态"), "attachments": tokens,
+            "candidate": _links(resume_fields.get("关联候选人"), target_table_id=self.tables["候选人"]),
+            "mailbox_id": mailbox["record_id"],
+            "mailbox_email": hashlib.sha256(_text(mailbox_fields.get("邮箱地址")).encode()).hexdigest(),
+            "mailbox_use": mailbox_fields.get("用途"),
+            "mailbox_owners": sorted(person["id"] for person in mailbox_fields.get("飞书所有人", [])
+                                     if isinstance(person, dict) and isinstance(person.get("id"), str)),
+        })
+
+    def _read_retry_context_digest(self, source_id: str) -> str:
+        source = self.client.get_record(self.tables["投递来源"], source_id)
+        resume = self._linked_record(source["fields"], "关联简历", "简历版本")
+        mailbox = self._mailbox_record(source["fields"])
+        if resume is None or mailbox is None:
+            raise IntakeReview("历史归岗依赖关联不完整")
+        return self._retry_context_digest(source, resume, mailbox)
+
+    @staticmethod
+    def _renew_application_lock(lock) -> None:
+        try:
+            renewed = lock.reacquire()
+        except RedisError:
+            renewed = False
+        if not renewed:
+            raise IntakePending("应聘记录写入锁已失效，历史归岗停止")
+
+    def _retry_application_snapshot(self, fields: dict) -> dict:
+        """归岗模型运行期间，跟进、人员和当前简历发生变化时放弃旧决策。"""
+        return {
+            "应聘编号": _text(fields.get("应聘编号")),
+            "候选人": _links(fields.get("候选人"), target_table_id=self.tables["候选人"]),
+            "岗位": _links(fields.get("岗位"), target_table_id=self.tables["岗位库"]),
+            "招聘需求": _links(fields.get("招聘需求"), target_table_id=self.tables["招聘需求"]),
+            "当前简历": _links(fields.get("当前简历"), target_table_id=self.tables["简历版本"]),
+            "招聘负责人": sorted(person["id"] for person in fields.get("招聘负责人", [])
+                               if isinstance(person, dict) and isinstance(person.get("id"), str)),
+            "协作人": sorted(person["id"] for person in fields.get("协作人", [])
+                           if isinstance(person, dict) and isinstance(person.get("id"), str)),
+            "阶段": fields.get("阶段"), "阶段更新时间": fields.get("阶段更新时间"),
+            "流程状态": fields.get("流程状态"), "最近跟进": _text(fields.get("最近跟进")),
+            "下次跟进时间": fields.get("下次跟进时间"),
+            "可访问人员": sorted(person["id"] for person in fields.get("可访问人员", [])
+                               if isinstance(person, dict) and isinstance(person.get("id"), str)),
+        }
+
+    def _retry_source_snapshot(self, fields: dict) -> dict:
+        return {
+            "关联应聘": _links(fields.get("关联应聘"), target_table_id=self.tables["应聘记录"]),
+            "关联简历": _links(fields.get("关联简历"), target_table_id=self.tables["简历版本"]),
+            "邮箱连接": _links(fields.get("邮箱连接"), target_table_id=self.tables["邮箱连接"]),
+            "归岗依据": _text(fields.get("归岗依据")), "处理状态": fields.get("处理状态"),
+        }
+
+    @staticmethod
+    def _retry_application_matches(observed: dict, baseline: dict, target: dict, *, done: bool = False) -> bool:
+        target_fields = {"应聘编号", "岗位", "招聘需求"}
+        if observed.get("候选人") != baseline.get("候选人"):
+            return False
+        if any(observed.get(name) != target.get(name) for name in target_fields):
+            return False
+        # 归岗完成后，阶段、负责人、当前简历和跟进信息可以由 HR 继续维护。
+        return done or all(observed.get(name) == baseline.get(name)
+                           for name in baseline.keys() - target_fields)
+
+    def _retry_contexts_unchanged(self, receipt: dict, application_lock, source_ids: list[str]) -> bool:
+        for source_id in source_ids:
+            self._renew_application_lock(application_lock)
+            try:
+                digest = self._read_retry_context_digest(source_id)
+            except IntakeReview:
+                return False
+            if digest != receipt["context_digests"].get(source_id):
+                return False
+        self._renew_application_lock(application_lock)
+        return self._analysis_digest(self._analysis_rows()) == receipt["analysis_digest"]
+
+    def _retry_source_set_unchanged(self, receipt: dict) -> bool:
+        current = self._application_sources(receipt["application_id"])
+        return [row["record_id"] for row in current] == receipt["source_ids"]
+
+    def _retry_application_number_available(self, application_id: str, number: str) -> bool:
+        return not any(row["record_id"] != application_id
+                       for row in self._rows("应聘记录", "应聘编号", number))
+
+    def _application_sources(self, application_id: str) -> list[dict]:
+        self._renew()
+        rows = self.client.search_records(self.tables["投递来源"], {
+            "conjunction": "and", "conditions": [
+                {"field_name": "关联应聘", "operator": "contains", "value": [application_id]},
+            ],
+        }, field_names=["关联应聘", "关联简历", "邮箱连接", "渠道", "原始职位名", "归岗依据", "处理状态"])
+        result = [row for row in rows
+                  if _links(row["fields"].get("关联应聘"), target_table_id=self.tables["应聘记录"])
+                  == [application_id]]
+        if any(not isinstance(row.get("record_id"), str) or not isinstance(row.get("fields"), dict)
+               for row in result):
+            raise ValueError("应聘来源记录格式不符")
+        return sorted(result, key=lambda row: row["record_id"])
+
+    def _resume_job_retry(self, key: str, receipt: dict) -> dict:
+        required = {"state", "application_id", "source_ids", "baseline_application",
+                    "target_application", "baseline_sources", "target_sources", "context_digests",
+                    "analysis_digest", "application_state"}
+        if (not isinstance(receipt, dict) or not required <= receipt.keys()
+                or receipt["state"] not in {"prepared", "done"}
+                or receipt["application_state"] not in {"prepared", "writing", "written"}
+                or not isinstance(receipt["application_id"], str)
+                or not isinstance(receipt["source_ids"], list)
+                or any(not isinstance(source_id, str) for source_id in receipt["source_ids"])
+                or not isinstance(receipt["baseline_application"], dict)
+                or not isinstance(receipt["target_application"], dict)
+                or not isinstance(receipt["baseline_sources"], dict)
+                or not isinstance(receipt["target_sources"], dict)
+                or not isinstance(receipt["context_digests"], dict)
+                or not isinstance(receipt["analysis_digest"], str)):
+            raise IntakePending("历史归岗恢复凭证格式异常")
+        application_id = receipt["application_id"]
+        application_lock = self.redis.lock(
+            f"{self.application_lock_prefix}:web-stage:lock:{application_id}",
+            timeout=120, blocking_timeout=0,
+        )
+        if not application_lock.acquire(blocking=False):
+            raise IntakePending("应聘记录正在更新，历史归岗稍后重试")
+        try:
+            self._renew_application_lock(application_lock)
+            current = self.client.get_record(self.tables["应聘记录"], application_id)
+            observed = self._retry_application_snapshot(current["fields"])
+            baseline = receipt["baseline_application"]
+            target = receipt["target_application"]
+            source_ids = receipt["source_ids"]
+            if not self._retry_source_set_unchanged(receipt):
+                return {"status": "needs_review", "reason": "source_set_changed",
+                        "source_count": len(source_ids)}
+            if receipt["state"] == "done":
+                if not self._retry_application_matches(observed, baseline, target, done=True):
+                    return {"status": "needs_review", "reason": "application_changed",
+                            "source_count": len(source_ids)}
+                for source_id in source_ids:
+                    self._renew_application_lock(application_lock)
+                    source = self.client.get_record(self.tables["投递来源"], source_id)
+                    if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source_id]:
+                        return {"status": "needs_review", "reason": "source_changed",
+                                "source_count": len(source_ids)}
+                return {"status": "updated", "source_count": len(source_ids),
+                        "application_id": application_id, "job_id": target["岗位"][0],
+                        "demand_id": target["招聘需求"][0] if target["招聘需求"] else None}
+
+            application_fields = {
+                "应聘编号": target["应聘编号"], "岗位": target["岗位"],
+                "招聘需求": target["招聘需求"],
+            }
+            application_write_key = (
+                f"{self.prefix}:write:{_key('update', '应聘记录', application_id, application_fields)}"
+            )
+            target_matches = self._retry_application_matches(observed, baseline, target)
+            if receipt["application_state"] == "prepared" and observed != baseline:
+                return {"status": "needs_review", "reason": "application_changed",
+                        "source_count": len(source_ids)}
+            if receipt["application_state"] == "writing" and not (observed == baseline or target_matches):
+                return {"status": "needs_review", "reason": "application_changed",
+                        "source_count": len(source_ids)}
+            if receipt["application_state"] == "written" and not target_matches:
+                return {"status": "needs_review", "reason": "application_changed",
+                        "source_count": len(source_ids)}
+            if not self._retry_application_number_available(application_id, target["应聘编号"]):
+                return {"status": "needs_review", "reason": "application_number_conflict",
+                        "source_count": len(source_ids)}
+            if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
+                return {"status": "needs_review", "reason": "analysis_context_changed",
+                        "source_count": len(source_ids)}
+
+            if receipt["application_state"] != "written":
+                write_receipt = self._load(application_write_key)
+                if target_matches and write_receipt is None:
+                    # prepared/writing 期间人工恰好写成相同目标，不能冒认成恢复任务结果。
+                    return {"status": "needs_review", "reason": "application_changed",
+                            "source_count": len(source_ids)}
+                self._renew_application_lock(application_lock)
+                current = self.client.get_record(self.tables["应聘记录"], application_id)
+                fresh = self._retry_application_snapshot(current["fields"])
+                if not (fresh == baseline or (
+                        receipt["application_state"] == "writing"
+                        and write_receipt is not None
+                        and self._retry_application_matches(fresh, baseline, target))):
+                    return {"status": "needs_review", "reason": "application_changed",
+                            "source_count": len(source_ids)}
+                if receipt["application_state"] == "prepared":
+                    receipt["application_state"] = "writing"
+                    self._save(key, receipt)
+                if not self._retry_source_set_unchanged(receipt):
+                    return {"status": "needs_review", "reason": "source_set_changed",
+                            "source_count": len(source_ids)}
+                if not self._retry_application_number_available(application_id, target["应聘编号"]):
+                    return {"status": "needs_review", "reason": "application_number_conflict",
+                            "source_count": len(source_ids)}
+                self._renew_application_lock(application_lock)
+                current = self._write("update", "应聘记录", application_fields, record_id=application_id)
+                observed = self._retry_application_snapshot(current["fields"])
+                if not self._retry_application_matches(observed, baseline, target):
+                    raise IntakePending("历史归岗应聘写入尚未核实")
+                receipt["application_state"] = "written"
+                self._save(key, receipt)
+            completed = set(receipt.get("completed_sources", []))
+            for source_id in source_ids:
+                self._renew_application_lock(application_lock)
+                source = self.client.get_record(self.tables["投递来源"], source_id)
+                source_snapshot = self._retry_source_snapshot(source["fields"])
+                source_target = receipt["target_sources"][source_id]
+                if source_snapshot == source_target:
+                    completed.add(source_id)
+                    continue
+                if source_snapshot != receipt["baseline_sources"][source_id]:
+                    return {"status": "needs_review", "reason": "source_changed",
+                            "source_count": len(source_ids)}
+                if not self._retry_source_set_unchanged(receipt):
+                    return {"status": "needs_review", "reason": "source_set_changed",
+                            "source_count": len(source_ids)}
+                if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
+                    return {"status": "needs_review", "reason": "analysis_context_changed",
+                            "source_count": len(source_ids)}
+                self._renew_application_lock(application_lock)
+                confirmed = self.client.get_record(self.tables["应聘记录"], application_id)
+                if not self._retry_application_matches(
+                        self._retry_application_snapshot(confirmed["fields"]), baseline, target):
+                    return {"status": "needs_review", "reason": "application_changed",
+                            "source_count": len(source_ids)}
+                self._renew_application_lock(application_lock)
+                source = self.client.get_record(self.tables["投递来源"], source_id)
+                if self._retry_source_snapshot(source["fields"]) != receipt["baseline_sources"][source_id]:
+                    return {"status": "needs_review", "reason": "source_changed",
+                            "source_count": len(source_ids)}
+                self._update("投递来源", source, {
+                    "归岗依据": source_target["归岗依据"], "处理状态": source_target["处理状态"],
+                })
+                completed.add(source_id)
+                receipt["completed_sources"] = sorted(completed)
+                self._save(key, receipt)
+            if not self._retry_source_set_unchanged(receipt):
+                return {"status": "needs_review", "reason": "source_set_changed",
+                        "source_count": len(source_ids)}
+            if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
+                return {"status": "needs_review", "reason": "analysis_context_changed",
+                        "source_count": len(source_ids)}
+            for source_id in source_ids:
+                self._renew_application_lock(application_lock)
+                source = self.client.get_record(self.tables["投递来源"], source_id)
+                if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source_id]:
+                    return {"status": "needs_review", "reason": "source_changed",
+                            "source_count": len(source_ids)}
+            self._renew_application_lock(application_lock)
+            confirmed = self.client.get_record(self.tables["应聘记录"], application_id)
+            final_snapshot = self._retry_application_snapshot(confirmed["fields"])
+            if not self._retry_application_matches(final_snapshot, baseline, target):
+                return {"status": "needs_review", "reason": "application_changed",
+                        "source_count": len(source_ids)}
+            receipt.update(state="done", completed_sources=sorted(completed))
+            self._save(key, receipt)
+            return {"status": "updated", "source_count": len(source_ids),
+                    "application_id": application_id, "job_id": target["岗位"][0],
+                    "demand_id": target["招聘需求"][0] if target["招聘需求"] else None}
+        finally:
+            try:
+                application_lock.release()
+            except RedisError:
+                pass
+
+    def retry_job_analysis(self, source_id: str) -> dict:
+        """重跑旧模型失败来源，只窄更新原应聘岗位、需求和来源归岗结果。"""
+        if self.job_analyzer is None or self.application_lock_prefix is None:
+            raise ValueError("历史归岗恢复未配置模型或应聘写入锁")
+        self._discover()
+        self.lock = self.redis.lock(self.lock_key, timeout=300, blocking_timeout=0)
+        if not self.lock.acquire(blocking=False):
+            raise IntakePending("同一 Base 的入库任务正在执行")
+        try:
+            self._pending()
+            source = self.client.get_record(self.tables["投递来源"], source_id)
+            application = self._linked_record(source["fields"], "关联应聘", "应聘记录")
+            if application is None:
+                return {"status": "needs_review", "reason": "incomplete_relation", "source_count": 1}
+            application_id = application["record_id"]
+            receipt_key = f"{self.prefix}:job-retry:{application_id}"
+            receipt = self._load(receipt_key)
+            if receipt is not None:
+                was_done = receipt.get("state") == "done"
+                result = self._resume_job_retry(receipt_key, receipt)
+                if result["status"] == "updated" and was_done:
+                    result["status"] = "already_done"
+                return result
+            if _text(source["fields"].get("归岗依据")) != _JOB_RETRY_REASON:
+                return {"status": "already_done", "source_count": 1}
+            sources = self._application_sources(application_id)
+            if not sources:
+                return {"status": "needs_review", "reason": "incomplete_relation", "source_count": 1}
+            if any(_text(row["fields"].get("归岗依据")) != _JOB_RETRY_REASON for row in sources):
+                return {"status": "needs_review", "reason": "shared_with_other_source",
+                        "source_count": len(sources)}
+            if _links(application["fields"].get("岗位")) or _links(application["fields"].get("招聘需求")):
+                return {"status": "needs_review", "reason": "application_already_assigned",
+                        "source_count": len(sources)}
+            candidate_id = _links(application["fields"].get("候选人"), target_table_id=self.tables["候选人"])
+            if len(candidate_id) != 1:
+                return {"status": "needs_review", "reason": "application_candidate_invalid",
+                        "source_count": len(sources)}
+            baseline = self._retry_application_snapshot(application["fields"])
+            analysis_rows = self._analysis_rows()
+            analysis_digest = self._analysis_digest(analysis_rows)
+            targets = []
+            context_digests = {}
+            for grouped_source in sources:
+                grouped_resume = self._linked_record(grouped_source["fields"], "关联简历", "简历版本")
+                grouped_mailbox = self._mailbox_record(grouped_source["fields"])
+                if (grouped_resume is None or grouped_mailbox is None or not self._has_original(grouped_resume)
+                        or _links(grouped_resume["fields"].get("关联候选人"),
+                                  target_table_id=self.tables["候选人"]) != candidate_id
+                        or grouped_resume["fields"].get("解析状态") != "已解析"):
+                    return {"status": "needs_review", "reason": "incomplete_relation",
+                            "source_count": len(sources)}
+                filename = _text(grouped_resume["fields"].get("原始文件名"))
+                raw_text = _text(grouped_resume["fields"].get("解析文本"))
+                if not filename or not raw_text.strip():
+                    return {"status": "needs_review", "reason": "resume_text_missing",
+                            "source_count": len(sources)}
+                context_digests[grouped_source["record_id"]] = self._retry_context_digest(
+                    grouped_source, grouped_resume, grouped_mailbox)
+                try:
+                    structured = json.loads(_text(grouped_resume["fields"].get("结构化经历与技能")) or "{}")
+                    saved_meta = structured.get("meta", {}) if isinstance(structured, dict) else {}
+                    meta = _filename_meta(filename, FileMeta(
+                        job_title=_text(grouped_source["fields"].get("原始职位名")) or None,
+                        city=saved_meta.get("city") if isinstance(saved_meta.get("city"), str) else None,
+                    ))
+                    mailbox_owners = sorted(person["id"] for person in grouped_mailbox["fields"].get("飞书所有人", [])
+                                            if isinstance(person, dict) and isinstance(person.get("id"), str))
+                    if mailbox_owners != sorted(person["id"] for person in self.owners):
+                        return {"status": "needs_review", "reason": "mailbox_owner_changed",
+                                "source_count": len(sources)}
+                    job, demand, reason, review = self._job(
+                        meta.job_title, meta.city, _text(grouped_mailbox["fields"].get("邮箱地址")),
+                        _text(grouped_source["fields"].get("渠道")), filename=filename, raw_text=raw_text,
+                        analysis_rows=analysis_rows, propagate_analyzer_error=True,
+                    )
+                    demand_id = self._demand_id(job, demand, meta.city, analysis_rows)
+                except (IntakeReview, TypeError, ValueError):
+                    return {"status": "needs_review", "reason": "job_context_invalid",
+                            "source_count": len(sources)}
+                if review or job is None:
+                    return {"status": "needs_review", "reason": "job_unresolved",
+                            "source_count": len(sources)}
+                targets.append((grouped_source, job["record_id"], demand_id, reason))
+            if len({(job_id, demand_id) for _, job_id, demand_id, _ in targets}) != 1:
+                return {"status": "needs_review", "reason": "shared_application_conflict",
+                        "source_count": len(sources)}
+            job_id, demand_id = targets[0][1:3]
+            number = f"application:{_key(candidate_id[0], [job_id], demand_id)}"
+            duplicates = [row for row in self._rows("应聘记录", "应聘编号", number)
+                          if row["record_id"] != application_id]
+            if duplicates:
+                return {"status": "needs_review", "reason": "application_number_conflict",
+                        "source_count": len(sources)}
+            baseline_sources = {row["record_id"]: self._retry_source_snapshot(row["fields"])
+                                for row in sources}
+            target_sources = {}
+            for grouped_source, _, _, reason in targets:
+                target_sources[grouped_source["record_id"]] = {
+                    **baseline_sources[grouped_source["record_id"]],
+                    "归岗依据": reason, "处理状态": "已导入",
+                }
+            receipt = {
+                "state": "prepared", "application_state": "prepared", "application_id": application_id,
+                "source_ids": [row["record_id"] for row in sources],
+                "baseline_application": baseline,
+                "target_application": {**baseline, "应聘编号": number, "岗位": [job_id],
+                                       "招聘需求": [demand_id] if demand_id else []},
+                "baseline_sources": baseline_sources, "target_sources": target_sources,
+                "context_digests": context_digests, "analysis_digest": analysis_digest,
+                "completed_sources": [],
+            }
+            self._save(receipt_key, receipt)
+            return self._resume_job_retry(receipt_key, receipt)
+        finally:
+            try:
+                self.lock.release()
+            except RedisError:
+                pass
+            self.lock = None
+
     def _application(self, candidate: dict, resume: dict, job: dict | None, demand_id: str | None,
                      city: str | None) -> dict:
-        if job:
-            demands = [r for r in self._rows("招聘需求")
-                       if job["record_id"] in _links(r["fields"].get("关联岗位"))
-                       and r["fields"].get("状态") == "进行中"
-                       and (not _text(r["fields"].get("城市")) or _text(r["fields"].get("城市")) == (city or ""))]
-            if demand_id:
-                demands = [r for r in demands if r["record_id"] == demand_id]
-            if len(demands) > 1:
-                raise IntakeReview("同一岗位匹配多个进行中需求，等待人工确认")
-            demand_id = demands[0]["record_id"] if len(demands) == 1 else None
-        else:
-            demand_id = None
+        demand_id = self._demand_id(job, demand_id, city)
         jobs = [job["record_id"]] if job else []
         related = [r for r in self._rows("应聘记录")
                    if _links(r["fields"].get("候选人")) == [candidate["record_id"]]
