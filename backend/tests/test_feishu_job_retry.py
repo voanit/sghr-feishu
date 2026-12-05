@@ -388,3 +388,35 @@ def test_llm_encryption_key_rejects_file_and_environment_combination(tmp_path):
             "FEISHU_LLM_ENCRYPTION_KEY": "environment-key",
             "FEISHU_LLM_ENCRYPTION_KEY_FILE": str(key_file),
         }, worker)
+
+
+def test_admin_open_ids_come_from_enabled_recruitment_members():
+    from app.workers.feishu_job_retry import _admin_open_ids
+
+    rows = [
+        {"fields": {"企业标识": "tenant_a", "应用内用户标识": "ou_admin_b",
+                    "招聘角色": "招聘管理员", "启用": True}},
+        {"fields": {"企业标识": [{"type": "text", "text": "tenant_a"}],
+                    "应用内用户标识": [{"type": "text", "text": "ou_admin_a"}],
+                    "招聘角色": "招聘管理员", "启用": True}},
+        {"fields": {"企业标识": "tenant_a", "应用内用户标识": "ou_disabled",
+                    "招聘角色": "招聘管理员", "启用": False}},
+        {"fields": {"企业标识": "tenant_a", "应用内用户标识": "ou_recruiter",
+                    "招聘角色": "招聘专员", "启用": True}},
+        {"fields": {"企业标识": "tenant_other", "应用内用户标识": "ou_other",
+                    "招聘角色": "招聘管理员", "启用": True}},
+    ]
+    client = SimpleNamespace(search_records=lambda *args, **kwargs: rows)
+    test_runtime = SimpleNamespace(client=client, members_table="tbl_members", tenant_key="tenant_a")
+
+    assert _admin_open_ids(test_runtime) == ["ou_admin_a", "ou_admin_b"]
+
+
+def test_admin_open_ids_require_at_least_one_enabled_admin():
+    from app.workers.feishu_job_retry import _admin_open_ids
+
+    client = SimpleNamespace(search_records=lambda *args, **kwargs: [])
+    test_runtime = SimpleNamespace(client=client, members_table="tbl_members", tenant_key="tenant_a")
+
+    with pytest.raises(RuntimeError, match="未找到已启用的招聘管理员"):
+        _admin_open_ids(test_runtime)

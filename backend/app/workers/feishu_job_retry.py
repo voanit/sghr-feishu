@@ -77,6 +77,23 @@ def _llm_encryption_key(env, worker) -> str | None:
     return key
 
 
+def _admin_open_ids(runtime) -> list[str]:
+    rows = runtime.client.search_records(runtime.members_table, field_names=[
+        "企业标识", "应用内用户标识", "招聘角色", "启用",
+    ])
+    admins = []
+    for row in rows:
+        fields = row["fields"]
+        open_id = _plain(fields.get("应用内用户标识"))
+        if (fields.get("启用") is True and _plain(fields.get("企业标识")) == runtime.tenant_key
+                and fields.get("招聘角色") == "招聘管理员" and open_id.startswith("ou_")):
+            admins.append(open_id)
+    result = sorted(set(admins))
+    if not result:
+        raise RuntimeError("未找到已启用的招聘管理员")
+    return result
+
+
 def retry_job_analysis_batch(runtime, *, tables: dict, limit: int,
                              intake_factory: Callable[[str], object],
                              state_key: str | None = None) -> dict:
@@ -228,7 +245,7 @@ def main() -> int:
     spec.loader.exec_module(worker)
     key = _llm_encryption_key(env, worker)
     llm = SharedLLM(runtime, table_id=tables.get("LLM 配置"), encryption_key=key)
-    admin_ids = json.loads(env["FEISHU_ADMIN_OPEN_IDS"])
+    admin_ids = _admin_open_ids(runtime)
     intakes = []
 
     def intake_factory(owner_id: str) -> FeishuResumeIntake:
