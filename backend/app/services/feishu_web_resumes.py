@@ -10,7 +10,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from redis.exceptions import LockError
 
@@ -544,6 +544,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         stage_key = f"{key}:stage"
         pending_stage_key = f"{runtime.prefix}:web-stage:pending:{application_id}"
         lock = runtime.redis.lock(f"{runtime.prefix}:web-stage:lock:{application_id}", timeout=120, blocking_timeout=0)
+        number = "web-interview:" + hashlib.sha256(f"{application_id}:{body.request_id}".encode()).hexdigest()[:32]
 
         def save(receipt_key: str, value: dict) -> None:
             if not lock.reacquire() or not runtime.redis.set(receipt_key, json.dumps(value, ensure_ascii=False)):
@@ -558,6 +559,15 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 raise HTTPException(409, "本次面试编号存在重复记录，请在飞书核对")
             return (matches[0]["record_id"], load("面试记录", matches[0]["record_id"])) if matches else None
 
+        def reject_before_create(status: int, detail: str) -> JSONResponse:
+            # 同锁确认无执行凭证和稳定编号记录后，网页才可释放表单并另起请求；结果未知继续保留原编号。
+            error = {"detail": detail}
+            if receipt is None and read_interview(number) is None:
+                if not lock.reacquire():
+                    raise HTTPException(409, "面试安排核对锁已失效，请保留本次请求稍后重试")
+                error["schedule_request_state"] = "not_started"
+            return JSONResponse(error, status_code=status)
+
         try:
             with lock:
                 application = managed_application(application_id, open_id)
@@ -567,10 +577,10 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     raise HTTPException(409, "本次安排请求已绑定其他内容或操作人，请核对原安排")
                 if receipt is None and (application.get("阶段") not in _SCHEDULABLE_STAGES
                                         or application.get("流程状态") == "已结束"):
-                    raise HTTPException(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
+                    return reject_before_create(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
                 active = runtime.redis.get(active_key)
                 if active and json.loads(active).get("key") != key:
-                    raise HTTPException(409, "该应聘有尚未完成的面试安排，请先核对原请求")
+                    return reject_before_create(409, "该应聘有尚未完成的面试安排，请先核对原请求")
                 if receipt and receipt.get("interview_id"):
                     record_id = receipt["interview_id"]
                     fields = load("面试记录", record_id)
@@ -586,12 +596,11 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                         "日程状态": "未创建", "面试确认": "未确认"}
                     if any(value not in {item["name"] for item in definitions[name]["property"]["options"]}
                            for name, value in required_options.items()):
-                        raise HTTPException(422, "面试方式或初始化状态不在飞书当前选项中")
+                        return reject_before_create(422, "面试方式或初始化状态不在飞书当前选项中")
                     if receipt is None and _stage(application)["stage"] != body.expected_stage:
-                        raise HTTPException(409, "应聘阶段已变化，请刷新后安排")
+                        return reject_before_create(409, "应聘阶段已变化，请刷新后安排")
                     if "待面试" not in stage_options():
                         raise HTTPException(503, "飞书应聘阶段缺少待面试选项")
-                    number = "web-interview:" + hashlib.sha256(f"{application_id}:{body.request_id}".encode()).hexdigest()[:32]
                     expected = {"面试编号": number, "关联应聘": [application_id], "轮次": body.round_name,
                                 "开始时间": body.start_at, "结束时间": body.end_at, "时区": "Asia/Shanghai",
                                 "面试方式": body.method, "地点或会议链接": body.location,
@@ -603,14 +612,14 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                             raise HTTPException(409, "面试创建结果尚未核实，请保留本次请求稍后重试或在飞书核对")
                         if (application.get("阶段") not in _SCHEDULABLE_STAGES
                                 or application.get("流程状态") == "已结束"):
-                            raise HTTPException(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
+                            return reject_before_create(409, "当前应聘阶段或流程已结束，不能安排面试，请刷新后核对")
                         valid_ids = {person["id"] for person in enabled_interviewers()}
                         if not set(body.interviewer_ids) <= valid_ids:
-                            raise HTTPException(422, "面试官须从本企业已启用的招聘成员中选择")
+                            return reject_before_create(422, "面试官须从本企业已启用的招聘成员中选择")
                         if _stage(application)["stage"] != body.expected_stage:
-                            raise HTTPException(409, "应聘阶段已变化，请刷新后安排")
+                            return reject_before_create(409, "应聘阶段已变化，请刷新后安排")
                         if runtime.redis.get(pending_stage_key):
-                            raise HTTPException(409, "该应聘存在尚未核实的阶段修改，请先核对")
+                            return reject_before_create(409, "该应聘存在尚未核实的阶段修改，请先核对")
                         receipt = {"request": request, "open_id": open_id, "status": "sending"}
                         save(active_key, {"key": key})
                         save(key, receipt)
@@ -698,15 +707,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         attachments = _attachments(resume)
         if index >= len(attachments):
             raise HTTPException(404, "飞书上没有这份简历附件")
-        definitions = runtime._schema(tables["简历版本"], {"简历附件": 17})
-        try:
-            url = client.bitable_attachment_url(attachments[index]["file_token"], table_id=tables["简历版本"],
-                                                field_id=definitions["简历附件"]["field_id"], record_id=resume_id)
-        except FeishuError as exc:
-            if exc.code == 99991672:
-                raise HTTPException(503, "招聘数字员工尚未开通素材下载权限，请在飞书开放平台开通“下载云文档中的图片和附件”后重试") from None
-            raise
-        # 每个入口都重新核权并交换当前文件的临时链接，不把过期 URL 缓存在简历列表。
+        # 网站先核对投递访问权限，再进入原生简历记录，由飞书展示附件预览。
+        url = f"{runtime.base_url}?table={tables['简历版本']}&record={resume_id}"
         return RedirectResponse(url, status_code=303,
                                 headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 

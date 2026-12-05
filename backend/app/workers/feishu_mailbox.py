@@ -138,8 +138,8 @@ class NotificationOutbox:
                 record = _decode_json(expected_raw)
                 valid = (isinstance(record, dict)
                          and record.get("state") in {"queued", "sending", "unknown", "sent", "failed"}
-                         and ("prepare_retry_at" not in record
-                              or type(record["prepare_retry_at"]) is int)
+                         and all(field not in record or type(record[field]) is int
+                                 for field in ("prepare_retry_at", "send_retry_at"))
                          and all(isinstance(record.get(field), str) and record[field]
                                  for field in ("event_id", "recipient", "text", "uuid")))
                 if valid and "chat_id" in record:
@@ -164,8 +164,7 @@ class NotificationOutbox:
             if record["state"] != "queued":
                 self.redis.srem(self.active, key)
                 continue
-            if (record.get("resume_card") is True
-                    and record.get("prepare_retry_at", 0) > int(clock.time())):
+            if max(record.get("prepare_retry_at", 0), record.get("send_retry_at", 0)) > int(clock.time()):
                 continue
             self.ensure_lease()
             try:
@@ -202,8 +201,10 @@ class NotificationOutbox:
                 continue
             self.ensure_lease()
             record.pop("prepare_retry_at", None)
+            record.pop("send_retry_at", None)
             record["state"] = "sending"
-            self.redis.set(key, _json(record))
+            sending_raw = _json(record)
+            self.redis.set(key, sending_raw)
             try:
                 if "chat_id" in record:
                     if record.get("resume_card") is True:
@@ -214,6 +215,12 @@ class NotificationOutbox:
                 else:
                     result = self.client.send_text_message(record["recipient"], record["text"], record["uuid"])
             except FeishuError as exc:
+                if exc.http_status == 429 and not exc.outcome_unknown:
+                    # 限流已明确拒绝发送，保留原事件和 uuid，稍后重试；未知结果仍隔离。
+                    record.update(state="queued", send_retry_at=int(clock.time()) + 300)
+                    self.ensure_lease()
+                    self.redis.eval(_DEFER_NOTIFICATION, 2, key, self.active, sending_raw, _json(record))
+                    continue
                 record["state"] = "unknown" if exc.outcome_unknown else "failed"
                 record["code"] = exc.code if type(exc.code) is int else None
                 record["http_status"] = exc.http_status if type(exc.http_status) is int else None
@@ -408,12 +415,13 @@ class MailboxPoller:
         }
 
     def _queue_resume_notifications(self, messages) -> None:
-        if not self.notify_enabled or not self.notify_chat_id:
+        if not self.notify_chat_id:
             return
         for source_id in dict.fromkeys(source for message in messages for source in message.source_record_ids):
-            ready = self._source_ready_for_notification(source_id)
-            if ready is None:
+            source = self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
+            if not self._new_notification_source(source):
                 continue
+            # 先持久登记新来源；发送前再校验原件与负责人，关闭期和待处理来源都能继续原事件。
             self.outbox.enqueue_group(source_id, self.notify_chat_id, "新简历", resume_card=True)
 
     def _catchup_resume_notifications(self, state_key: str) -> None:
@@ -422,21 +430,25 @@ class MailboxPoller:
         chat_scope = hashlib.sha256(self.notify_chat_id.encode()).hexdigest()[:20]
         key = f"{state_key}:group-notification-catchup:{chat_scope}"
         receipt = _read_json(self.redis, key)
-        if receipt is None:
+        if receipt is not None and (
+                receipt.get("state") != "scanned" or not isinstance(receipt.get("pending"), list)
+                or any(not isinstance(source_id, str) or not source_id for source_id in receipt["pending"])
+                or type(receipt.get("version", 1)) is not int or receipt.get("version", 1) not in {1, 2}):
+            raise MailboxError("通知补齐检查点格式异常")
+        if receipt is None or receipt.get("version", 1) == 1:
             self.ensure_lease()
             rows = self.client.search_records(self.table_ids["投递来源"], {
                 "conjunction": "and", "conditions": [
                     {"field_name": "邮箱连接", "operator": "contains", "value": [self.connection_id]},
                 ],
             }, field_names=["邮箱连接", "邮件标识", "接收时间"])
-            receipt = {"state": "scanned", "pending": list(dict.fromkeys(
-                row["record_id"] for row in rows if self._new_notification_source(row["fields"])
-            ))}
+            # 旧凭证只扫描过一次，升级时补齐关闭期遗漏；新版关闭期已逐来源持久入队。
+            previous = receipt["pending"] if receipt else []
+            receipt = {"version": 2, "state": "scanned", "pending": list(dict.fromkeys([
+                *previous, *(row["record_id"] for row in rows if self._new_notification_source(row["fields"])),
+            ]))}
             if not self.redis.set(key, _json(receipt)):
                 raise MailboxError("通知补齐检查点未保存")
-        if (receipt.get("state") != "scanned" or not isinstance(receipt.get("pending"), list)
-                or any(not isinstance(source_id, str) or not source_id for source_id in receipt["pending"])):
-            raise MailboxError("通知补齐检查点格式异常")
         remaining = []
         for source_id in receipt["pending"]:
             self.ensure_lease()
@@ -448,7 +460,7 @@ class MailboxPoller:
                 continue
             # 稳定来源事件已发出或结果未知时 enqueue 保留原回执，重启补齐也不会重发。
             self.outbox.enqueue_group(source_id, self.notify_chat_id, "新简历", resume_card=True)
-        if remaining != receipt["pending"] and not self.redis.set(key, _json({"state": "scanned", "pending": remaining})):
+        if remaining != receipt["pending"] and not self.redis.set(key, _json({**receipt, "pending": remaining})):
             raise MailboxError("通知补齐检查点未保存")
 
     def _connection(self, requester_id: str | None = None) -> dict:
@@ -537,7 +549,8 @@ class MailboxPoller:
             state = _read_json(self.redis, state_key)
         # UIDVALIDITY 变化时重新冻结该代际高水位，不能将重新编号的历史信件当成新投递。
         self.notification_boundary = (folder, validity, state["highwater"])
-        self.outbox.drain()
+        if self.notify_enabled:
+            self.outbox.drain()
         snapshot = _json({"mailbox": self.email, "owner_ids": [self.owner_id],
                           "默认分配负责人": [self.owner_id]})
         operation_id = hashlib.sha256(
@@ -561,7 +574,8 @@ class MailboxPoller:
                 uid = int(bundle.message_uid)
                 if uid > state["highwater"]:
                     self._notify(f"new:{generation}:{uid}", "已检测到待入库，执行结果待处理", 1, 0)
-            self.outbox.drain()
+            if self.notify_enabled:
+                self.outbox.drain()
             raise MailboxError("邮箱入库本轮未确认完成，游标保留并等待下轮核对") from None
         self.ensure_lease()
         safe_uid = result.safe_last_uid
@@ -606,14 +620,15 @@ class MailboxPoller:
             pipe.set(state_key, _json(state))
             pipe.set(cursor_key, _json({"last_uid": state["last_uid"], "uid_validity": validity}))
             pipe.execute()
-        self.outbox.drain()
+        if self.notify_enabled:
+            self.outbox.drain()
         # pending/failed 已留来源与安全游标，但手动任务不能把部分未完成表述成成功。
         self.last_result = {"fetched_messages": len(result.messages),
                             "new_resumes": sum(message.new_resumes for message in result.messages),
                             "new_sources": sum(message.new_sources for message in result.messages)}
         succeeded = all(message.status in {"success", "needs_review"} for message in statuses.values())
-        # 首次补拉只在已持久推进的成功批次后立即续批，失败或停滞保留正常轮询间隔。
-        self.history_pending = succeeded and progressed and not state["history_done"]
+        # 历史和新增积压均在成功推进后续批，避免十封批量上限拖慢新增邮件；失败或停滞正常等待。
+        self.history_pending = succeeded and progressed and safe_uid < fetched.current_max_uid
         return succeeded
 
     def _notify(self, event_id: str, status_text: str, messages: int, resumes: int, *, history=False) -> None:
@@ -920,10 +935,15 @@ class MailboxScheduler:
                 return
             try:
                 entry["lease"].renew()
+            except Exception:
+                logger.error("邮箱租约未通过核对，该连接本轮跳过")
+                continue
+            try:
                 job = self._claim(entry)
             except Exception:
-                logger.error("邮箱租约或手动请求未通过核对，该连接本轮跳过")
-                continue
+                # 手动凭证异常保留原记录核对，自动轮询继续按本人邮箱授权执行。
+                logger.error("邮箱手动请求未通过核对，本轮仅执行到期自动采集")
+                job = None
             interval = entry.get("interval", self.interval)
             due = interval > 0 and now >= entry["next_due"]
             if due and job is None:

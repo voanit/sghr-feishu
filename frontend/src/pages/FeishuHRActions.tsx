@@ -182,10 +182,16 @@ export function FeishuHRActions({ target, onClose, onResult }: {
         context.refetch(),
       ]);
     },
-    onError: (error) => {
-      if (error instanceof ApiError && error.status === 422) {
+    onError: async (error) => {
+      // 只有服务端确认本次尚未创建时才可换号；普通冲突、网络错误和恢复请求继续沿用原编号。
+      if (error instanceof ApiError && typeof error.detail === "object" && error.detail !== null
+        && "schedule_request_state" in error.detail && error.detail.schedule_request_state === "not_started") {
+        const latest = await context.refetch();
+        if (!latest.data || latest.isError || latest.data.pending_interview_schedule) return;
+        setExpectedStage(latest.data.stage);
         setScheduleRequest(null);
         setScheduleRequestId(crypto.randomUUID());
+        setLocalNotice(`${error.message}。已重新读取最新应聘信息，请核对后保存安排。`);
       }
     },
   });

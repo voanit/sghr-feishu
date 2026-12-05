@@ -368,6 +368,16 @@ def test_history_batches_without_attachments_continue_until_persisted_highwater(
     assert state["history_done"] and state["last_uid"] == state["highwater"] == 20
 
 
+def test_live_backlog_continues_after_initial_history_is_complete(poller):
+    poller.pending.extend([fetch_result([], last_uid=10, max_uid=10),
+                           fetch_result([], last_uid=20, max_uid=25),
+                           fetch_result([], last_uid=25, max_uid=25)])
+    assert poller.poll_once() and not poller.history_pending
+    assert poller.poll_once() and poller.history_pending
+    assert poller.poll_once() and not poller.history_pending
+    assert poller.fetch_calls[-1]["last_uid"] == 20
+
+
 def test_failed_or_stalled_history_batch_does_not_request_immediate_retry(poller):
     poller.pending.extend([fetch_result([], last_uid=10, max_uid=20),
                            fetch_result([], last_uid=10, max_uid=20),
@@ -471,7 +481,7 @@ def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(po
     assert len({message[2] for message in poller.client.sent}) == 3 and uuid
 
 
-def test_group_pending_source_can_notify_after_completion_and_parse_failure_is_reviewable(poller):
+def test_group_pending_source_can_notify_after_completion_and_parse_failure_is_reviewable(poller, monkeypatch):
     poller.notify_chat_id, poller.default_owner_id = "oc_recruitment", "ou_owner"
     poller.notification_boundary = ("INBOX", "v1", 0)
     poller.table_ids["简历版本"] = "tbl_resumes"
@@ -483,13 +493,15 @@ def test_group_pending_source_can_notify_after_completion_and_parse_failure_is_r
     original_get = poller.client.get_record
     poller.client.get_record = lambda table, key: original_get(table, key) if table == "tbl_mail" else {
         "record_id": key, "fields": copy.deepcopy(source if key == "rec_source_1" else resume)}
+    now = [1_000]
+    monkeypatch.setattr(worker.clock, "time", lambda: now[0])
     message = SimpleNamespace(source_record_ids=["rec_source_1"])
     poller._queue_resume_notifications([message])
     poller.outbox.drain()
     assert not poller.client.sent
     # 网络 pending 未消耗成功事件，恢复后同来源可通知一次。
     source["处理状态"] = "已导入"
-    poller._queue_resume_notifications([message])
+    now[0] += 300
     poller.outbox.drain()
     poller._queue_resume_notifications([message])
     poller.outbox.drain()
@@ -563,6 +575,47 @@ def test_notification_enable_catches_up_new_uids_across_batches_and_restart_once
     assert records["rec_source_1"]["处理状态"] == "已导入"
 
 
+def test_second_notification_enable_sends_sources_collected_while_disabled_without_rescan(poller):
+    _, searches, add = notification_sources(poller)
+    poller.pending.append(fetch_result([], last_uid=10, max_uid=10))
+    poller.poll_once()
+    assert len(searches) == 1
+    poller.notify_enabled = False
+    add("rec_source_11", 11)
+    poller.pending.append(fetch_result([11], last_uid=11, max_uid=11))
+    poller.poll_once()
+    assert not poller.client.sent
+    assert notification_records(poller.redis)[0]["state"] == "queued"
+
+    poller.notify_enabled = True
+    poller.pending.append(fetch_result([], last_uid=11, max_uid=11))
+    poller.poll_once()
+
+    assert len(poller.client.sent) == 1 and len(searches) == 1
+    assert notification_records(poller.redis)[0]["state"] == "sent"
+
+
+def test_legacy_catchup_receipt_rescans_once_for_missing_disabled_period_sources(poller):
+    _, searches, add = notification_sources(poller)
+    poller.notify_enabled = False
+    poller.pending.append(fetch_result([], last_uid=10, max_uid=10))
+    poller.poll_once()
+    state_key = next(key for key in poller.redis.values if ":folder:" in key)
+    chat_scope = hashlib.sha256(poller.notify_chat_id.encode()).hexdigest()[:20]
+    receipt_key = f"{state_key}:group-notification-catchup:{chat_scope}"
+    poller.redis.set(receipt_key, json.dumps({"state": "scanned", "pending": []}))
+    add("rec_source_11", 11)
+    poller.notify_enabled = True
+    poller.pending.extend([fetch_result([], last_uid=11, max_uid=11),
+                           fetch_result([], last_uid=11, max_uid=11)])
+
+    poller.poll_once()
+    poller.poll_once()
+
+    assert len(poller.client.sent) == 1 and len(searches) == 1
+    assert json.loads(poller.redis.get(receipt_key))["version"] == 2
+
+
 def test_notification_catchup_rechecks_unready_source_without_rescanning_or_resending_unknown(poller):
     records, searches, add = notification_sources(poller)
     poller.notify_enabled = False
@@ -586,7 +639,7 @@ def test_notification_catchup_rechecks_unready_source_without_rescanning_or_rese
     notification = notification_records(poller.redis)[0]
     assert notification["state"] == "unknown"
     # 模拟扫描凭证在入队后落盘失败，重查稳定来源事件仍不能重发结果未知的通知。
-    poller.redis.set(receipt_key, json.dumps({"state": "scanned", "pending": ["rec_pending"]}))
+    poller.redis.set(receipt_key, json.dumps({"version": 2, "state": "scanned", "pending": ["rec_pending"]}))
     poller.pending.append(fetch_result([], last_uid=13, max_uid=13))
     poller.poll_once()
     assert len(poller.client.sent) == 1 and len(searches) == 1
@@ -626,6 +679,54 @@ def test_group_outbox_retains_unknown_result_without_resending():
     assert len(client.sent) == 1
     record = notification_records(redis)[0]
     assert record["state"] == "unknown" and record["mention_open_ids"] == ["ou_owner"]
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_resume_card_rate_limit_retries_only_confirmed_unsent_result(monkeypatch, unknown):
+    redis, client = MemoryRedis(), Client()
+    now = [1_000]
+    monkeypatch.setattr(worker.clock, "time", lambda: now[0])
+    client.failure = FeishuError("rate limited", http_status=429, outcome_unknown=unknown)
+    outbox = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, _no_op,
+        lambda _: ["ou_owner"], lambda *_: {"schema": "2.0"},
+    )
+    outbox.enqueue_group("rec_source", "oc_recruitment", "新简历", resume_card=True)
+    key = next(iter(redis.smembers(outbox.active)))
+    outbox.drain()
+    first = json.loads(redis.get(key))
+    assert first["state"] == ("unknown" if unknown else "queued")
+    client.failure = None
+    outbox.drain()
+    assert len(client.sent) == 1
+    now[0] += 300
+    outbox.drain()
+    assert len(client.sent) == (1 if unknown else 2)
+    assert json.loads(redis.get(key))["state"] == ("unknown" if unknown else "sent")
+    assert len({sent[2] for sent in client.sent}) == 1
+
+
+def test_rate_limit_recovery_never_overwrites_newer_sent_receipt():
+    redis, client = MemoryRedis(), Client()
+    outbox = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, _no_op,
+        lambda _: ["ou_owner"], lambda *_: {"schema": "2.0"},
+    )
+    outbox.enqueue_group("rec_source", "oc_recruitment", "新简历", resume_card=True)
+    key = next(iter(redis.smembers(outbox.active)))
+
+    def completed_elsewhere(*args):
+        record = json.loads(redis.get(key))
+        record.update(state="sent", message_id="om_verified")
+        redis.set(key, json.dumps(record))
+        redis.srem(outbox.active, key)
+        raise FeishuError("rate limited", http_status=429)
+
+    client.send_group_card_message = completed_elsewhere
+    outbox.drain()
+
+    assert json.loads(redis.get(key))["state"] == "sent"
+    assert key not in redis.smembers(outbox.active)
 
 
 def test_resume_card_outbox_freezes_sending_payload_and_keeps_legacy_group_receipts():
@@ -1376,6 +1477,28 @@ def test_mismatched_manual_job_never_fetches_or_overwrites_foreign_job(tmp_path,
     f.scheduler.tick(now=0)
     assert not f.events
     assert json.loads(f.redis.get("feishu:mailbox:job:job1")) == raw
+
+
+@pytest.mark.parametrize("invalid", ["missing", "malformed", "foreign"])
+def test_invalid_manual_request_does_not_block_due_automatic_poll(tmp_path, monkeypatch, invalid):
+    f = scheduler_fixture(tmp_path, monkeypatch)
+    request = enqueue_job(f)
+    job_key = "feishu:mailbox:job:job1"
+    if invalid == "missing":
+        f.redis.delete(job_key)
+    elif invalid == "malformed":
+        f.redis.set(job_key, "not-json")
+    else:
+        record = json.loads(f.redis.get(job_key))
+        record["connection_id"] = "rec_foreign"
+        f.redis.set(job_key, json.dumps(record))
+    original = f.redis.get(job_key)
+
+    f.scheduler.tick(now=0)
+
+    assert f.events == ["rec_mail0", "rec_mail1"]
+    assert f.pollers["rec_mail0"].requester_ids == [None]
+    assert f.redis.get(request) == "job1" and f.redis.get(job_key) == original
 
 
 @pytest.mark.parametrize("after_apply", [False, True])

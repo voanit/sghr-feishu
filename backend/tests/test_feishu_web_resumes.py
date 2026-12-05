@@ -1,6 +1,7 @@
 import json
 from copy import deepcopy
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -163,10 +164,10 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
     assert base.downloads == []
     attachment = client.get("/resumes/rec_source/attachments/0")
     assert attachment.status_code == 303
-    expected_url = "https://attachments.feishu.cn/asset1"
-    assert attachment.headers["location"] == expected_url
+    expected_url = "https://team.feishu.cn/wiki/recruitment?table=简历版本&record=rec_resume"
+    assert unquote(attachment.headers["location"]) == expected_url
     assert data["items"][0]["attachments"] == [{"name": "resume.pdf", "url": "/api/feishu-recruitment/resumes/rec_source/attachments/0?scope=mine"}]
-    assert base.downloads == [("asset1", "简历版本", "fld_file", "rec_resume")]
+    assert base.downloads == []
     base.tables["简历版本"]["rec_resume"]["可访问人员"] = []
     assert client.get("/resumes/rec_source/attachments/0").status_code == 303
     assert client.get("/resumes").json()["total"] == 1
@@ -499,6 +500,32 @@ def test_interview_schedule_checks_stage_permissions_people_and_time():
     assert client.post(url, json=body).status_code == 403
 
 
+def test_interview_schedule_marks_only_confirmed_unstarted_rejections():
+    client, base = site(hr_base())
+    url = "/applications/rec_app/interviews"
+    body = schedule_body()
+    base.tables["应聘记录"]["rec_app"]["阶段"] = "已联系"
+    rejected = client.post(url, json=body)
+    assert rejected.status_code == 409
+    assert rejected.json()["schedule_request_state"] == "not_started"
+    assert not base.creates and not client.app.state.pending
+
+    body["expected_stage"] = "已联系"
+    invalid_person = client.post(url, json={**body, "interviewer_ids": ["ou_unknown"]})
+    assert invalid_person.status_code == 422
+    assert invalid_person.json()["schedule_request_state"] == "not_started"
+    assert not base.creates and not client.app.state.pending
+
+    assert client.post(url, json=body).status_code == 200
+    # 回执丢失也须按稳定面试编号核对，已有面试不能被标记为未开始并换号重建。
+    client.app.state.pending.clear()
+    base.tables["应聘记录"]["rec_app"]["阶段"] = "面试中"
+    replay = client.post(url, json=body)
+    assert replay.status_code == 409
+    assert "schedule_request_state" not in replay.json()
+    assert len(base.creates) == 1
+
+
 def test_interview_schedule_unknown_creation_recovers_saved_row_without_second_create():
     client, base = site(hr_base())
     base.create_error = FeishuError("timeout", outcome_unknown=True)
@@ -516,6 +543,7 @@ def test_interview_schedule_unknown_without_row_never_recreates_and_blocks_new_r
     url = "/applications/rec_app/interviews"
     body = schedule_body()
     assert client.post(url, json=body).status_code == 409
+    assert "schedule_request_state" not in client.post(url, json=body).json()
     assert client.get("/applications/rec_app/hr-context").json()["pending_interview_schedule"] == body
     assert client.post(url, json=body).status_code == 409
     assert client.post(url, json={**body, "request_id": "schedule_request_0002"}).status_code == 409
