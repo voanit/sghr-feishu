@@ -661,8 +661,7 @@ class FeishuResumeIntake:
                                      if isinstance(person, dict) and isinstance(person.get("id"), str)),
         })
 
-    def _read_retry_context_digest(self, source_id: str) -> str:
-        source = self.client.get_record(self.tables["投递来源"], source_id)
+    def _read_retry_context_digest(self, source: dict) -> str:
         resume = self._linked_record(source["fields"], "关联简历", "简历版本")
         mailbox = self._mailbox_record(source["fields"])
         if resume is None or mailbox is None:
@@ -716,21 +715,17 @@ class FeishuResumeIntake:
         return done or all(observed.get(name) == baseline.get(name)
                            for name in baseline.keys() - target_fields)
 
-    def _retry_contexts_unchanged(self, receipt: dict, application_lock, source_ids: list[str]) -> bool:
-        for source_id in source_ids:
+    def _retry_contexts_unchanged(self, receipt: dict, application_lock, sources: list[dict]) -> bool:
+        for source in sources:
             self._renew_application_lock(application_lock)
             try:
-                digest = self._read_retry_context_digest(source_id)
+                digest = self._read_retry_context_digest(source)
             except IntakeReview:
                 return False
-            if digest != receipt["context_digests"].get(source_id):
+            if digest != receipt["context_digests"].get(source["record_id"]):
                 return False
         self._renew_application_lock(application_lock)
         return self._analysis_digest(self._analysis_rows()) == receipt["analysis_digest"]
-
-    def _retry_source_set_unchanged(self, receipt: dict) -> bool:
-        current = self._application_sources(receipt["application_id"])
-        return [row["record_id"] for row in current] == receipt["source_ids"]
 
     def _retry_application_number_available(self, application_id: str, number: str) -> bool:
         return not any(row["record_id"] != application_id
@@ -776,23 +771,22 @@ class FeishuResumeIntake:
         if not application_lock.acquire(blocking=False):
             raise IntakePending("应聘记录正在更新，历史归岗稍后重试")
         try:
-            self._renew_application_lock(application_lock)
-            current = self.client.get_record(self.tables["应聘记录"], application_id)
-            observed = self._retry_application_snapshot(current["fields"])
             baseline = receipt["baseline_application"]
             target = receipt["target_application"]
             source_ids = receipt["source_ids"]
-            if not self._retry_source_set_unchanged(receipt):
+            sources = self._application_sources(application_id)
+            if [source["record_id"] for source in sources] != source_ids:
                 return {"status": "needs_review", "reason": "source_set_changed",
                         "source_count": len(source_ids)}
             if receipt["state"] == "done":
+                self._renew_application_lock(application_lock)
+                current = self.client.get_record(self.tables["应聘记录"], application_id)
+                observed = self._retry_application_snapshot(current["fields"])
                 if not self._retry_application_matches(observed, baseline, target, done=True):
                     return {"status": "needs_review", "reason": "application_changed",
                             "source_count": len(source_ids)}
-                for source_id in source_ids:
-                    self._renew_application_lock(application_lock)
-                    source = self.client.get_record(self.tables["投递来源"], source_id)
-                    if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source_id]:
+                for source in sources:
+                    if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source["record_id"]]:
                         return {"status": "needs_review", "reason": "source_changed",
                                 "source_count": len(source_ids)}
                 return {"status": "updated", "source_count": len(source_ids),
@@ -806,6 +800,17 @@ class FeishuResumeIntake:
             application_write_key = (
                 f"{self.prefix}:write:{_key('update', '应聘记录', application_id, application_fields)}"
             )
+            # 开写前复用本轮刚读到的来源，完整核对一次决策依赖。
+            # 写后核实实际目标字段，避免正文后续补充让已完成写入留下假半完成回执。
+            if not self._retry_contexts_unchanged(receipt, application_lock, sources):
+                return {"status": "needs_review", "reason": "analysis_context_changed",
+                        "source_count": len(source_ids)}
+            if not self._retry_application_number_available(application_id, target["应聘编号"]):
+                return {"status": "needs_review", "reason": "application_number_conflict",
+                        "source_count": len(source_ids)}
+            self._renew_application_lock(application_lock)
+            current = self.client.get_record(self.tables["应聘记录"], application_id)
+            observed = self._retry_application_snapshot(current["fields"])
             target_matches = self._retry_application_matches(observed, baseline, target)
             if receipt["application_state"] == "prepared" and observed != baseline:
                 return {"status": "needs_review", "reason": "application_changed",
@@ -816,12 +821,6 @@ class FeishuResumeIntake:
             if receipt["application_state"] == "written" and not target_matches:
                 return {"status": "needs_review", "reason": "application_changed",
                         "source_count": len(source_ids)}
-            if not self._retry_application_number_available(application_id, target["应聘编号"]):
-                return {"status": "needs_review", "reason": "application_number_conflict",
-                        "source_count": len(source_ids)}
-            if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
-                return {"status": "needs_review", "reason": "analysis_context_changed",
-                        "source_count": len(source_ids)}
 
             if receipt["application_state"] != "written":
                 write_receipt = self._load(application_write_key)
@@ -829,24 +828,9 @@ class FeishuResumeIntake:
                     # prepared/writing 期间人工恰好写成相同目标，不能冒认成恢复任务结果。
                     return {"status": "needs_review", "reason": "application_changed",
                             "source_count": len(source_ids)}
-                self._renew_application_lock(application_lock)
-                current = self.client.get_record(self.tables["应聘记录"], application_id)
-                fresh = self._retry_application_snapshot(current["fields"])
-                if not (fresh == baseline or (
-                        receipt["application_state"] == "writing"
-                        and write_receipt is not None
-                        and self._retry_application_matches(fresh, baseline, target))):
-                    return {"status": "needs_review", "reason": "application_changed",
-                            "source_count": len(source_ids)}
                 if receipt["application_state"] == "prepared":
                     receipt["application_state"] = "writing"
                     self._save(key, receipt)
-                if not self._retry_source_set_unchanged(receipt):
-                    return {"status": "needs_review", "reason": "source_set_changed",
-                            "source_count": len(source_ids)}
-                if not self._retry_application_number_available(application_id, target["应聘编号"]):
-                    return {"status": "needs_review", "reason": "application_number_conflict",
-                            "source_count": len(source_ids)}
                 self._renew_application_lock(application_lock)
                 current = self._write("update", "应聘记录", application_fields, record_id=application_id)
                 observed = self._retry_application_snapshot(current["fields"])
@@ -866,39 +850,18 @@ class FeishuResumeIntake:
                 if source_snapshot != receipt["baseline_sources"][source_id]:
                     return {"status": "needs_review", "reason": "source_changed",
                             "source_count": len(source_ids)}
-                if not self._retry_source_set_unchanged(receipt):
-                    return {"status": "needs_review", "reason": "source_set_changed",
-                            "source_count": len(source_ids)}
-                if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
-                    return {"status": "needs_review", "reason": "analysis_context_changed",
-                            "source_count": len(source_ids)}
-                self._renew_application_lock(application_lock)
-                confirmed = self.client.get_record(self.tables["应聘记录"], application_id)
-                if not self._retry_application_matches(
-                        self._retry_application_snapshot(confirmed["fields"]), baseline, target):
-                    return {"status": "needs_review", "reason": "application_changed",
-                            "source_count": len(source_ids)}
-                self._renew_application_lock(application_lock)
-                source = self.client.get_record(self.tables["投递来源"], source_id)
-                if self._retry_source_snapshot(source["fields"]) != receipt["baseline_sources"][source_id]:
-                    return {"status": "needs_review", "reason": "source_changed",
-                            "source_count": len(source_ids)}
                 self._update("投递来源", source, {
                     "归岗依据": source_target["归岗依据"], "处理状态": source_target["处理状态"],
                 })
                 completed.add(source_id)
                 receipt["completed_sources"] = sorted(completed)
                 self._save(key, receipt)
-            if not self._retry_source_set_unchanged(receipt):
+            sources = self._application_sources(application_id)
+            if [source["record_id"] for source in sources] != source_ids:
                 return {"status": "needs_review", "reason": "source_set_changed",
                         "source_count": len(source_ids)}
-            if not self._retry_contexts_unchanged(receipt, application_lock, source_ids):
-                return {"status": "needs_review", "reason": "analysis_context_changed",
-                        "source_count": len(source_ids)}
-            for source_id in source_ids:
-                self._renew_application_lock(application_lock)
-                source = self.client.get_record(self.tables["投递来源"], source_id)
-                if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source_id]:
+            for source in sources:
+                if self._retry_source_snapshot(source["fields"]) != receipt["target_sources"][source["record_id"]]:
                     return {"status": "needs_review", "reason": "source_changed",
                             "source_count": len(source_ids)}
             self._renew_application_lock(application_lock)

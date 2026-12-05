@@ -915,7 +915,7 @@ def test_retry_job_analysis_rereads_application_immediately_before_write(runtime
     assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
 
 
-def test_retry_job_analysis_rechecks_dependencies_before_each_source_write(runtime):
+def test_retry_job_analysis_finishes_verified_snapshot_when_resume_changes_after_write(runtime):
     job = standard_job(runtime)
     runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
     run(runtime, fetched(title="渠道岗位"))
@@ -943,12 +943,14 @@ def test_retry_job_analysis_rechecks_dependencies_before_each_source_write(runti
 
     result = runtime.retry_job_analysis(sources[0]["record_id"])
 
-    assert result["status"] == "needs_review" and result["reason"] == "analysis_context_changed"
-    assert sources[0]["fields"]["处理状态"] == "已导入"
-    assert sources[1]["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+    assert result["status"] == "updated"
+    assert all(source["fields"]["处理状态"] == "已导入" for source in sources)
+    assert resumes[1]["fields"]["解析文本"].endswith("人工补充了不同求职方向")
+    receipt = next(json.loads(raw) for key, raw in runtime.redis.data.items() if ":job-retry:" in key)
+    assert receipt["state"] == "done"
 
 
-def test_retry_job_analysis_rechecks_completed_source_before_next_write(runtime):
+def test_retry_job_analysis_preserves_resume_edit_after_its_source_write(runtime):
     job = standard_job(runtime)
     runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
     run(runtime, fetched(title="渠道岗位"))
@@ -976,9 +978,11 @@ def test_retry_job_analysis_rechecks_completed_source_before_next_write(runtime)
 
     result = runtime.retry_job_analysis(sources[0]["record_id"])
 
-    assert result["status"] == "needs_review" and result["reason"] == "analysis_context_changed"
-    assert sources[0]["fields"]["处理状态"] == "已导入"
-    assert sources[1]["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+    assert result["status"] == "updated"
+    assert all(source["fields"]["处理状态"] == "已导入" for source in sources)
+    assert resumes[0]["fields"]["解析文本"].endswith("人工补充了不同求职方向")
+    receipt = next(json.loads(raw) for key, raw in runtime.redis.data.items() if ":job-retry:" in key)
+    assert receipt["state"] == "done"
 
 
 def test_retry_job_analysis_reads_all_sources_before_marking_receipt_done(runtime):
