@@ -20,6 +20,15 @@ from app.services.feishu_resume_intake import FeishuResumeIntake
 JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
 JOB_RETRY_BATCH_STRATEGY = "hybrid-v2"
 _RESULT_STATUSES = {"updated", "already_done", "needs_review"}
+_REVIEW_REASONS = {
+    "analysis_context_changed", "analyzer_evidence_invalid", "analyzer_no_unique_job",
+    "analyzer_result_invalid", "analyzer_unavailable", "application_already_assigned",
+    "application_candidate_invalid", "application_changed", "application_number_conflict",
+    "filename_missing", "incomplete_relation", "job_context_changed", "job_context_invalid",
+    "job_unresolved", "mailbox_owner_changed", "mapping_conflict", "mapping_requires_review",
+    "shared_application_conflict", "shared_with_other_source", "source_changed",
+    "source_set_changed", "standard_jobs_unavailable",
+}
 
 
 def _default_state_key(runtime, tables: dict) -> str:
@@ -126,6 +135,7 @@ def retry_job_analysis_batch(runtime, *, tables: dict, limit: int,
                 incomplete_sources += 1
 
         results = Counter()
+        review_reasons = Counter()
         if incomplete_sources:
             results["incomplete_relation"] = incomplete_sources
         attempted = updated_sources = 0
@@ -166,6 +176,12 @@ def retry_job_analysis_batch(runtime, *, tables: dict, limit: int,
                 results["invalid_result"] += 1
                 return "invalid_result"
             results[status] += 1
+            if status == "needs_review":
+                review_reason = result.get("review_reason") or result.get("reason")
+                # 只输出固定原因码，异常返回中的记录标识或原文统一计入 other。
+                if not isinstance(review_reason, str) or review_reason not in _REVIEW_REASONS:
+                    review_reason = "other"
+                review_reasons[review_reason] += 1
             if status in {"updated", "already_done"}:
                 updated_sources += source_count
             return status
@@ -222,6 +238,7 @@ def retry_job_analysis_batch(runtime, *, tables: dict, limit: int,
             "candidate_applications": len(groups),
             "attempted_applications": attempted,
             "result_counts": dict(sorted(results.items())),
+            "review_reason_counts": dict(sorted(review_reasons.items())),
             "updated_sources": updated_sources,
             "phase": state["phase"],
             "cycle_complete": cycle_complete,

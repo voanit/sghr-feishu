@@ -99,6 +99,7 @@ def test_batch_groups_shared_application_and_reports_unowned_without_ids():
         "candidate_applications": 2,
         "attempted_applications": 1,
         "result_counts": {"updated": 1, "unowned_mailbox": 1},
+        "review_reason_counts": {},
         "updated_sources": 2,
         "phase": "scan",
         "cycle_complete": True,
@@ -218,6 +219,59 @@ def test_batch_cursor_advances_past_reviewed_application_across_processes():
     ]
     assert [summary["cycle_complete"] for summary in summaries] == [False, False, True]
     assert all("rec_" not in str(summary) and "ou_" not in str(summary) for summary in summaries)
+
+
+def test_batch_reports_allowlisted_review_reasons_without_record_data():
+    from app.workers.feishu_job_retry import retry_job_analysis_batch
+
+    client = Client()
+    client.sources = client.sources[:2]
+    calls = []
+
+    class ReviewIntake(Intake):
+        def retry_job_analysis(self, source_id):
+            self.calls.append((self.owner, source_id))
+            return {
+                "status": "needs_review", "reason": "job_unresolved",
+                "review_reason": "analyzer_evidence_invalid", "source_count": 2,
+            }
+
+    summary = retry_job_analysis_batch(
+        runtime(client),
+        tables={"投递来源": "tbl_sources", "应聘记录": "tbl_applications",
+                "邮箱连接": "tbl_mailboxes"},
+        limit=1,
+        intake_factory=lambda owner: ReviewIntake(owner, calls),
+    )
+
+    assert summary["review_reason_counts"] == {"analyzer_evidence_invalid": 1}
+    assert "rec_" not in str(summary) and "ou_" not in str(summary)
+
+
+@pytest.mark.parametrize("review_reason", ["rec_private_ou_private", ["rec_private"], {"id": "ou_private"}])
+def test_batch_redacts_unknown_review_reason(review_reason):
+    from app.workers.feishu_job_retry import retry_job_analysis_batch
+
+    client = Client()
+    client.sources = client.sources[:2]
+
+    class ReviewIntake(Intake):
+        def retry_job_analysis(self, _source_id):
+            return {
+                "status": "needs_review", "reason": "job_unresolved",
+                "review_reason": review_reason, "source_count": 2,
+            }
+
+    summary = retry_job_analysis_batch(
+        runtime(client),
+        tables={"投递来源": "tbl_sources", "应聘记录": "tbl_applications",
+                "邮箱连接": "tbl_mailboxes"},
+        limit=1,
+        intake_factory=lambda owner: ReviewIntake(owner, []),
+    )
+
+    assert summary["review_reason_counts"] == {"other": 1}
+    assert "rec_private" not in str(summary) and "ou_private" not in str(summary)
 
 
 def test_batch_retries_errors_only_after_normal_scan_finishes():

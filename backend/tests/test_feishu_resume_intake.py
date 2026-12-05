@@ -1052,8 +1052,40 @@ def test_retry_job_analysis_calls_model_once_and_keeps_review_when_unavailable(r
     result = runtime.retry_job_analysis(source["record_id"])
 
     assert result["status"] == "needs_review" and result["reason"] == "job_unresolved"
+    assert result["review_reason"] == "analyzer_unavailable"
     assert len(calls) == 1
     assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_accepts_original_title_as_model_evidence(runtime):
+    selected = runtime.client.create_record("岗位库", {
+        "岗位编号": "ai-fullstack", "标准名称": "AI全栈研发", "岗位类别": "技术",
+        "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.client.create_record("岗位库", {
+        "岗位编号": "android", "标准名称": "安卓开发", "岗位类别": "技术",
+        "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位", data=b"Email: candidate@example.com"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    resume = runtime.client.rows["简历版本"][0]
+    source["fields"]["原始职位名"] = "技术"
+    resume["fields"].update({
+        "原始文件名": "candidate.txt",
+        "解析文本": "Email: candidate@example.com",
+        "结构化经历与技能": json.dumps({"meta": {}}),
+    })
+    runtime.job_analyzer = lambda context: {
+        "job_id": selected["record_id"], "evidence": [context["title"]],
+        "reason": "原始投递职位属于技术方向",
+    }
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "updated"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [selected["record_id"]]
 
 
 def test_done_job_retry_allows_later_hr_followup_changes(runtime):

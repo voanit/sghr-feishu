@@ -500,7 +500,7 @@ class FeishuResumeIntake:
     def _job(self, title: str | None, city: str | None, mailbox: str, channel: str, *,
              filename: str = "", raw_text: str = "", analysis_rows: dict | None = None,
              propagate_analyzer_error: bool = False,
-             ) -> tuple[dict | None, str | None, str, bool]:
+             ) -> tuple[dict | None, str | None, str, bool, str | None]:
         mapping_rows = analysis_rows["mappings"] if analysis_rows is not None else self._rows("渠道岗位映射")
         mappings = [r for r in mapping_rows
                     if _text(r["fields"].get("渠道")) == channel
@@ -524,21 +524,23 @@ class FeishuResumeIntake:
             if len(ids) == 1 and len(demands) <= 1:
                 job = by_id.get(next(iter(ids)))
                 if job:
-                    return job, next(iter(demands), None), "已确认的渠道岗位映射", False
-            return None, None, "渠道岗位映射存在冲突或关联岗位不可用", True
+                    return job, next(iter(demands), None), "已确认的渠道岗位映射", False, None
+            return None, None, "渠道岗位映射存在冲突或关联岗位不可用", True, "mapping_conflict"
         if any(r["fields"].get("状态") != "自动待核实" for r in mappings):
             # 有明确适用条件或人工标记的冲突时，自动归岗不能绕过尚未满足的来源约束。
-            return None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗", True
+            return (None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗",
+                    True, "mapping_requires_review")
         keyword = _job_keyword(title or "")
         matches = [r for r in jobs if keyword and _job_keyword(
             _text(r["fields"].get("标准名称")).strip()
         ) == keyword]
         if len(matches) == 1:
-            return matches[0], None, "标题规范化后唯一匹配标准岗位", False
+            return matches[0], None, "标题规范化后唯一匹配标准岗位", False, None
         unresolved_reason = ("标题对应多个启用岗位，等待人工归岗" if len(matches) > 1
                              else "尚未唯一匹配标准岗位，保留原件等待确认归岗")
         if not jobs or self.job_analyzer is None:
-            return None, None, unresolved_reason, True
+            review_reason = "standard_jobs_unavailable" if not jobs else "analyzer_unavailable"
+            return None, None, unresolved_reason, True, review_reason
         context = {"filename": filename, "raw_text": raw_text, "title": title or "", "jobs": [
             {"id": row["record_id"], "name": _text(row["fields"].get("标准名称")),
              "category": _text(row["fields"].get("岗位类别")),
@@ -548,18 +550,21 @@ class FeishuResumeIntake:
         except Exception:
             if propagate_analyzer_error:
                 raise
-            return None, None, _JOB_RETRY_REASON, True
+            return None, None, _JOB_RETRY_REASON, True, "analyzer_unavailable"
         if not isinstance(analysis, dict):
-            return None, None, "岗位分析结果格式无效，等待确认归岗", True
+            return None, None, "岗位分析结果格式无效，等待确认归岗", True, "analyzer_result_invalid"
         job_id, evidence, reason = analysis.get("job_id"), analysis.get("evidence"), analysis.get("reason")
         if job_id is None:
-            return None, None, "岗位分析未取得唯一结论，等待确认归岗", True
+            return None, None, "岗位分析未取得唯一结论，等待确认归岗", True, "analyzer_no_unique_job"
+        # 模型提示允许引用原始职位标题，入库校验必须使用同一份证据范围。
         if (not isinstance(job_id, str) or job_id not in by_id
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > 2000
                 or not isinstance(evidence, list) or not 1 <= len(evidence) <= 10
                 or any(not isinstance(quote, str) or not quote.strip() or len(quote) > 1000
-                       or (quote not in filename and quote not in raw_text) for quote in evidence)):
-            return None, None, "岗位分析缺少可核对的原文证据，等待确认归岗", True
+                       or (quote not in filename and quote not in (title or "") and quote not in raw_text)
+                       for quote in evidence)):
+            return (None, None, "岗位分析缺少可核对的原文证据，等待确认归岗",
+                    True, "analyzer_evidence_invalid")
         self._renew()
         current = self.client.get_record(self.tables["岗位库"], job_id)
         before, after = by_id[job_id]["fields"], current["fields"]
@@ -567,8 +572,9 @@ class FeishuResumeIntake:
                 for name in ("标准名称", "岗位类别", "岗位职责"))
                 or any(after.get(name) != before.get(name) for name in ("状态", "核实状态"))
                 or _links(after.get("归并目标")) != _links(before.get("归并目标"))):
-            return None, None, "岗位分析期间标准岗位发生变化，等待确认归岗", True
-        return current, None, f"标准岗位分析：{reason.strip()}；原文依据：{'；'.join(evidence)}", False
+            return (None, None, "岗位分析期间标准岗位发生变化，等待确认归岗",
+                    True, "job_context_changed")
+        return current, None, f"标准岗位分析：{reason.strip()}；原文依据：{'；'.join(evidence)}", False, None
 
     def _demand_id(self, job: dict | None, demand_id: str | None, city: str | None,
                    analysis_rows: dict | None = None) -> str | None:
@@ -967,7 +973,7 @@ class FeishuResumeIntake:
                     if mailbox_owners != sorted(person["id"] for person in self.owners):
                         return {"status": "needs_review", "reason": "mailbox_owner_changed",
                                 "source_count": len(sources)}
-                    job, demand, reason, review = self._job(
+                    job, demand, reason, review, review_reason = self._job(
                         meta.job_title, meta.city, _text(grouped_mailbox["fields"].get("邮箱地址")),
                         _text(grouped_source["fields"].get("渠道")), filename=filename, raw_text=raw_text,
                         analysis_rows=analysis_rows,
@@ -978,6 +984,7 @@ class FeishuResumeIntake:
                             "source_count": len(sources)}
                 if review or job is None:
                     return {"status": "needs_review", "reason": "job_unresolved",
+                            "review_reason": review_reason or "job_unresolved",
                             "source_count": len(sources)}
                 targets.append((grouped_source, job["record_id"], demand_id, reason))
             if len({(job_id, demand_id) for _, job_id, demand_id, _ in targets}) != 1:
@@ -1114,8 +1121,10 @@ class FeishuResumeIntake:
                 reason = _text(source["fields"].get("归岗依据"))
                 review = source["fields"].get("处理状态") != "已导入"
             else:
-                job, demand, reason, review = self._job(parsed.meta.job_title, parsed.meta.city, mailbox, channel,
-                                                       filename=attachment.file_name, raw_text=parsed.raw_text)
+                job, demand, reason, review, _review_reason = self._job(
+                    parsed.meta.job_title, parsed.meta.city, mailbox, channel,
+                    filename=attachment.file_name, raw_text=parsed.raw_text,
+                )
                 application = self._application(candidate, resume, job, demand, parsed.meta.city)
             self._update("投递来源", source, {"关联应聘": [application["record_id"]], "归岗依据": reason,
                          "处理状态": "待确认归岗" if review else "已导入"})
