@@ -1,23 +1,21 @@
-"""按应聘分组恢复旧模型额度失败的归岗记录。"""
+"""按应聘分组，用附件标题恢复旧模型额度失败的归岗记录。"""
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 from collections import Counter
 from collections.abc import Callable
-from pathlib import Path
 
 from redis import Redis
 from redis.exceptions import RedisError
 
 from app.integrations.feishu.client import bitable_links
-from app.services.feishu_llm import SharedLLM
 from app.services.feishu_recruitment import _plain, build_runtime, person_ids
 from app.services.feishu_resume_intake import FeishuResumeIntake
 
 JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
+JOB_RETRY_STRATEGY = "title-v1"
 _RESULT_STATUSES = {"updated", "already_done", "needs_review"}
 
 
@@ -25,7 +23,8 @@ def _default_state_key(runtime, tables: dict) -> str:
     generation = hashlib.sha256(json.dumps([
         tables["投递来源"], tables["应聘记录"], tables["邮箱连接"],
     ], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:20]
-    return f"{runtime.prefix}:job-retry:{generation}:batch-state"
+    # 策略版本进入 key，旧模型批次游标原样保留且不会继续旧目标。
+    return f"{runtime.prefix}:job-retry:{JOB_RETRY_STRATEGY}:{generation}:batch-state"
 
 
 def _initial_state() -> dict:
@@ -66,15 +65,6 @@ def _renew_lock(lock) -> None:
         renewed = False
     if not renewed:
         raise RuntimeError("历史归岗批处理租约失效")
-
-
-def _llm_encryption_key(env, worker) -> str | None:
-    key = env.get("FEISHU_LLM_ENCRYPTION_KEY")
-    if key_file := env.get("FEISHU_LLM_ENCRYPTION_KEY_FILE"):
-        if key:
-            raise ValueError("模型加密密钥只配置文件或环境变量其中一项")
-        key = worker._restricted_file(key_file).read_text().strip()
-    return key
 
 
 def _admin_open_ids(runtime) -> list[str]:
@@ -240,31 +230,21 @@ def main() -> int:
     tables = json.loads(env["FEISHU_INTAKE_TABLES_JSON"])
     redis_client = Redis.from_url(env["FEISHU_REDIS_URL"], decode_responses=True, socket_timeout=5)
     runtime = build_runtime(env, redis_client=redis_client)
-    spec = importlib.util.spec_from_file_location("job_retry_mailbox", Path(__file__).with_name("feishu_mailbox.py"))
-    worker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(worker)
-    key = _llm_encryption_key(env, worker)
-    llm = SharedLLM(runtime, table_id=tables.get("LLM 配置"), encryption_key=key)
     admin_ids = _admin_open_ids(runtime)
-    intakes = []
 
     def intake_factory(owner_id: str) -> FeishuResumeIntake:
-        intake = FeishuResumeIntake(
+        return FeishuResumeIntake(
             runtime.client, redis_client, table_ids=tables,
             schema_path=env["FEISHU_TABLE_SCHEMA_PATH"], base_scope=env["FEISHU_APP_TOKEN"],
             actor_id=None, owner_ids=[owner_id], admin_ids=admin_ids,
-            job_analyzer=lambda payload: llm.analyze_job(owner_id, payload),
             application_lock_prefix=runtime.prefix,
         )
-        intakes.append(intake)
-        return intake
 
     try:
         summary = retry_job_analysis_batch(runtime, tables=tables, limit=limit, intake_factory=intake_factory)
         print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
         return 0
     finally:
-        llm.close()
         runtime.client.close()
         redis_client.close()
 

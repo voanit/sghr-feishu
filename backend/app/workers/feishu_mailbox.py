@@ -714,7 +714,7 @@ def _mailbox_config(env: Mapping[str, str]) -> dict:
 
 def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLease,
                  intake_factory=None) -> MailboxPoller:
-    runtime, job_llm = None, None
+    runtime = None
     try:
         config = _mailbox_config(env)
         key_path = _restricted_file(env["FEISHU_MAILBOX_KEY_FILE"])
@@ -738,20 +738,9 @@ def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLe
             from app.services.feishu_resume_intake import FeishuResumeIntake
             intake_factory = FeishuResumeIntake
         runtime = build_runtime(env, redis_client=redis_client)
-        job_analyzer = None
-        if tables.get("LLM 配置"):
-            from app.services.feishu_llm import SharedLLM
-            encryption_key = env.get("FEISHU_LLM_ENCRYPTION_KEY")
-            if key_file := env.get("FEISHU_LLM_ENCRYPTION_KEY_FILE"):
-                encryption_key = _restricted_file(key_file).read_text().strip()
-            job_llm = SharedLLM(runtime, table_id=tables["LLM 配置"], encryption_key=encryption_key)
-            # 自动采集沿用邮箱关联的已启用招聘成员，归岗使用企业当前激活的共享模型。
-            def job_analyzer(payload):
-                return job_llm.analyze_job(owner_id, payload)
         intake = intake_factory(runtime.client, redis_client, table_ids=tables,
                                 schema_path=schema_path, base_scope=env["FEISHU_APP_TOKEN"],
                                 actor_id=None, owner_ids=[owner_id], admin_ids=admin_ids,
-                                job_analyzer=job_analyzer,
                                 application_lock_prefix=runtime.prefix)
 
         def read_password() -> str:
@@ -771,17 +760,12 @@ def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLe
                              notify_enabled=env.get("FEISHU_MAILBOX_NOTIFY_ENABLED", "1") == "1",
                              notify_chat_id=chat_id, default_owner_id=default_owner,
                              website_base_url=website_base_url)
-        poller.job_llm = job_llm
         return poller
     except MailboxError:
-        if job_llm is not None:
-            job_llm.close()
         if runtime is not None:
             runtime.client.close()
         raise
     except Exception:
-        if job_llm is not None:
-            job_llm.close()
         if runtime is not None:
             runtime.client.close()
         raise MailboxError("邮箱执行器配置无法安全读取，未启动轮询") from None
@@ -839,8 +823,6 @@ class MailboxScheduler:
             detail = str(exc) if isinstance(exc, (MailboxError, RecruitmentError, FeishuError)) else type(exc).__name__
             logger.error("邮箱连接初始化未通过：%s", detail)
             if poller is not None:
-                if getattr(poller, "job_llm", None) is not None:
-                    poller.job_llm.close()
                 poller.client.close()
             if entry["lease"] is lease and lease is not None:
                 lease.release()
@@ -971,8 +953,6 @@ class MailboxScheduler:
     def close(self) -> None:
         for entry in self.entries:
             if entry["poller"] is not None:
-                if getattr(entry["poller"], "job_llm", None) is not None:
-                    entry["poller"].job_llm.close()
                 entry["poller"].client.close()
                 try:
                     self.redis.delete(entry["ready_key"])

@@ -29,6 +29,7 @@ _NUMBERS = {"投递来源": "来源编号", "简历版本": "简历编号", "候
             "岗位库": "岗位编号", "渠道岗位映射": "映射编号", "应聘记录": "应聘编号",
             "操作任务与发送记录": "操作编号"}
 _JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
+_JOB_RETRY_STRATEGY = "title-v1"
 
 
 class IntakePending(RuntimeError):
@@ -106,10 +107,23 @@ def _filename_meta(file_name: str, meta):
         content,
     )
     if suffix is None:
-        # 缺少明确边界时保留括号原文，供模型结合正文归岗，避免把学科当作城市。
+        # 缺少明确边界时保留括号原文，供标题规则和人工映射归岗，避免把学科当作城市。
         return replace(meta, job_title=content[:128] or None, city=None, salary=None)
     salary = re.sub(r"\s+", "-", suffix["salary"].strip())
     return replace(meta, job_title=suffix["title"].strip()[:128], city=suffix["city"][:64], salary=salary[:64])
+
+
+def _job_keyword(title: str) -> str:
+    """沿用旧系统的标题规则，只消除级别与开发岗冗余表达。"""
+    title = re.sub(r"\s+", "", title)
+    keyword = re.sub(r"^(?:中高级|初级|中级|高级|资深)", "", title)
+    keyword = re.sub(
+        r"(?:中高级|初级|中级|高级|资深)(?=开发|研发|工程师|测试|运维|设计)",
+        "",
+        keyword,
+    )
+    keyword = re.sub(r"(开发|研发)工程师$", r"\1", keyword)
+    return (keyword or title).casefold()
 
 
 class FeishuResumeIntake:
@@ -513,13 +527,16 @@ class FeishuResumeIntake:
                     return job, next(iter(demands), None), "已确认的渠道岗位映射", False
             return None, None, "渠道岗位映射存在冲突或关联岗位不可用", True
         if any(r["fields"].get("状态") != "自动待核实" for r in mappings):
-            # 有明确适用条件或人工标记的冲突时，模型不能绕过尚未满足的来源约束。
+            # 有明确适用条件或人工标记的冲突时，自动归岗不能绕过尚未满足的来源约束。
             return None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗", True
-        exact = [r for r in jobs if _text(r["fields"].get("标准名称")).strip() == (title or "").strip()]
-        if len(exact) == 1:
-            return exact[0], None, "标准名称完整且唯一匹配", False
-        if len(exact) > 1:
-            return None, None, "标准名称对应多个启用岗位，等待人工归岗", True
+        keyword = _job_keyword(title or "")
+        matches = [r for r in jobs if keyword and _job_keyword(
+            _text(r["fields"].get("标准名称")).strip()
+        ) == keyword]
+        if len(matches) == 1:
+            return matches[0], None, "标题规范化后唯一匹配标准岗位", False
+        if len(matches) > 1:
+            return None, None, "标题对应多个启用岗位，等待人工归岗", True
         if not jobs or self.job_analyzer is None:
             return None, None, "尚未唯一匹配标准岗位，保留原件等待确认归岗", True
         context = {"filename": filename, "raw_text": raw_text, "title": title or "", "jobs": [
@@ -531,7 +548,6 @@ class FeishuResumeIntake:
         except Exception:
             if propagate_analyzer_error:
                 raise
-            # 模型不可用时原件仍已入库，待人工归岗可推进邮箱游标，后续邮件继续处理。
             return None, None, _JOB_RETRY_REASON, True
         if not isinstance(analysis, dict):
             return None, None, "岗位分析结果格式无效，等待确认归岗", True
@@ -546,9 +562,9 @@ class FeishuResumeIntake:
             return None, None, "岗位分析缺少可核对的原文证据，等待确认归岗", True
         self._renew()
         current = self.client.get_record(self.tables["岗位库"], job_id)
-        # 模型请求期间岗位可能被人工调整；决策依赖的职责或状态变化后须重新确认。
         before, after = by_id[job_id]["fields"], current["fields"]
-        if (any(_text(after.get(name)) != _text(before.get(name)) for name in ("标准名称", "岗位类别", "岗位职责"))
+        if (any(_text(after.get(name)) != _text(before.get(name))
+                for name in ("标准名称", "岗位类别", "岗位职责"))
                 or any(after.get(name) != before.get(name) for name in ("状态", "核实状态"))
                 or _links(after.get("归并目标")) != _links(before.get("归并目标"))):
             return None, None, "岗位分析期间标准岗位发生变化，等待确认归岗", True
@@ -881,9 +897,9 @@ class FeishuResumeIntake:
                 pass
 
     def retry_job_analysis(self, source_id: str) -> dict:
-        """重跑旧模型失败来源，只窄更新原应聘岗位、需求和来源归岗结果。"""
-        if self.job_analyzer is None or self.application_lock_prefix is None:
-            raise ValueError("历史归岗恢复未配置模型或应聘写入锁")
+        """用确定性标题规则恢复旧模型失败来源，只窄更新归岗字段。"""
+        if self.application_lock_prefix is None:
+            raise ValueError("历史归岗恢复未配置应聘写入锁")
         self._discover()
         self.lock = self.redis.lock(self.lock_key, timeout=300, blocking_timeout=0)
         if not self.lock.acquire(blocking=False):
@@ -895,7 +911,8 @@ class FeishuResumeIntake:
             if application is None:
                 return {"status": "needs_review", "reason": "incomplete_relation", "source_count": 1}
             application_id = application["record_id"]
-            receipt_key = f"{self.prefix}:job-retry:{application_id}"
+            # 策略版本隔离旧模型的 prepared/writing 回执，禁止恢复旧模型目标。
+            receipt_key = f"{self.prefix}:job-retry:{_JOB_RETRY_STRATEGY}:{application_id}"
             receipt = self._load(receipt_key)
             if receipt is not None:
                 was_done = receipt.get("state") == "done"
@@ -954,7 +971,7 @@ class FeishuResumeIntake:
                     job, demand, reason, review = self._job(
                         meta.job_title, meta.city, _text(grouped_mailbox["fields"].get("邮箱地址")),
                         _text(grouped_source["fields"].get("渠道")), filename=filename, raw_text=raw_text,
-                        analysis_rows=analysis_rows, propagate_analyzer_error=True,
+                        analysis_rows=analysis_rows,
                     )
                     demand_id = self._demand_id(job, demand, meta.city, analysis_rows)
                 except (IntakeReview, TypeError, ValueError):

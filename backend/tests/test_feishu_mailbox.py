@@ -937,7 +937,8 @@ def test_encrypted_config_decrypts_only_when_fetch_needs_secret(tmp_path, monkey
     runtime.prefix = "shiguang-hr:feishu:cli_test"
     monkeypatch.setattr(worker, "build_runtime", lambda *args, **kwargs: runtime)
     env = {"FEISHU_MAILBOX_CONFIG_FILE": str(config_path), "FEISHU_MAILBOX_KEY_FILE": str(key_path),
-           "FEISHU_INTAKE_TABLES_JSON": json.dumps(_INTAKE_TABLES), "FEISHU_ADMIN_OPEN_IDS": '["ou_admin"]',
+           "FEISHU_INTAKE_TABLES_JSON": json.dumps({**_INTAKE_TABLES, "LLM 配置": "tbl_llm"}),
+           "FEISHU_ADMIN_OPEN_IDS": '["ou_admin"]',
            "FEISHU_MAILBOX_OWNER_OPEN_ID": "ou_owner", "FEISHU_TABLE_SCHEMA_PATH": str(schema_path),
            "FEISHU_MAILBOX_START_DATE": "2026-11-01", "FEISHU_APP_TOKEN": "base_test",
            "FEISHU_MAILBOX_CONNECTION_ID": "rec_mail"}
@@ -951,6 +952,7 @@ def test_encrypted_config_decrypts_only_when_fetch_needs_secret(tmp_path, monkey
                                  intake_factory=intake_factory)
     assert poller.password_reader() == secret
     assert captured["application_lock_prefix"] == runtime.prefix
+    assert "job_analyzer" not in captured
     assert secret not in config_path.read_text()
     config["legacy_handoff_verified"] = False
     config_path.write_text(json.dumps(config))

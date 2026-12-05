@@ -1,4 +1,4 @@
-"""历史岗位分析恢复批处理只读定位来源，实际写入交给受锁入库服务。"""
+"""历史标题归岗恢复批处理只读定位来源，实际写入交给受锁入库服务。"""
 import json
 from types import SimpleNamespace
 
@@ -105,6 +105,21 @@ def test_batch_groups_shared_application_and_reports_unowned_without_ids():
         "pending_retry_applications": 0,
     }
     assert "rec_" not in str(summary) and "ou_" not in str(summary)
+
+
+def test_title_strategy_uses_new_batch_state_key_and_preserves_old_state():
+    from app.workers.feishu_job_retry import _default_state_key
+
+    tables = {"投递来源": "tbl_sources", "应聘记录": "tbl_applications", "邮箱连接": "tbl_mailboxes"}
+    old_key = "shiguang-hr:feishu:test:job-retry:legacy-generation:batch-state"
+    shared_redis = Redis()
+    shared_redis.set(old_key, json.dumps({"version": 1, "phase": "retry"}))
+
+    new_key = _default_state_key(runtime(redis=shared_redis), tables)
+
+    assert ":job-retry:title-v1:" in new_key
+    assert new_key != old_key
+    assert shared_redis.get(old_key) == json.dumps({"version": 1, "phase": "retry"})
 
 
 def test_batch_limit_counts_unique_applications():
@@ -374,20 +389,6 @@ def test_batch_refuses_concurrent_runner_without_advancing_state():
         )
 
     assert calls == [] and shared_redis.get(key) is None
-
-
-def test_llm_encryption_key_rejects_file_and_environment_combination(tmp_path):
-    from app.workers.feishu_job_retry import _llm_encryption_key
-
-    key_file = tmp_path / "llm.key"
-    key_file.write_text("file-key")
-    worker = SimpleNamespace(_restricted_file=lambda path: key_file)
-
-    with pytest.raises(ValueError, match="只配置文件或环境变量其中一项"):
-        _llm_encryption_key({
-            "FEISHU_LLM_ENCRYPTION_KEY": "environment-key",
-            "FEISHU_LLM_ENCRYPTION_KEY_FILE": str(key_file),
-        }, worker)
 
 
 def test_admin_open_ids_come_from_enabled_recruitment_members():

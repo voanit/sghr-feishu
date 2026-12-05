@@ -497,6 +497,40 @@ def test_filename_without_salary_preserves_raw_title_without_guessing_city(runti
     assert meta.job_title == "教研-英语" and meta.city is None and meta.salary is None
 
 
+@pytest.mark.parametrize(("source_title", "standard_title"), [
+    ("高级安卓开发工程师", "安卓开发"),
+    ("AI 全栈研发工程师", "AI全栈研发"),
+    ("资深教研-英语", "教研-英语"),
+])
+def test_normalized_title_uniquely_matches_standard_job_without_analysis(
+        runtime, source_title, standard_title):
+    job = runtime.client.create_record("岗位库", {
+        "岗位编号": "standard", "标准名称": standard_title,
+        "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.job_analyzer = lambda _context: pytest.fail("标题已唯一匹配时不得调用模型")
+
+    result = run(runtime, fetched(title=source_title))
+
+    assert result.messages[0].status == "success"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [job["record_id"]]
+    assert runtime.client.rows["投递来源"][0]["fields"]["归岗依据"] == "标题规范化后唯一匹配标准岗位"
+
+
+@pytest.mark.parametrize("source_title", ["教研", "技术"])
+def test_broad_title_does_not_guess_a_specific_job(runtime, source_title):
+    for number, title in enumerate(("教研-英语", "教研-数学", "AI全栈研发", "安卓开发"), start=1):
+        runtime.client.create_record("岗位库", {
+            "岗位编号": f"job-{number}", "标准名称": title,
+            "状态": "启用", "核实状态": "已核实",
+        })
+
+    result = run(runtime, fetched(title=source_title))
+
+    assert result.messages[0].status == "needs_review"
+    assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
+
+
 def test_analyzer_reconsiders_unverified_mapping_using_real_text(runtime):
     old = runtime.client.create_record("岗位库", {
         "岗位编号": "old", "标准名称": "教育内容专家", "状态": "启用", "核实状态": "自动创建／待核实",
@@ -615,6 +649,23 @@ def test_retry_job_analysis_updates_existing_application_without_resetting_follo
     calls = len(runtime.client.calls)
     assert runtime.retry_job_analysis(source["record_id"])["status"] == "already_done"
     assert len(runtime.client.calls) == calls
+
+
+def test_retry_job_analysis_matches_legacy_failure_by_title_without_analyzer(runtime):
+    run(runtime, fetched(title="高级安卓开发工程师"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    source["fields"]["归岗依据"] = "岗位分析暂不可用，保留原件等待确认归岗"
+    job = runtime.client.create_record("岗位库", {
+        "岗位编号": "android", "标准名称": "安卓开发",
+        "状态": "启用", "核实状态": "已核实",
+    })
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "updated"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [job["record_id"]]
+    assert source["fields"]["归岗依据"] == "标题规范化后唯一匹配标准岗位"
 
 
 def test_retry_job_analysis_groups_shared_application_and_requires_one_target(runtime):
@@ -949,16 +1000,16 @@ def test_retry_job_analysis_rechecks_application_number_before_write(runtime):
     assert "岗位" not in application["fields"]
 
 
-def test_retry_job_analysis_propagates_temporary_model_failure(runtime):
+def test_retry_job_analysis_does_not_call_model_for_unresolved_title(runtime):
     standard_job(runtime)
     runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
     run(runtime, fetched(title="渠道岗位"))
     mailbox(runtime)
     source = runtime.client.rows["投递来源"][0]
 
-    with pytest.raises(RuntimeError, match="quota"):
-        runtime.retry_job_analysis(source["record_id"])
+    result = runtime.retry_job_analysis(source["record_id"])
 
+    assert result["status"] == "needs_review" and result["reason"] == "job_unresolved"
     assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
 
 
