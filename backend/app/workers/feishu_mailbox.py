@@ -47,6 +47,12 @@ redis.call('SET', KEYS[1], ARGV[1])
 redis.call('SADD', KEYS[2], KEYS[1])
 return 1
 """
+_DEFER_NOTIFICATION = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('SADD', KEYS[2], KEYS[1])
+return 1
+"""
 _CLAIM_MAILBOX_JOB = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
 redis.call('SET', KEYS[2], ARGV[3])
@@ -77,8 +83,7 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _read_json(redis_client, key: str) -> dict | None:
-    raw = redis_client.get(key)
+def _decode_json(raw: object) -> dict | None:
     if raw is None:
         return None
     try:
@@ -88,6 +93,10 @@ def _read_json(redis_client, key: str) -> dict | None:
     if not isinstance(value, dict):
         raise MailboxError("邮箱持久状态异常，需人工核对后恢复")
     return value
+
+
+def _read_json(redis_client, key: str) -> dict | None:
+    return _decode_json(redis_client.get(key))
 
 
 class NotificationOutbox:
@@ -124,10 +133,13 @@ class NotificationOutbox:
     def drain(self) -> None:
         for raw_key in self.redis.smembers(self.active):
             key = raw_key.decode() if isinstance(raw_key, bytes) else raw_key
+            expected_raw = self.redis.get(key)
             try:
-                record = _read_json(self.redis, key)
+                record = _decode_json(expected_raw)
                 valid = (isinstance(record, dict)
                          and record.get("state") in {"queued", "sending", "unknown", "sent", "failed"}
+                         and ("prepare_retry_at" not in record
+                              or type(record["prepare_retry_at"]) is int)
                          and all(isinstance(record.get(field), str) and record[field]
                                  for field in ("event_id", "recipient", "text", "uuid")))
                 if valid and "chat_id" in record:
@@ -152,6 +164,9 @@ class NotificationOutbox:
             if record["state"] != "queued":
                 self.redis.srem(self.active, key)
                 continue
+            if (record.get("resume_card") is True
+                    and record.get("prepare_retry_at", 0) > int(clock.time())):
+                continue
             self.ensure_lease()
             try:
                 if "chat_id" in record:
@@ -162,7 +177,18 @@ class NotificationOutbox:
                         record["card"] = self.prepare_group_card(record["source_id"], record["mention_open_ids"])
                 else:
                     self.authorize(record["recipient"])
-            except FeishuError as exc:
+            except (FeishuError, MailboxError, RecruitmentError) as exc:
+                if record.get("resume_card") is True:
+                    # 负责人和卡片均在外部发送前重读，配置修正后可安全继续原事件。
+                    record["prepare_retry_at"] = int(clock.time()) + 300
+                    self.ensure_lease()
+                    self.redis.eval(_DEFER_NOTIFICATION, 2, key, self.active, expected_raw, _json(record))
+                    continue
+                if not isinstance(exc, FeishuError):
+                    record["state"] = "failed"
+                    self.redis.set(key, _json(record))
+                    self.redis.srem(self.active, key)
+                    continue
                 attempts = record.get("auth_attempts", 0) + 1
                 transient = exc.http_status is None and exc.code is None or (
                     exc.http_status is not None and (exc.http_status == 429 or exc.http_status >= 500))
@@ -174,12 +200,8 @@ class NotificationOutbox:
                 self.redis.set(key, _json(record))
                 self.redis.srem(self.active, key)
                 continue
-            except (MailboxError, RecruitmentError):
-                record["state"] = "failed"
-                self.redis.set(key, _json(record))
-                self.redis.srem(self.active, key)
-                continue
             self.ensure_lease()
+            record.pop("prepare_retry_at", None)
             record["state"] = "sending"
             self.redis.set(key, _json(record))
             try:

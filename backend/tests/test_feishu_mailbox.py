@@ -80,6 +80,14 @@ class MemoryRedis:
                 return 0
             self.sets.setdefault(active_key, set()).add(record_key)
             return 1
+        if script == worker._DEFER_NOTIFICATION:
+            record_key, active_key, expected, deferred = args
+            assert count == 2
+            if self.get(record_key) != expected:
+                return 0
+            self.set(record_key, deferred)
+            self.sets.setdefault(active_key, set()).add(record_key)
+            return 1
         if script == worker._CLAIM_MAILBOX_JOB:
             request_key, job_key, job_id, previous, running = args
             assert count == 2
@@ -636,6 +644,118 @@ def test_resume_card_outbox_freezes_sending_payload_and_keeps_legacy_group_recei
     outbox.enqueue_group("rec_card", "oc_recruitment", "新文案", resume_card=True)
     outbox.drain()
     assert len(client.sent) == 2
+
+
+@pytest.mark.parametrize(("owner_failure", "card_failure"), [
+    (worker.MailboxError("负责人尚未配置"), None),
+    (worker.RecruitmentError("负责人暂不可用"), None),
+    (FeishuError("飞书读取暂不可用", http_status=403), None),
+    (None, worker.MailboxError("卡片配置尚未完整")),
+])
+def test_resume_card_prepare_failure_retries_after_configuration_is_fixed(
+    monkeypatch, owner_failure, card_failure,
+):
+    redis, client = MemoryRedis(), Client()
+    now = [1_000]
+    monkeypatch.setattr(worker.clock, "time", lambda: now[0])
+    attempts = []
+
+    def owners(_):
+        attempts.append(1)
+        if len(attempts) == 1 and owner_failure:
+            raise owner_failure
+        return ["ou_fixed_owner"]
+
+    card_attempts = []
+
+    def card(source, people):
+        card_attempts.append(1)
+        if len(card_attempts) == 1 and card_failure:
+            raise card_failure
+        return {"schema": "2.0", "source": source, "owners": people}
+
+    outbox = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, _no_op, owners, card,
+    )
+    outbox.enqueue_group("rec_card", "oc_recruitment", "新简历", resume_card=True)
+    key = next(iter(redis.smembers(outbox.active)))
+    uuid = json.loads(redis.get(key))["uuid"]
+
+    outbox.drain()
+    deferred = json.loads(redis.get(key))
+    assert deferred["state"] == "queued" and deferred["prepare_retry_at"] == 1_300
+    assert key in redis.smembers(outbox.active) and not client.sent
+
+    restored = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, _no_op, owners, card,
+    )
+    restored.drain()
+    assert len(attempts) == 1 and not client.sent
+    now[0] = 1_300
+    restored.drain()
+    assert client.sent == [("oc_recruitment", {
+        "schema": "2.0", "source": "rec_card", "owners": ["ou_fixed_owner"],
+    }, uuid)]
+    saved = json.loads(redis.get(key))
+    assert saved["state"] == "sent" and "prepare_retry_at" not in saved
+
+
+@pytest.mark.parametrize("retry_at", [None, "1300", True])
+def test_invalid_resume_card_retry_time_is_quarantined_without_blocking_other_notification(retry_at):
+    redis, client = MemoryRedis(), Client()
+    outbox = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, _no_op,
+        lambda _: ["ou_owner"], lambda *_: {"schema": "2.0"},
+    )
+    outbox.enqueue_group("rec_bad", "oc_recruitment", "坏记录", resume_card=True)
+    bad_key = next(iter(redis.smembers(outbox.active)))
+    bad = json.loads(redis.get(bad_key))
+    bad["prepare_retry_at"] = retry_at
+    redis.set(bad_key, json.dumps(bad))
+    outbox.enqueue_group("rec_good", "oc_recruitment", "新简历", resume_card=True)
+
+    outbox.drain()
+
+    assert len(client.sent) == 1
+    assert json.loads(redis.get(bad_key))["prepare_retry_at"] == retry_at
+    assert any(":quarantine:" in key for key in redis.values)
+
+
+@pytest.mark.parametrize("lease_lost", [False, True])
+def test_resume_card_prepare_failure_never_overwrites_concurrent_sending(lease_lost):
+    redis, client = MemoryRedis(), Client()
+    lease_checks = []
+    outbox = None
+    key = ""
+
+    def ensure_lease():
+        lease_checks.append(1)
+        if lease_lost and len(lease_checks) == 2:
+            raise worker.MailboxError("旧执行器租约已失效")
+
+    def owners(_):
+        current = json.loads(redis.get(key))
+        current["state"] = "sending"
+        redis.set(key, json.dumps(current))
+        redis.srem(outbox.active, key)
+        raise worker.MailboxError("旧执行器读取负责人失败")
+
+    outbox = worker.NotificationOutbox(
+        redis, client, "scope", lambda _: None, ensure_lease, owners,
+        lambda *_: {"schema": "2.0"},
+    )
+    outbox.enqueue_group("rec_card", "oc_recruitment", "新简历", resume_card=True)
+    key = next(iter(redis.smembers(outbox.active)))
+
+    if lease_lost:
+        with pytest.raises(worker.MailboxError, match="租约已失效"):
+            outbox.drain()
+    else:
+        outbox.drain()
+
+    assert json.loads(redis.get(key))["state"] == "sending"
+    assert "prepare_retry_at" not in json.loads(redis.get(key))
+    assert len(lease_checks) == 2 and not client.sent
 
 
 def test_failed_new_uid_sends_pending_once_and_does_not_advance_cursor(poller):
