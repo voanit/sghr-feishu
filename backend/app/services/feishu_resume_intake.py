@@ -21,7 +21,7 @@ from redis.exceptions import RedisError
 from app.integrations.email.imap_collector import AttachmentFetchResult
 from app.integrations.feishu import FeishuError
 from app.integrations.feishu.client import bitable_links as _links
-from app.services.resume_parser import FileMeta, parse_resume
+from app.services.resume_parser import FileMeta, parse_filename_meta, parse_resume
 
 _MAX_BYTES = 20 * 1024 * 1024
 _TABLES = ("投递来源", "简历版本", "候选人", "岗位库", "渠道岗位映射", "招聘需求", "应聘记录", "操作任务与发送记录")
@@ -429,6 +429,13 @@ class FeishuResumeIntake:
         if (status == "待处理" and _text(fields.get("归岗依据")) and application is None
                 and not _links(fields.get("关联应聘"))
                 and resume["fields"].get("解析状态") in {"已解析", "失败待重试"}):
+            # 仅恢复旧版空正文解析失败且文件名明确定名的来源，人工身份冲突继续保留。
+            if (_text(fields.get("归岗依据")) == "简历解析失败，原件已保存待人工查看"
+                    and resume["fields"].get("解析状态") == "失败待重试"
+                    and not _text(resume["fields"].get("解析文本")).strip()
+                    and not _links(resume["fields"].get("关联候选人"))
+                    and parse_filename_meta(_text(resume["fields"].get("原始文件名"))).person_name):
+                return False
             # 原件已保存的身份或解析待核对来源保持人工状态，补拉无需重复解析。
             result.status = "needs_review"
             return True
@@ -444,7 +451,8 @@ class FeishuResumeIntake:
         if not current_candidate or current_candidate["record_id"] != candidate["record_id"]:
             return False
         result.application_record_ids.append(application["record_id"])
-        if status == "待确认归岗":
+        if (status == "待确认归岗" or resume["fields"].get("解析状态") == "失败待重试"
+                or candidate["fields"].get("状态") == "待核对身份"):
             result.status = "needs_review"
         return True
 
@@ -478,7 +486,8 @@ class FeishuResumeIntake:
             raise IntakeReview("解析邮箱格式不符，身份待核对")
         if phone and re.fullmatch(r"\+?[0-9]{7,15}", phone) is None:
             raise IntakeReview("解析电话格式不符，身份待核对")
-        if not email and not phone:
+        filename_identity = not parsed.raw_text.strip() and bool((parsed.meta.person_name or "").strip())
+        if not email and not phone and not filename_identity:
             raise IntakeReview("未取得可严格匹配的邮箱或手机号，身份待核对")
         # 邮箱与电话分别使用准确字段定向查找，避免每个附件扫描整个人才库。
         rows_by_id = {}
@@ -498,10 +507,13 @@ class FeishuResumeIntake:
                 if old and value and old != value:
                     raise IntakeReview("匹配候选人的联系信息冲突，等待身份核对")
             return self._acl("候选人", row)
-        fields = {"姓名": parsed.meta.person_name or parsed.name_hint or "未识别", "状态": "有效",
+        # 空正文只用原件摘要建立临时身份，同名不同原件不自动合并，后续由 HR 核对。
+        fields = {"姓名": parsed.meta.person_name or parsed.name_hint or "未识别",
+                  "状态": "有效" if email or phone else "待核对身份",
                   "邮箱": email, "手机号": phone, "城市": parsed.meta.city or "",
                   "技能": "、".join(parsed.skills), "可访问人员": self.access}
-        return self._create("候选人", f"candidate:{_key(email, phone, digest if not (email or phone) else '')}", fields)[0]
+        candidate = self._create("候选人", f"candidate:{_key(email, phone, digest if not (email or phone) else '')}", fields)[0]
+        return self._acl("候选人", candidate)
 
     def _job(self, title: str | None, city: str | None, mailbox: str, channel: str, *,
              filename: str = "", raw_text: str = "", analysis_rows: dict | None = None,
@@ -536,6 +548,13 @@ class FeishuResumeIntake:
             # 有明确适用条件或人工标记的冲突时，自动归岗不能绕过尚未满足的来源约束。
             return (None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗",
                     True, "mapping_requires_review")
+        alias_title = re.sub(r"\s+", "", title or "").replace("（", "(").replace("）", ")")
+        if alias_title == "AI全栈开发工程师(Android方向)":
+            # 已核对的精确渠道标题明确指定 Android，人工确认映射优先，目标重复时交人工核对。
+            android_jobs = [row for row in jobs if _text(row["fields"].get("标准名称")).strip() == "安卓开发"]
+            if len(android_jobs) == 1:
+                return android_jobs[0], None, "精确标题别名：AI全栈开发工程师(Android方向) → 安卓开发", False, None
+            return None, None, "精确标题别名未唯一匹配启用且已核实的安卓开发岗位", True, "standard_jobs_unavailable"
         keyword = _job_keyword(title or "")
         matches = [r for r in jobs if keyword and _job_keyword(
             _text(r["fields"].get("标准名称")).strip()
@@ -1076,16 +1095,16 @@ class FeishuResumeIntake:
             # 先保留原件和来源关系再执行解析；解析失败不丢失可人工复核的附件。
             try:
                 parsed = parse_resume(attachment.file_name, attachment.mime, attachment.data)
-                if not parsed.raw_text.strip():
-                    raise ValueError("简历解析未提取有效文本")
                 parsed.meta = _filename_meta(attachment.file_name, parsed.meta)
             except Exception:
                 self._update("简历版本", resume, {"解析状态": "失败待重试"})
                 # 原件和来源已关联，可人工查看附件；推进收件游标让后续新邮件继续入库。
                 raise IntakeReview("简历解析失败，原件已保存待人工查看") from None
+            has_text = bool(parsed.raw_text.strip())
             if resume["fields"].get("解析状态") != "已解析":
                 resume = self._update("简历版本", resume, {
-                    "解析状态": "已解析", "解析文本": parsed.raw_text,
+                    # 文件名可用于建档与标题归岗，正文未提取成功时仍明确保留失败状态。
+                    "解析状态": "已解析" if has_text else "失败待重试", "解析文本": parsed.raw_text,
                     "结构化经历与技能": json.dumps({"email": parsed.email, "phone": parsed.phone,
                         "skills": parsed.skills, "meta": asdict(parsed.meta)}, ensure_ascii=False),
                 })
@@ -1108,7 +1127,7 @@ class FeishuResumeIntake:
             self._update("投递来源", source, {"关联应聘": [application["record_id"]], "归岗依据": reason,
                          "处理状态": "待确认归岗" if review else "已导入"})
             result.application_record_ids.append(application["record_id"])
-            if review:
+            if review or not has_text or candidate["fields"].get("状态") == "待核对身份":
                 result.status = "needs_review"
         except IntakeReview as exc:
             self._update("投递来源", source, {"处理状态": "待处理", "归岗依据": str(exc)})

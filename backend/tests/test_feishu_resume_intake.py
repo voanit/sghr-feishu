@@ -518,6 +518,56 @@ def test_normalized_title_uniquely_matches_standard_job_without_analysis(
     assert runtime.client.rows["投递来源"][0]["fields"]["归岗依据"] == "标题规范化后唯一匹配标准岗位"
 
 
+@pytest.mark.parametrize("title", ["AI全栈开发工程师（Android方向）", "AI 全栈开发工程师 ( Android 方向 )"])
+def test_exact_android_direction_alias_matches_unique_verified_job_without_ai(runtime, title):
+    android = runtime.client.create_record("岗位库", {
+        "岗位编号": "android", "标准名称": "安卓开发", "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.client.create_record("岗位库", {
+        "岗位编号": "fullstack", "标准名称": "AI全栈研发", "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.job_analyzer = lambda *_: pytest.fail("明确Android方向标题别名不调用模型")
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "success"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [android["record_id"]]
+    assert "精确标题别名" in runtime.client.rows["投递来源"][0]["fields"]["归岗依据"]
+
+
+def test_exact_android_alias_with_duplicate_verified_standard_jobs_requires_review(runtime):
+    for number in (1, 2):
+        runtime.client.create_record("岗位库", {
+            "岗位编号": f"android-{number}", "标准名称": "安卓开发", "状态": "启用", "核实状态": "已核实",
+        })
+    runtime.job_analyzer = lambda *_: pytest.fail("精确别名目标重复时保留人工核对")
+
+    result = run(runtime, fetched(title="AI全栈开发工程师（Android方向）"))
+
+    assert result.messages[0].status == "needs_review"
+    assert not runtime.client.rows["应聘记录"][0]["fields"].get("岗位")
+    assert runtime.client.rows["投递来源"][0]["fields"]["处理状态"] == "待确认归岗"
+
+
+def test_confirmed_mapping_precedes_exact_android_title_alias(runtime):
+    title = "AI全栈开发工程师（Android方向）"
+    confirmed = standard_job(runtime)
+    runtime.client.create_record("岗位库", {
+        "岗位编号": "android", "标准名称": "安卓开发", "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.client.create_record("渠道岗位映射", {
+        "映射编号": "confirmed-alias-title", "渠道": "BOSS", "招聘账号或邮箱范围": "hr@example.com",
+        "原始职位名": title, "关联岗位": [confirmed["record_id"]], "状态": "已确认",
+    })
+    runtime.job_analyzer = lambda *_: pytest.fail("人工确认映射优先")
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "success"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [confirmed["record_id"]]
+    assert runtime.client.rows["投递来源"][0]["fields"]["归岗依据"] == "已确认的渠道岗位映射"
+
+
 @pytest.mark.parametrize("source_title", ["教研", "技术"])
 def test_broad_title_uses_analyzer_to_choose_specific_job(runtime, source_title):
     selected = None
@@ -1230,6 +1280,107 @@ def test_parse_failure_keeps_original_for_review_and_advances_past_message(runti
     assert source["关联简历"] and source["处理状态"] == "待处理"
     assert source["归岗依据"] == "简历解析失败，原件已保存待人工查看"
     assert runtime.client.rows["简历版本"][0]["fields"]["解析状态"] == "失败待重试"
+
+
+def test_empty_text_with_filename_identity_keeps_failed_parse_and_links_job_without_ai(runtime, monkeypatch):
+    from app.services import feishu_resume_intake
+    from app.services.resume_parser import FileMeta, ParseResult
+
+    job = standard_job(runtime)
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
+        raw_text="", email=None, phone=None, name_hint=None, skills=[],
+        meta=FileMeta(person_name="张三", job_title="Python", city="北京"),
+    ))
+    runtime.job_analyzer = lambda *_: pytest.fail("标题唯一匹配无需模型")
+
+    result = run(runtime, fetched(data=b"image-only-original"))
+
+    assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
+    candidate = runtime.client.rows["候选人"][0]
+    resume = runtime.client.rows["简历版本"][0]
+    application = runtime.client.rows["应聘记录"][0]
+    source = runtime.client.rows["投递来源"][0]
+    assert candidate["fields"]["姓名"] == "张三" and candidate["fields"]["状态"] == "待核对身份"
+    assert candidate["fields"]["邮箱"] == candidate["fields"]["手机号"] == ""
+    assert resume["fields"]["解析状态"] == "失败待重试" and resume["fields"]["解析文本"] == ""
+    assert resume["fields"]["简历附件"] == [{"file_token": "file_original"}]
+    assert json.loads(resume["fields"]["结构化经历与技能"])["meta"]["person_name"] == "张三"
+    assert source["fields"]["原始职位名"] == "Python"
+    assert application["fields"]["岗位"] == [job["record_id"]]
+    assert application["fields"]["候选人"] == resume["fields"]["关联候选人"] == [candidate["record_id"]]
+    assert source["fields"]["关联应聘"] == [application["record_id"]]
+
+    replay = run(runtime, fetched(data=b"image-only-original"), operation="empty-replay")
+    duplicate = run(runtime, fetched(uid="102", data=b"image-only-original"), operation="empty-new-mail")
+    assert replay.messages[0].status == duplicate.messages[0].status == "needs_review"
+    assert len(runtime.client.rows["候选人"]) == len(runtime.client.rows["简历版本"]) == len(runtime.client.rows["应聘记录"]) == 1
+    assert len(runtime.client.rows["投递来源"]) == 2
+    assert sum(call[0] == "upload" for call in runtime.client.calls) == 1
+    runtime.owners = [{"id": "ou_second_owner"}]
+    runtime.access = [{"id": "ou_second_owner"}, {"id": "ou_admin"}]
+    another_mailbox = run(runtime, fetched(uid="103", data=b"image-only-original"),
+                          connection="recSecondMailbox", mailbox="second@example.com", operation="empty-second-owner")
+    assert another_mailbox.messages[0].status == "needs_review"
+    assert len(runtime.client.rows["候选人"]) == len(runtime.client.rows["应聘记录"]) == 1
+    assert {person["id"] for person in candidate["fields"]["可访问人员"]} == {"ou_owner", "ou_second_owner", "ou_admin"}
+
+
+def test_empty_text_same_filename_different_content_never_merges_candidate_by_name(runtime, monkeypatch):
+    from app.services import feishu_resume_intake
+    from app.services.resume_parser import FileMeta, ParseResult
+
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
+        raw_text="", email=None, phone=None, name_hint=None, skills=[],
+        meta=FileMeta(person_name="张三", job_title="Python", city="北京"),
+    ))
+    first = run(runtime, fetched(data=b"first-image-original"))
+    second = run(runtime, fetched(uid="102", data=b"second-image-original"), operation="same-name-new-content")
+
+    assert first.messages[0].status == second.messages[0].status == "needs_review"
+    candidates = runtime.client.rows["候选人"]
+    assert len(candidates) == len(runtime.client.rows["应聘记录"]) == 2
+    assert {row["fields"]["姓名"] for row in candidates} == {"张三"}
+    assert all(row["fields"]["状态"] == "待核对身份" for row in candidates)
+    assert len({row["fields"]["候选人编号"] for row in candidates}) == 2
+
+
+def test_empty_text_without_explicit_filename_name_keeps_only_original(runtime, monkeypatch):
+    from app.services import feishu_resume_intake
+    from app.services.resume_parser import FileMeta, ParseResult
+
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: ParseResult(
+        raw_text="", email=None, phone=None, name_hint="模糊姓名提示", skills=[], meta=FileMeta(job_title="Python"),
+    ))
+    result = run(runtime, fetched(data=b"unnamed-image-original"))
+
+    assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
+    assert runtime.client.rows["简历版本"][0]["fields"]["解析状态"] == "失败待重试"
+    assert not runtime.client.rows["候选人"] and not runtime.client.rows["应聘记录"]
+
+
+def test_legacy_empty_parse_failure_recovers_relations_but_manual_identity_review_is_preserved(runtime, monkeypatch):
+    from app.services import feishu_resume_intake
+    from app.services.resume_parser import ParseResult, parse_filename_meta
+
+    standard_job(runtime)
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: (_ for _ in ()).throw(ValueError("unreadable")))
+    run(runtime, fetched(data=b"legacy-image-original"))
+    source = runtime.client.rows["投递来源"][0]
+    assert source["fields"]["归岗依据"] == "简历解析失败，原件已保存待人工查看"
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
+        raw_text="", email=None, phone=None, name_hint=None, skills=[], meta=parse_filename_meta(filename),
+    ))
+
+    result = run(runtime, fetched(data=b"legacy-image-original"), operation="legacy-recovery")
+
+    assert result.messages[0].status == "needs_review" and source["fields"].get("关联应聘")
+    assert len(runtime.client.rows["候选人"]) == len(runtime.client.rows["应聘记录"]) == 1
+    assert sum(call[0] == "upload" for call in runtime.client.calls) == 1
+    source["fields"].update({"关联应聘": [], "处理状态": "待处理", "归岗依据": "人工确认身份冲突"})
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: pytest.fail("人工身份冲突来源保留"))
+    replay = run(runtime, fetched(data=b"legacy-image-original"), operation="manual-review")
+    assert replay.messages[0].status == "needs_review"
+    assert source["fields"]["归岗依据"] == "人工确认身份冲突" and source["fields"]["关联应聘"] == []
 
 
 def test_closed_application_is_not_reopened_or_linked_by_new_source(runtime):
