@@ -1283,14 +1283,10 @@ def test_parse_failure_keeps_original_for_review_and_advances_past_message(runti
 
 
 def test_empty_text_with_filename_identity_keeps_failed_parse_and_links_job_without_ai(runtime, monkeypatch):
-    from app.services import feishu_resume_intake
-    from app.services.resume_parser import FileMeta, ParseResult
+    from app.services import resume_parser
 
     job = standard_job(runtime)
-    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
-        raw_text="", email=None, phone=None, name_hint=None, skills=[],
-        meta=FileMeta(person_name="张三", job_title="Python", city="北京"),
-    ))
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
     runtime.job_analyzer = lambda *_: pytest.fail("标题唯一匹配无需模型")
 
     result = run(runtime, fetched(data=b"image-only-original"))
@@ -1326,13 +1322,9 @@ def test_empty_text_with_filename_identity_keeps_failed_parse_and_links_job_with
 
 
 def test_empty_text_same_filename_different_content_never_merges_candidate_by_name(runtime, monkeypatch):
-    from app.services import feishu_resume_intake
-    from app.services.resume_parser import FileMeta, ParseResult
+    from app.services import resume_parser
 
-    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
-        raw_text="", email=None, phone=None, name_hint=None, skills=[],
-        meta=FileMeta(person_name="张三", job_title="Python", city="北京"),
-    ))
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
     first = run(runtime, fetched(data=b"first-image-original"))
     second = run(runtime, fetched(uid="102", data=b"second-image-original"), operation="same-name-new-content")
 
@@ -1345,31 +1337,65 @@ def test_empty_text_same_filename_different_content_never_merges_candidate_by_na
 
 
 def test_empty_text_without_explicit_filename_name_keeps_only_original(runtime, monkeypatch):
-    from app.services import feishu_resume_intake
-    from app.services.resume_parser import FileMeta, ParseResult
+    from app.services import resume_parser
 
-    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: ParseResult(
-        raw_text="", email=None, phone=None, name_hint="模糊姓名提示", skills=[], meta=FileMeta(job_title="Python"),
-    ))
-    result = run(runtime, fetched(data=b"unnamed-image-original"))
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
+    data = fetched(data=b"unnamed-image-original")
+    data.bundles[0].attachments[0].file_name = "【Python 北京 30-50K】.pdf"
+    result = run(runtime, data)
 
     assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
     assert runtime.client.rows["简历版本"][0]["fields"]["解析状态"] == "失败待重试"
     assert not runtime.client.rows["候选人"] and not runtime.client.rows["应聘记录"]
 
 
+@pytest.mark.parametrize("filename", [
+    "resume.pdf", "简历.pdf", "张三.pdf", "【Python 北京 30-50K】张三5年.pdf",
+    "【Python 北京 30-50K】resume_5年.pdf", "【Python 北京 30-50K】简历_5年.pdf",
+    "【Python 北京 30-50K】CV_5年.pdf", "【Python 北京 30-50K】张三_经验丰富.pdf",
+])
+def test_empty_text_generic_or_unstructured_filename_never_creates_temporary_identity(runtime, monkeypatch, filename):
+    from app.services import resume_parser
+
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
+    data = fetched(data=b"generic-image-original")
+    data.bundles[0].attachments[0].file_name = filename
+
+    result = run(runtime, data)
+
+    assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
+    assert not runtime.client.rows["候选人"] and not runtime.client.rows["应聘记录"]
+    assert runtime.client.rows["简历版本"][0]["fields"]["简历附件"]
+    assert runtime.client.rows["简历版本"][0]["fields"]["解析状态"] == "失败待重试"
+
+
+@pytest.mark.parametrize("suffix", ["张三_5年.pdf", "张三 5年.pdf", "张三_一年以内.PDF", "张三 3-5年以上.pdf"])
+def test_empty_text_exact_boss_filename_preserves_full_name(runtime, monkeypatch, suffix):
+    from app.services import resume_parser
+
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
+    data = fetched(data=b"structured-image-original")
+    data.bundles[0].attachments[0].file_name = f"【Python 北京 30-50K】{suffix}"
+
+    result = run(runtime, data)
+
+    assert result.messages[0].status == "needs_review"
+    assert runtime.client.rows["候选人"][0]["fields"]["姓名"] == "张三"
+    meta = json.loads(runtime.client.rows["简历版本"][0]["fields"]["结构化经历与技能"])["meta"]
+    assert meta["person_name"] == "张三"
+
+
 def test_legacy_empty_parse_failure_recovers_relations_but_manual_identity_review_is_preserved(runtime, monkeypatch):
-    from app.services import feishu_resume_intake
-    from app.services.resume_parser import ParseResult, parse_filename_meta
+    from app.services import feishu_resume_intake, resume_parser
 
     standard_job(runtime)
+    original_parse = feishu_resume_intake.parse_resume
     monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: (_ for _ in ()).throw(ValueError("unreadable")))
     run(runtime, fetched(data=b"legacy-image-original"))
     source = runtime.client.rows["投递来源"][0]
     assert source["fields"]["归岗依据"] == "简历解析失败，原件已保存待人工查看"
-    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda filename, *_: ParseResult(
-        raw_text="", email=None, phone=None, name_hint=None, skills=[], meta=parse_filename_meta(filename),
-    ))
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", original_parse)
+    monkeypatch.setattr(resume_parser, "_extract_text_by_format", lambda *_args, **_kwargs: "")
 
     result = run(runtime, fetched(data=b"legacy-image-original"), operation="legacy-recovery")
 
@@ -1381,6 +1407,22 @@ def test_legacy_empty_parse_failure_recovers_relations_but_manual_identity_revie
     replay = run(runtime, fetched(data=b"legacy-image-original"), operation="manual-review")
     assert replay.messages[0].status == "needs_review"
     assert source["fields"]["归岗依据"] == "人工确认身份冲突" and source["fields"]["关联应聘"] == []
+
+
+@pytest.mark.parametrize("filename", ["resume.pdf", "简历.pdf", "张三.pdf"])
+def test_legacy_generic_parse_failure_is_not_reopened_for_filename_identity(runtime, monkeypatch, filename):
+    from app.services import feishu_resume_intake
+
+    data = fetched(data=b"legacy-generic-image")
+    data.bundles[0].attachments[0].file_name = filename
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: (_ for _ in ()).throw(ValueError("unreadable")))
+    run(runtime, data)
+    monkeypatch.setattr(feishu_resume_intake, "parse_resume", lambda *_: pytest.fail("泛文件名旧来源继续保留人工核对"))
+
+    result = run(runtime, data, operation="legacy-generic-replay")
+
+    assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
+    assert not runtime.client.rows["候选人"] and not runtime.client.rows["应聘记录"]
 
 
 def test_closed_application_is_not_reopened_or_linked_by_new_source(runtime):
