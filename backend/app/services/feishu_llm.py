@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -454,6 +454,24 @@ class SharedLLM:
         if not isinstance(content, str) or not content.strip():
             raise SharedLLMError("模型服务未返回有效文本")
         return content.replace(secret, "[已隐藏]")
+
+
+def create_job_analyzer(runtime, *, table_id: str | None, owner_id: str,
+                        encryption_key_reader: Callable[[], str | bytes | None]) -> Callable[[dict], dict] | None:
+    """只在标题无法唯一归岗时创建模型客户端，调用结束立即释放连接。"""
+    if not table_id:
+        return None
+
+    def analyze(payload: dict) -> dict:
+        service = SharedLLM(
+            runtime, table_id=table_id, encryption_key=encryption_key_reader(),
+        )
+        try:
+            return service.analyze_job(owner_id, payload)
+        finally:
+            service.close()
+
+    return analyze
 
 
 def create_llm_router(service: SharedLLM, principal, require_origin) -> APIRouter:

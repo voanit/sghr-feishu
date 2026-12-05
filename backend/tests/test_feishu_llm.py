@@ -12,7 +12,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.integrations.feishu import FeishuError
-from app.services.feishu_llm import SharedLLM, SharedLLMError, create_llm_router
+from app.services.feishu_llm import (
+    SharedLLM,
+    SharedLLMError,
+    create_job_analyzer,
+    create_llm_router,
+)
 from app.services.feishu_recruitment import RecruitmentError
 
 ORIGIN = "https://hr.example.com"
@@ -206,6 +211,37 @@ def test_provider_quota_error_is_reported_without_exposing_response():
     result = client.post(f"{URL}/{created['id']}/test").json()
     assert result["ok"] is False and "额度不足" in result["message"]
     assert MODEL_KEY not in json.dumps(result)
+
+
+def test_job_analyzer_closes_model_client_when_analysis_fails(monkeypatch):
+    events = []
+
+    class FailingLLM:
+        def __init__(self, runtime, *, table_id, encryption_key):
+            events.append(("init", runtime, table_id, encryption_key))
+
+        def analyze_job(self, open_id, payload):
+            events.append(("analyze", open_id, payload))
+            raise SharedLLMError("模型账户额度不足")
+
+        def close(self):
+            events.append(("close",))
+
+    monkeypatch.setattr("app.services.feishu_llm.SharedLLM", FailingLLM)
+    runtime = SimpleNamespace()
+    analyzer = create_job_analyzer(
+        runtime, table_id="tbl_llm", owner_id="ou_owner",
+        encryption_key_reader=lambda: "encrypted-key",
+    )
+
+    with pytest.raises(SharedLLMError, match="额度不足"):
+        analyzer({"title": "模糊岗位"})
+
+    assert events == [
+        ("init", runtime, "tbl_llm", "encrypted-key"),
+        ("analyze", "ou_owner", {"title": "模糊岗位"}),
+        ("close",),
+    ]
 
 
 def test_concurrent_activation_leaves_one_shared_provider_and_preserves_inactive_entries():

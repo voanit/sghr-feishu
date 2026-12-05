@@ -29,7 +29,7 @@ _NUMBERS = {"投递来源": "来源编号", "简历版本": "简历编号", "候
             "岗位库": "岗位编号", "渠道岗位映射": "映射编号", "应聘记录": "应聘编号",
             "操作任务与发送记录": "操作编号"}
 _JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
-_JOB_RETRY_STRATEGY = "title-v1"
+JOB_RETRY_RECEIPT_STRATEGY = "title-v1"
 
 
 class IntakePending(RuntimeError):
@@ -535,10 +535,10 @@ class FeishuResumeIntake:
         ) == keyword]
         if len(matches) == 1:
             return matches[0], None, "标题规范化后唯一匹配标准岗位", False
-        if len(matches) > 1:
-            return None, None, "标题对应多个启用岗位，等待人工归岗", True
+        unresolved_reason = ("标题对应多个启用岗位，等待人工归岗" if len(matches) > 1
+                             else "尚未唯一匹配标准岗位，保留原件等待确认归岗")
         if not jobs or self.job_analyzer is None:
-            return None, None, "尚未唯一匹配标准岗位，保留原件等待确认归岗", True
+            return None, None, unresolved_reason, True
         context = {"filename": filename, "raw_text": raw_text, "title": title or "", "jobs": [
             {"id": row["record_id"], "name": _text(row["fields"].get("标准名称")),
              "category": _text(row["fields"].get("岗位类别")),
@@ -897,7 +897,7 @@ class FeishuResumeIntake:
                 pass
 
     def retry_job_analysis(self, source_id: str) -> dict:
-        """用确定性标题规则恢复旧模型失败来源，只窄更新归岗字段。"""
+        """先按标题、再按可用模型恢复旧失败来源，只窄更新归岗字段。"""
         if self.application_lock_prefix is None:
             raise ValueError("历史归岗恢复未配置应聘写入锁")
         self._discover()
@@ -911,8 +911,8 @@ class FeishuResumeIntake:
             if application is None:
                 return {"status": "needs_review", "reason": "incomplete_relation", "source_count": 1}
             application_id = application["record_id"]
-            # 策略版本隔离旧模型的 prepared/writing 回执，禁止恢复旧模型目标。
-            receipt_key = f"{self.prefix}:job-retry:{_JOB_RETRY_STRATEGY}:{application_id}"
+            # title-v1 可能已写入应聘但尚未完成来源，继续原事务可避免遗留半完成状态。
+            receipt_key = f"{self.prefix}:job-retry:{JOB_RETRY_RECEIPT_STRATEGY}:{application_id}"
             receipt = self._load(receipt_key)
             if receipt is not None:
                 was_done = receipt.get("state") == "done"
@@ -945,14 +945,13 @@ class FeishuResumeIntake:
                 grouped_mailbox = self._mailbox_record(grouped_source["fields"])
                 if (grouped_resume is None or grouped_mailbox is None or not self._has_original(grouped_resume)
                         or _links(grouped_resume["fields"].get("关联候选人"),
-                                  target_table_id=self.tables["候选人"]) != candidate_id
-                        or grouped_resume["fields"].get("解析状态") != "已解析"):
+                                  target_table_id=self.tables["候选人"]) != candidate_id):
                     return {"status": "needs_review", "reason": "incomplete_relation",
                             "source_count": len(sources)}
                 filename = _text(grouped_resume["fields"].get("原始文件名"))
                 raw_text = _text(grouped_resume["fields"].get("解析文本"))
-                if not filename or not raw_text.strip():
-                    return {"status": "needs_review", "reason": "resume_text_missing",
+                if not filename:
+                    return {"status": "needs_review", "reason": "filename_missing",
                             "source_count": len(sources)}
                 context_digests[grouped_source["record_id"]] = self._retry_context_digest(
                     grouped_source, grouped_resume, grouped_mailbox)

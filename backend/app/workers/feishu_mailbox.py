@@ -738,9 +738,25 @@ def build_poller(env: Mapping[str, str], *, redis_client, lease: LegacyAccountLe
             from app.services.feishu_resume_intake import FeishuResumeIntake
             intake_factory = FeishuResumeIntake
         runtime = build_runtime(env, redis_client=redis_client)
+        from app.services.feishu_llm import create_job_analyzer
+
+        def read_llm_encryption_key() -> str | None:
+            key = env.get("FEISHU_LLM_ENCRYPTION_KEY")
+            if key_file := env.get("FEISHU_LLM_ENCRYPTION_KEY_FILE"):
+                if key:
+                    raise ValueError("模型加密密钥只配置文件或环境变量其中一项")
+                key = _restricted_file(key_file).read_text().strip()
+            return key
+
+        # 标题唯一匹配时不会调用；模型配置或额度异常由入库服务降级为待确认。
+        job_analyzer = create_job_analyzer(
+            runtime, table_id=tables.get("LLM 配置"), owner_id=owner_id,
+            encryption_key_reader=read_llm_encryption_key,
+        )
         intake = intake_factory(runtime.client, redis_client, table_ids=tables,
                                 schema_path=schema_path, base_scope=env["FEISHU_APP_TOKEN"],
                                 actor_id=None, owner_ids=[owner_id], admin_ids=admin_ids,
+                                job_analyzer=job_analyzer,
                                 application_lock_prefix=runtime.prefix)
 
         def read_password() -> str:

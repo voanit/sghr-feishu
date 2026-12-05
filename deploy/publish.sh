@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 飞书招聘工作台发布入口，代码在本地提交并推送，服务器部署已推送的精确提交。
-# 用法 ./deploy/publish.sh [--yes] "提交说明" [SSH目标] [服务器目录]
-# --yes 或 DEPLOY_CONFIRM=yes 使用本次已确认的提交、推送及部署授权。
+# 飞书招聘工作台发布入口，只从干净的 main 推送并部署精确提交。
+# 用法 ./deploy/publish.sh [--yes] [SSH目标] [服务器目录]
+# --yes 或 DEPLOY_CONFIRM=yes 使用本次已确认的推送及部署授权。
 # 默认仓库 https://github.com/voanit/sghr-feishu.git，服务器 /root/freeaihr-feishu。
 # 服务器配置位于仓库外 /root/freeaihr-feishu-runtime.env，文件权限须为 600。
 # 可覆盖 DEPLOY_SSH_TARGET、DEPLOY_REMOTE_DIR、FEISHU_RUNTIME_ENV_FILE、PORT、
@@ -31,14 +31,13 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   usage
   exit 0
 fi
-[ "$#" -le 3 ] || { usage >&2; exit 2; }
+[ "$#" -le 2 ] || { usage >&2; exit 2; }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
-COMMIT_MESSAGE="${1:-}"
-SSH_TARGET="${2:-${DEPLOY_SSH_TARGET:-root@101.201.232.190}}"
-REMOTE_DIR="${3:-${DEPLOY_REMOTE_DIR:-/root/freeaihr-feishu}}"
+SSH_TARGET="${1:-${DEPLOY_SSH_TARGET:-root@101.201.232.190}}"
+REMOTE_DIR="${2:-${DEPLOY_REMOTE_DIR:-/root/freeaihr-feishu}}"
 EXPECTED_REMOTE_URL="https://github.com/voanit/sghr-feishu.git"
 RUNTIME_ENV_FILE="${FEISHU_RUNTIME_ENV_FILE:-/root/freeaihr-feishu-runtime.env}"
 DEPLOY_PORT="${PORT:-16688}"
@@ -77,14 +76,18 @@ for tool in git ssh scp; do
   command -v "${tool}" >/dev/null 2>&1 || fail "需要安装 ${tool}"
 done
 BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" || fail "当前处于 detached HEAD"
-case "${BRANCH}" in master|test) fail "请从当前任务功能分支发布飞书版" ;; esac
+[ "${BRANCH}" = main ] || fail "飞书版只允许从 main 发布，当前分支为 ${BRANCH}"
 REMOTE_URL="$(git remote get-url origin 2>/dev/null)" || fail "未找到 origin 远端"
 case "${REMOTE_URL%.git}" in
   https://github.com/voanit/sghr-feishu|git@github.com:voanit/sghr-feishu) ;;
   *) fail "origin 须指向 ${EXPECTED_REMOTE_URL}，当前为 ${REMOTE_URL}" ;;
 esac
 git diff --check || fail "本地 diff 存在空白错误"
-STATUS="$(git status --short)"
+STATUS="$(git status --porcelain --untracked-files=all)"
+[ -z "${STATUS}" ] || {
+  printf '%s\n' "${STATUS}" >&2
+  fail "main 工作区必须干净，请先在功能分支完成提交并合入 main"
+}
 
 echo "当前仓库 ${REPO_ROOT}"
 echo "当前分支 ${BRANCH}"
@@ -92,24 +95,10 @@ echo "推送远端 ${REMOTE_URL}"
 echo "部署目标 ${SSH_TARGET}:${REMOTE_DIR}"
 echo "飞书工作台 ${PUBLIC_BASE_URL}"
 echo "服务器配置 ${RUNTIME_ENV_FILE}"
-if [ -n "${STATUS}" ]; then
-  printf '%s\n' "${STATUS}"
-  if [ -z "${COMMIT_MESSAGE}" ]; then
-    [ -t 0 ] || fail "有待提交改动，请传入提交说明"
-    read -r -p "请输入提交说明 " COMMIT_MESSAGE
-  fi
-  [ -n "${COMMIT_MESSAGE}" ] || fail "提交说明不能为空"
-fi
 if [ "${CONFIRMED}" != yes ]; then
   [ -t 0 ] || fail "非交互发布请使用 --yes 或 DEPLOY_CONFIRM=yes"
-  read -r -p "确认提交当前改动、推送并部署飞书版？[y/N] " CONFIRMED
+  read -r -p "确认推送并部署 main？[y/N] " CONFIRMED
   case "${CONFIRMED}" in y|Y|yes|YES) ;; *) echo "已取消"; exit 0 ;; esac
-fi
-if [ -n "${STATUS}" ]; then
-  git add -A
-  git diff --cached --check || fail "暂存内容存在空白错误"
-  git diff --cached --stat
-  git commit -m "${COMMIT_MESSAGE}"
 fi
 LOCAL_HEAD="$(git rev-parse HEAD)"
 git push origin "HEAD:refs/heads/${BRANCH}"

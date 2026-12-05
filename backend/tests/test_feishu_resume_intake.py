@@ -518,17 +518,48 @@ def test_normalized_title_uniquely_matches_standard_job_without_analysis(
 
 
 @pytest.mark.parametrize("source_title", ["教研", "技术"])
-def test_broad_title_does_not_guess_a_specific_job(runtime, source_title):
+def test_broad_title_uses_analyzer_to_choose_specific_job(runtime, source_title):
+    selected = None
     for number, title in enumerate(("教研-英语", "教研-数学", "AI全栈研发", "安卓开发"), start=1):
-        runtime.client.create_record("岗位库", {
+        job = runtime.client.create_record("岗位库", {
             "岗位编号": f"job-{number}", "标准名称": title,
             "状态": "启用", "核实状态": "已核实",
         })
+        if title == ("教研-英语" if source_title == "教研" else "AI全栈研发"):
+            selected = job
+    calls = []
+    runtime.job_analyzer = lambda context: (
+        calls.append(context)
+        or {"job_id": selected["record_id"], "evidence": [source_title], "reason": "结合简历方向归岗"}
+    )
 
     result = run(runtime, fetched(title=source_title))
 
-    assert result.messages[0].status == "needs_review"
-    assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
+    assert result.messages[0].status == "success"
+    assert len(calls) == 1
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [selected["record_id"]]
+
+
+def test_duplicate_normalized_titles_use_analyzer_for_unique_decision(runtime):
+    selected = runtime.client.create_record("岗位库", {
+        "岗位编号": "android-standard", "标准名称": "安卓开发",
+        "状态": "启用", "核实状态": "已核实",
+    })
+    runtime.client.create_record("岗位库", {
+        "岗位编号": "android-duplicate", "标准名称": "高级安卓开发工程师",
+        "状态": "启用", "核实状态": "已核实",
+    })
+    calls = []
+    runtime.job_analyzer = lambda context: (
+        calls.append(context)
+        or {"job_id": selected["record_id"], "evidence": ["安卓开发工程师"], "reason": "岗位职责更匹配"}
+    )
+
+    result = run(runtime, fetched(title="安卓开发工程师"))
+
+    assert result.messages[0].status == "success"
+    assert len(calls) == 1
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [selected["record_id"]]
 
 
 def test_analyzer_reconsiders_unverified_mapping_using_real_text(runtime):
@@ -615,6 +646,7 @@ def test_analyzer_failure_keeps_original_and_advances(runtime):
     result = run(runtime, fetched(title="渠道广告名称"))
     assert result.messages[0].status == "needs_review" and result.safe_last_uid == 101
     assert runtime.client.rows["投递来源"][0]["fields"]["关联简历"]
+    assert runtime.client.rows["投递来源"][0]["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
     assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
 
 
@@ -655,7 +687,9 @@ def test_retry_job_analysis_matches_legacy_failure_by_title_without_analyzer(run
     run(runtime, fetched(title="高级安卓开发工程师"))
     mailbox(runtime)
     source = runtime.client.rows["投递来源"][0]
+    resume = runtime.client.rows["简历版本"][0]
     source["fields"]["归岗依据"] = "岗位分析暂不可用，保留原件等待确认归岗"
+    resume["fields"].update({"解析状态": "失败待重试", "解析文本": ""})
     job = runtime.client.create_record("岗位库", {
         "岗位编号": "android", "标准名称": "安卓开发",
         "状态": "启用", "核实状态": "已核实",
@@ -754,6 +788,7 @@ def test_retry_job_analysis_recovers_after_unknown_application_write(runtime):
     second = runtime.retry_job_analysis(source["record_id"])
 
     assert first["status"] == "updated" and second["status"] == "already_done"
+    assert any(":job-retry:title-v1:" in key for key in runtime.redis.data)
     assert application["fields"]["岗位"] == [job["record_id"]]
     assert source["fields"]["处理状态"] == "已导入"
     application_updates = [call for call in runtime.client.calls if call[:2] == ("update", "应聘记录")
@@ -1000,16 +1035,24 @@ def test_retry_job_analysis_rechecks_application_number_before_write(runtime):
     assert "岗位" not in application["fields"]
 
 
-def test_retry_job_analysis_does_not_call_model_for_unresolved_title(runtime):
+def test_retry_job_analysis_calls_model_once_and_keeps_review_when_unavailable(runtime):
     standard_job(runtime)
-    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    calls = []
+
+    def unavailable(context):
+        calls.append(context)
+        raise RuntimeError("quota")
+
+    runtime.job_analyzer = unavailable
     run(runtime, fetched(title="渠道岗位"))
     mailbox(runtime)
     source = runtime.client.rows["投递来源"][0]
+    calls.clear()
 
     result = runtime.retry_job_analysis(source["record_id"])
 
     assert result["status"] == "needs_review" and result["reason"] == "job_unresolved"
+    assert len(calls) == 1
     assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
 
 

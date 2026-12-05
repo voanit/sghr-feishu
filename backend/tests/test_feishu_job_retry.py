@@ -1,4 +1,4 @@
-"""历史标题归岗恢复批处理只读定位来源，实际写入交给受锁入库服务。"""
+"""历史混合归岗恢复批处理只读定位来源，实际写入交给受锁入库服务。"""
 import json
 from types import SimpleNamespace
 
@@ -107,7 +107,7 @@ def test_batch_groups_shared_application_and_reports_unowned_without_ids():
     assert "rec_" not in str(summary) and "ou_" not in str(summary)
 
 
-def test_title_strategy_uses_new_batch_state_key_and_preserves_old_state():
+def test_hybrid_strategy_uses_new_batch_state_key_and_preserves_old_state():
     from app.workers.feishu_job_retry import _default_state_key
 
     tables = {"投递来源": "tbl_sources", "应聘记录": "tbl_applications", "邮箱连接": "tbl_mailboxes"}
@@ -117,7 +117,7 @@ def test_title_strategy_uses_new_batch_state_key_and_preserves_old_state():
 
     new_key = _default_state_key(runtime(redis=shared_redis), tables)
 
-    assert ":job-retry:title-v1:" in new_key
+    assert ":job-retry:hybrid-v2:" in new_key
     assert new_key != old_key
     assert shared_redis.get(old_key) == json.dumps({"version": 1, "phase": "retry"})
 

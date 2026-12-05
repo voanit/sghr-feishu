@@ -771,6 +771,23 @@ def test_failed_new_uid_sends_pending_once_and_does_not_advance_cursor(poller):
     assert poller.fetch_calls[-1]["last_uid"] == 0
 
 
+def test_needs_review_advances_persisted_cursor_and_next_fetch(poller):
+    poller.pending.append(fetch_result([], last_uid=0, max_uid=0))
+    poller.poll_once()
+    poller.client.sent.clear()
+    poller.intake.status = "needs_review"
+    poller.pending.extend([
+        fetch_result([1], last_uid=1, max_uid=1),
+        fetch_result([], last_uid=1, max_uid=1),
+    ])
+
+    assert poller.poll_once() is True
+    assert poller.poll_once() is True
+
+    assert poller.fetch_calls[-1]["last_uid"] == 1
+    assert any("已保存，待人工核对" in text for _, text, _ in poller.client.sent)
+
+
 def test_pending_intake_returns_unconfirmed_outcome_for_manual_job_status(poller):
     poller.intake.status, poller.intake.safe = "pending", 0
     poller.pending.append(fetch_result([1], last_uid=1, max_uid=1))
@@ -936,12 +953,27 @@ def test_encrypted_config_decrypts_only_when_fetch_needs_secret(tmp_path, monkey
     runtime = SimpleNamespace(client=Client(), redis=MemoryRedis(), app_id="cli_test")
     runtime.prefix = "shiguang-hr:feishu:cli_test"
     monkeypatch.setattr(worker, "build_runtime", lambda *args, **kwargs: runtime)
+    llm_calls = []
+
+    class JobLLM:
+        def __init__(self, observed_runtime, *, table_id, encryption_key):
+            llm_calls.append(("init", observed_runtime, table_id, encryption_key))
+
+        def analyze_job(self, open_id, payload):
+            llm_calls.append(("analyze", open_id, payload))
+            return {"job_id": "rec_job", "evidence": ["Python"], "reason": "方向明确"}
+
+        def close(self):
+            llm_calls.append(("close",))
+
+    monkeypatch.setattr("app.services.feishu_llm.SharedLLM", JobLLM)
+    llm_key = Fernet.generate_key().decode()
     env = {"FEISHU_MAILBOX_CONFIG_FILE": str(config_path), "FEISHU_MAILBOX_KEY_FILE": str(key_path),
            "FEISHU_INTAKE_TABLES_JSON": json.dumps({**_INTAKE_TABLES, "LLM 配置": "tbl_llm"}),
            "FEISHU_ADMIN_OPEN_IDS": '["ou_admin"]',
            "FEISHU_MAILBOX_OWNER_OPEN_ID": "ou_owner", "FEISHU_TABLE_SCHEMA_PATH": str(schema_path),
            "FEISHU_MAILBOX_START_DATE": "2026-11-01", "FEISHU_APP_TOKEN": "base_test",
-           "FEISHU_MAILBOX_CONNECTION_ID": "rec_mail"}
+           "FEISHU_MAILBOX_CONNECTION_ID": "rec_mail", "FEISHU_LLM_ENCRYPTION_KEY": llm_key}
     captured = {}
 
     def intake_factory(*args, **kwargs):
@@ -952,13 +984,53 @@ def test_encrypted_config_decrypts_only_when_fetch_needs_secret(tmp_path, monkey
                                  intake_factory=intake_factory)
     assert poller.password_reader() == secret
     assert captured["application_lock_prefix"] == runtime.prefix
-    assert "job_analyzer" not in captured
+    assert captured["job_analyzer"]({"title": "模糊岗位"})["job_id"] == "rec_job"
+    assert llm_calls == [
+        ("init", runtime, "tbl_llm", llm_key),
+        ("analyze", "ou_owner", {"title": "模糊岗位"}),
+        ("close",),
+    ]
     assert secret not in config_path.read_text()
     config["legacy_handoff_verified"] = False
     config_path.write_text(json.dumps(config))
     with pytest.raises(worker.MailboxError, match="交接尚未确认"):
         worker.build_poller(env, redis_client=runtime.redis, lease=SimpleNamespace(renew=_no_op),
                              intake_factory=lambda *args, **kwargs: Intake())
+
+
+def test_invalid_llm_key_does_not_block_mailbox_poller_initialization(tmp_path, monkeypatch):
+    key = Fernet.generate_key()
+    config = {"email": "authorized@example.com",
+              "password_encrypted": Fernet(key).encrypt(b"test-only-secret").decode(),
+              "legacy_account_id": "legacy-1", "legacy_handoff_verified": True,
+              "imap_host": "imap.example.com", "imap_port": 993, "imap_ssl": True,
+              "folder": "INBOX", "sender_allowlist": ["cv@example.com"]}
+    config_path, key_path, schema_path = (tmp_path / name for name in ("mail.json", "mail.key", "schema.json"))
+    config_path.write_text(json.dumps(config))
+    key_path.write_bytes(key)
+    config_path.chmod(0o600)
+    key_path.chmod(0o600)
+    schema_path.write_text('{"schema_version":2}')
+    runtime = SimpleNamespace(client=Client(), redis=MemoryRedis(), app_id="cli_test",
+                              tenant_key="tenant_test")
+    runtime.prefix = "shiguang-hr:feishu:cli_test"
+    monkeypatch.setattr(worker, "build_runtime", lambda *args, **kwargs: runtime)
+    captured = {}
+    env = {"FEISHU_MAILBOX_CONFIG_FILE": str(config_path), "FEISHU_MAILBOX_KEY_FILE": str(key_path),
+           "FEISHU_INTAKE_TABLES_JSON": json.dumps({**_INTAKE_TABLES, "LLM 配置": "tbl_llm"}),
+           "FEISHU_ADMIN_OPEN_IDS": '["ou_admin"]', "FEISHU_MAILBOX_OWNER_OPEN_ID": "ou_owner",
+           "FEISHU_TABLE_SCHEMA_PATH": str(schema_path), "FEISHU_MAILBOX_START_DATE": "2026-11-01",
+           "FEISHU_APP_TOKEN": "base_test", "FEISHU_MAILBOX_CONNECTION_ID": "rec_mail",
+           "FEISHU_LLM_ENCRYPTION_KEY": "invalid-key"}
+
+    poller = worker.build_poller(
+        env, redis_client=runtime.redis, lease=SimpleNamespace(renew=_no_op),
+        intake_factory=lambda *args, **kwargs: captured.update(kwargs) or Intake(),
+    )
+
+    assert poller.password_reader() == "test-only-secret"
+    with pytest.raises(Exception, match="FEISHU_LLM_ENCRYPTION_KEY"):
+        captured["job_analyzer"]({"title": "模糊岗位"})
 
 
 def test_credential_files_and_redis_database_scope_fail_closed(tmp_path):

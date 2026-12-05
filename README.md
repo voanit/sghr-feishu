@@ -86,7 +86,7 @@ docker compose up -d --build
 
 1. 按 [`deploy/feishu-web.env.example`](deploy/feishu-web.env.example) 在服务器创建 `/root/freeaihr-feishu-runtime.env`，权限设为 `600`。填写应用、Base、实际表 ID、模型密钥、管理员和通知群。飞书应用需开放招聘成员登录，并具备招聘 Base 和附件访问权限。已存邮箱及模型密文继续使用原 Fernet 密钥。
 2. 公网入口为 `https://101.201.232.190:6688`，外层 Nginx 使用有效证书，将请求代理至 `127.0.0.1:16688`。在飞书应用登记 `https://101.201.232.190:6688/api/feishu-recruitment/auth/callback`，并在代理中关闭或脱敏回调查询参数日志。
-3. 从当前功能分支运行 `./deploy/publish.command --yes "提交说明"`，或使用 `DEPLOY_CONFIRM=yes ./deploy/publish.sh "提交说明"`。入口校验 `origin` 为 `https://github.com/voanit/sghr-feishu.git`，推送并核对精确提交，再通过 Git bundle 部署至 `/root/freeaihr-feishu`。服务器工作区有改动时停止发布。首次部署会在空目录初始化 Git 仓库。
+3. 功能分支验证并合入 `main` 后，从干净的 `main` 运行 `./deploy/publish.command --yes`，或使用 `DEPLOY_CONFIRM=yes ./deploy/publish.sh`。入口校验当前分支、全部未跟踪文件、工作区和 `origin`，推送并核对精确提交，再通过 Git bundle 部署至 `/root/freeaihr-feishu`。本地或服务器工作区有改动时停止发布。首次建立 `main` 时还需在 GitHub 仓库设置中将默认分支切换为 `main`，再同步本地 `origin/HEAD`。
 4. 发布使用 `deploy/docker-compose.feishu-web.yml`，运行前端、飞书 HTTP 服务、飞书长连接机器人和独立持久化 Redis。前端仅绑定 `127.0.0.1:${PORT:-16688}`。新状态与通知回执使用独立 Redis 的 db3，服务通过 `shiguang-hr_default` 网络连接旧容器 `shiguang-hr-redis-1` 的 db0，共用已交接邮箱的执行锁。
 5. HTTP 服务启动即从飞书「邮箱连接」加载自动拉取设置，每 300 秒检查一次，登录会话无需保持。网页手动拉取共用该执行器。交接邮箱时先停旧采集，再启动新服务并核对试投简历和负责人通知。
 
