@@ -10,6 +10,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -165,9 +166,14 @@ class FeishuResumeIntake:
     def _discover(self) -> None:
         if self.schema:
             return
+        # 字段读取彼此独立，限制并发以缩短首次入库的网络等待。
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            requests = {table: executor.submit(self.client.list_fields, self.tables[table])
+                        for table in _TABLES}
+            definitions = {table: request.result() for table, request in requests.items()}
         schema = {}
         for table in _TABLES:
-            fields = {f["field_name"]: f for f in self.client.list_fields(self.tables[table])}
+            fields = {f["field_name"]: f for f in definitions[table]}
             for name, expected in self.contract[table].items():
                 if expected["api_type"] in (1001, 1002):
                     continue
@@ -593,8 +599,18 @@ class FeishuResumeIntake:
         return demands[0]["record_id"] if len(demands) == 1 else None
 
     def _analysis_rows(self) -> dict:
-        return {"mappings": self._rows("渠道岗位映射"), "jobs": self._rows("岗位库"),
-                "demands": self._rows("招聘需求")}
+        # 租约只在主线程续期，子线程仅并发读取互不依赖的三张业务表。
+        self._renew()
+        tables = {"mappings": "渠道岗位映射", "jobs": "岗位库", "demands": "招聘需求"}
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            requests = {name: executor.submit(self.client.search_records, self.tables[table])
+                        for name, table in tables.items()}
+            rows = {name: request.result() for name, request in requests.items()}
+        self._renew()
+        if any(not isinstance(row.get("record_id"), str) or not isinstance(row.get("fields"), dict)
+               for records in rows.values() for row in records):
+            raise ValueError("Base 记录格式不符")
+        return rows
 
     def _analysis_digest(self, rows: dict) -> str:
         mappings = [{"id": row["record_id"], **{

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 from datetime import UTC, datetime
 
 import pytest
@@ -700,6 +701,33 @@ def test_retry_job_analysis_matches_legacy_failure_by_title_without_analyzer(run
     assert result["status"] == "updated"
     assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [job["record_id"]]
     assert source["fields"]["归岗依据"] == "标题规范化后唯一匹配标准岗位"
+
+
+def test_retry_job_analysis_reads_independent_tables_in_parallel(runtime):
+    job = standard_job(runtime)
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    runtime.job_analyzer = lambda _context: {
+        "job_id": job["record_id"], "evidence": ["Python"], "reason": "技术方向明确",
+    }
+    search_records = runtime.client.search_records
+    barrier = threading.Barrier(3)
+    batches = []
+
+    def synchronized_search(table, filter=None, **kwargs):
+        if table in {"岗位库", "渠道岗位映射", "招聘需求"}:
+            barrier.wait(timeout=3)
+            batches.append(table)
+        return search_records(table, filter, **kwargs)
+
+    runtime.client.search_records = synchronized_search
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result["status"] == "updated"
+    assert batches and len(batches) % 3 == 0
 
 
 def test_retry_job_analysis_groups_shared_application_and_requires_one_target(runtime):
