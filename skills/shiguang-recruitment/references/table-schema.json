@@ -368,6 +368,12 @@
         "type": "数字",
         "field_id": "fld6ajnLez",
         "api_type": 2
+      },
+      {
+        "name": "SMTP授权码密文",
+        "type": "文本",
+        "field_id": "fldtapvG1G",
+        "api_type": 1
       }
     ],
     "邮件模板": [
@@ -1272,6 +1278,12 @@
         "type": "公式",
         "field_id": "fld6QLT4Mn",
         "api_type": 20
+      },
+      {
+        "name": "Offer附件",
+        "type": "附件",
+        "field_id": "fldYz7n3FV",
+        "api_type": 17
       }
     ],
     "面试记录": [

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { ApiError, fetchJSON } from "@/lib/api";
+import { FeishuCandidateEmail } from "@/pages/FeishuCandidateEmail";
 
 const API = "/api/feishu-recruitment";
 const SELECT_STYLE = "h-10 rounded-lg border border-[var(--color-border-subtle)] bg-white px-3 text-sm";
@@ -94,6 +95,8 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [previewState, setPreviewState] = useState<PreviewState | null>(null);
+  const [emailPending, setEmailPending] = useState(false);
+  const [emailPreviewOpen, setEmailPreviewOpen] = useState(false);
   const context = useQuery({
     queryKey: ["feishu-recruitment", "hr-context", target.applicationId],
     queryFn: ({ signal }) => fetchJSON<HRContext>(`${API}/applications/${encodeURIComponent(target.applicationId)}/hr-context`, { signal }),
@@ -130,7 +133,6 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const canSchedule = writable && data?.phase !== "已结束"
     && ["待联系", "已联系", "待面试", "面试中", "待决策"].includes(data?.stage ?? "");
   const groupChannel = data?.notification_channels.find((channel) => channel.channel === "feishu_group");
-  const emailChannel = data?.notification_channels.find((channel) => channel.channel === "email");
   const startAtMillis = new Date(`${startAt}+08:00`).getTime();
   const onboardingComplete = Number.isFinite(startAtMillis) && location.trim() !== "" && contactName.trim() !== "";
   const interviewStartMillis = new Date(`${interviewStart}+08:00`).getTime();
@@ -227,8 +229,8 @@ export function FeishuHRActions({ target, onClose, onResult }: {
       void client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context", target.applicationId] });
     },
   });
-  const pending = status.isPending || schedule.isPending || preview.isPending || send.isPending;
-  const actionsBlocked = pending || scheduleRequest !== null;
+  const pending = status.isPending || schedule.isPending || preview.isPending || send.isPending || emailPending;
+  const actionsBlocked = pending || scheduleRequest !== null || emailPreviewOpen;
 
   function saveSchedule() {
     if (expectedStage === undefined) return;
@@ -325,12 +327,12 @@ export function FeishuHRActions({ target, onClose, onResult }: {
           <section className="space-y-3" aria-label="面试参加确认">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-semibold">面试安排与参加确认</h4>
-              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs" disabled={pending || (!canSchedule && !scheduleRequest)}
+              <Button type="button" variant="secondary" className="px-3 py-1.5 text-xs" disabled={pending || emailPreviewOpen || (!canSchedule && !scheduleRequest)}
                 onClick={() => setScheduling(!scheduling)}>{scheduling ? "收起安排表单" : "安排面试"}</Button>
             </div>
             {!canSchedule && !scheduleRequest && <p className={`text-sm ${SECONDARY}`}>当前应聘阶段不支持新增面试安排。</p>}
             {scheduling && <div className="space-y-3 rounded-xl border border-[var(--color-border-subtle)] p-4">
-              <fieldset disabled={pending || scheduleRequest !== null} className="grid gap-3 sm:grid-cols-2">
+              <fieldset disabled={actionsBlocked} className="grid gap-3 sm:grid-cols-2">
                 <Input label="面试轮次" name="hr-interview-round" value={roundName} maxLength={100} onChange={(event) => setRoundName(event.target.value)} />
                 <label className="flex flex-col gap-1.5 text-sm">面试方式
                   <select className={SELECT_STYLE} value={selectedMethod} onChange={(event) => setInterviewMethod(event.target.value)}>
@@ -353,7 +355,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
                 </fieldset>
               </fieldset>
               {interviewStart && interviewEnd && interviewEndMillis <= interviewStartMillis && <p role="alert" className="text-sm text-red-800">结束时间须晚于开始时间。</p>}
-              <Button type="button" disabled={pending || (!scheduleRequest && (!canSchedule || !scheduleComplete))} onClick={saveSchedule}>
+              <Button type="button" disabled={pending || emailPreviewOpen || (!scheduleRequest && (!canSchedule || !scheduleComplete))} onClick={saveSchedule}>
                 {schedule.isPending ? "正在保存安排…" : scheduleRequest ? "重试本次安排" : "保存面试安排"}
               </Button>
               {scheduleRequest && <p className={`text-xs ${SECONDARY}`}>本次提交内容已保留，重试将核对原安排及应聘阶段。</p>}
@@ -364,7 +366,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
               <>
                 <label className="flex flex-col gap-2 text-sm">
                   面试安排
-                  <select className={SELECT_STYLE} value={interview?.id ?? ""} disabled={pending}
+                  <select className={SELECT_STYLE} value={interview?.id ?? ""} disabled={pending || emailPreviewOpen}
                     onChange={(event) => setInterviewId(event.target.value)}>
                     <option value="" disabled>请选择具体面试安排</option>
                     {data.interviews.map((item) => <option key={item.id} value={item.id}>
@@ -387,6 +389,10 @@ export function FeishuHRActions({ target, onClose, onResult }: {
               </>
             )}
           </section>
+          <FeishuCandidateEmail applicationId={target.applicationId} expectedStage={expectedStage}
+            interviewId={canSchedule && interview?.status === "已安排" && interview.confirmation !== "不参加" ? interview.id : undefined}
+            disabled={!writable || pending || scheduleRequest !== null}
+            onPendingChange={setEmailPending} onPreviewChange={setEmailPreviewOpen} onSent={finish} />
           <section className="space-y-3" aria-label="发送通知">
             <h4 className="text-sm font-semibold">发送内部群通知</h4>
             <p className={`text-sm ${SECONDARY}`}>发送给招聘负责人、面试官等内部协作人员，发送前可核对实际收件目标与内容。</p>
@@ -411,7 +417,6 @@ export function FeishuHRActions({ target, onClose, onResult }: {
               </fieldset>
             )}
             {!groupChannel?.available && <p className={`text-sm ${SECONDARY}`}>{groupChannel?.reason || "内部群通知尚未配置。"}</p>}
-            {emailChannel && !emailChannel.available && <p className={`text-xs ${SECONDARY}`}>候选人邮件暂不可用，{emailChannel.reason}</p>}
             <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !groupChannel?.available
               || (notificationKind === "interview" ? !canSchedule || !interview || interview.status !== "已安排" || interview.confirmation === "不参加" : !onboardingComplete)}
               onClick={() => { preview.reset(); send.reset(); preview.mutate(); }}>{preview.isPending ? "正在生成预览…" : "预览通知"}</Button>

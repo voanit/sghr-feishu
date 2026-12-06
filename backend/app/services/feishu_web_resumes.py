@@ -9,15 +9,23 @@ from contextvars import copy_context
 from datetime import datetime
 from itertools import islice
 from typing import Literal
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from redis.exceptions import LockError
 
 from app.integrations.feishu import FeishuError
 from app.integrations.feishu.client import bitable_links
+from app.services.feishu_attachment_preview import create_attachment_preview_router
+from app.services.feishu_candidate_email import (
+    CandidateEmailPreview,
+    CandidateEmails,
+    CandidateEmailSend,
+)
+from app.services.feishu_offer_attachment import create_offer_attachment_router
 from app.services.feishu_recruitment import (
     HR_ROLES,
     RecruitmentError,
@@ -39,7 +47,7 @@ _APPLICATION = ["阶段", "流程状态", "可访问人员"]
 _APPLICATION_PARTICIPANTS = ("招聘负责人", "协作人")
 _APPLICATION_LINKS = ["候选人", "岗位"]
 _POSITION = ["标准名称", "岗位类别", "状态", "核实状态", "归并目标"]
-_INTERVIEW = ["关联应聘", "面试官", "开始时间", "结束时间", "面试方式", "地点或会议链接", "状态", "结果", "评价", "面试确认"]
+_INTERVIEW = ["关联应聘", "面试官", "开始时间", "结束时间", "面试方式", "地点或会议链接", "状态", "结果", "评价", "面试确认", "轮次"]
 _TABLES = {"邮箱连接", "投递来源", "简历版本", "应聘记录", "候选人"}
 _RECORD_ID = r"^rec[A-Za-z0-9_-]{1,100}$"
 JobCategory = Literal["", "教研", "区域运营", "伴学师", "技术"]
@@ -114,7 +122,8 @@ def _attachment_name(attachment: dict, resume: dict) -> str:
 
 
 def create_web_resume_router(runtime, *, tables, principal, require_origin, connections, pull, job,
-                             notification_chat_id: str = "", notification_default_owner: str = "") -> APIRouter:
+                             notification_chat_id: str = "", notification_default_owner: str = "",
+                             mailbox_settings=None) -> APIRouter:
     if _TABLES - tables.keys() or any(not tables[name] for name in _TABLES):
         raise RecruitmentError("网站未配置邮箱连接、投递来源、简历版本、候选人或应聘记录表")
 
@@ -236,6 +245,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
 
     def interview_item(record_id: str, fields: dict) -> dict:
         return {"id": record_id, "start_at": _date(fields, "开始时间"), "end_at": _date(fields, "结束时间"),
+                "round_name": _plain(fields.get("轮次")),
                 "interviewers": _named_people(fields.get("面试官")), "method": fields.get("面试方式") or "",
                 "location": _plain(fields.get("地点或会议链接")), "status": fields.get("状态") or "",
                 "result": fields.get("结果") or "", "confirmation": fields.get("面试确认") or "未确认"}
@@ -277,6 +287,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 "candidate": {"name": _plain(candidate.get("姓名")), "email": _plain(candidate.get("邮箱")),
                               "phone": _plain(candidate.get("手机号"))},
                 "position_title": _plain(position.get("标准名称")),
+                # Offer 正文对应本次应聘已确认的聘用文件，不使用候选人的简历附件代替。
+                "offer_attachments": fields.get("Offer附件") or [],
                 "owners": _named_people(fields.get("招聘负责人")),
                 "access": {name: sorted(person_ids(fields.get(name))) for name in
                            ("可访问人员", *_APPLICATION_PARTICIPANTS)},
@@ -341,6 +353,12 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             raise HTTPException(422, "日期超出有效范围，请核对") from None
 
     notifications = WebNotifications(runtime, notification_context, managed_application)
+    candidate_emails = CandidateEmails(runtime, tables=tables, mailboxes=mailbox_settings,
+                                       context=application_context, authorize=managed_application)
+    router.include_router(create_offer_attachment_router(
+        runtime, tables=tables, principal=principal, require_origin=require_origin,
+        managed_application=managed_application,
+    ))
 
     def authorized_source(source_id: str, open_id: str, *, all_resumes: bool = False) -> tuple[dict, str, dict]:
         source = load("投递来源", source_id)
@@ -355,6 +373,11 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             raise HTTPException(404, "该投递没有已关联的简历")
         resume = load("简历版本", resume_id)
         return source, resume_id, resume
+
+    router.include_router(create_attachment_preview_router(
+        runtime, principal=principal, authorize_source=authorized_source, tables=tables,
+        attachments=_attachments, attachment_name=_attachment_name,
+    ))
 
     @router.get("/resumes")
     def resumes(response: Response, page: int = Query(default=1, ge=1), limit: int = Query(default=25, ge=1, le=100),
@@ -432,7 +455,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             for index, attachment in enumerate(_attachments(resume_fields)):
                 attachment_name = _attachment_name(attachment, resume_fields)
                 files.append({"name": attachment_name,
-                              "url": f"/api/feishu-recruitment/resumes/{source_id}/attachments/{index}?scope={scope}"})
+                              "url": f"/api/feishu-recruitment/resumes/{source_id}/preview/{index}?scope={scope}"})
             items.append({
                 "source_id": source_id, "mailbox_id": box, "mailbox_email": mailboxes[box]["email"],
                 "owners": mailboxes[box]["owners"],
@@ -559,7 +582,9 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 "notification_channels": [
                     {"channel": "feishu_group", "available": bool(notification_chat_id),
                      **({} if notification_chat_id else {"reason": "尚未配置招聘通知群"})},
-                    {"channel": "email", "available": False, "reason": "飞书邮箱连接尚未保存SMTP授权"},
+                    {"channel": "email", "available": mailbox_settings is not None,
+                     "reason": "展开候选人邮件后核对本人发件邮箱和飞书模板" if mailbox_settings is not None
+                     else "候选人邮件发件配置尚未接通"},
                 ]}
 
     @router.post("/applications/{application_id}/interviews", dependencies=[Depends(require_origin)])
@@ -732,6 +757,22 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                           open_id: str = Depends(principal)):
         return notifications.send(open_id, application_id, body.confirmation_id)
 
+    @router.get("/applications/{application_id}/candidate-email-options")
+    def candidate_email_options(response: Response, application_id: str = Path(pattern=_RECORD_ID),
+                                open_id: str = Depends(principal)):
+        response.headers["Cache-Control"] = "no-store"
+        return candidate_emails.options(open_id, application_id)
+
+    @router.post("/applications/{application_id}/candidate-emails/preview", dependencies=[Depends(require_origin)])
+    def preview_candidate_email(body: CandidateEmailPreview, application_id: str = Path(pattern=_RECORD_ID),
+                                open_id: str = Depends(principal)):
+        return candidate_emails.preview(open_id, application_id, body)
+
+    @router.post("/applications/{application_id}/candidate-emails/send", dependencies=[Depends(require_origin)])
+    def send_candidate_email(body: CandidateEmailSend, application_id: str = Path(pattern=_RECORD_ID),
+                             open_id: str = Depends(principal)):
+        return candidate_emails.send(open_id, application_id, body.confirmation_id)
+
     @router.get("/resumes/{source_id}/attachments/{index}")
     def attachment(source_id: str = Path(pattern=_RECORD_ID), index: int = Path(ge=0),
                    scope: Literal["mine", "all"] = "mine",
@@ -741,10 +782,16 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         attachments = _attachments(resume)
         if index >= len(attachments):
             raise HTTPException(404, "飞书上没有这份简历附件")
-        # 网站先核对投递访问权限，再进入原生简历记录，由飞书展示附件预览。
-        url = f"{runtime.base_url}?table={tables['简历版本']}&record={resume_id}"
-        return RedirectResponse(url, status_code=303,
-                                headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+        file = attachments[index]
+        definitions = runtime._schema(tables["简历版本"], {"简历附件": 17})
+        data = client.download_bitable_file(file["file_token"], table_id=tables["简历版本"],
+                                           field_id=definitions["简历附件"]["field_id"], record_id=resume_id)
+        # 原件下载与预览使用同一来源核权，原文件名仅进入 RFC 5987 编码后的响应头。
+        return Response(data, media_type="application/octet-stream", headers={
+            "Content-Disposition": f"attachment; filename=resume; filename*=UTF-8''{quote(_attachment_name(file, resume), safe='')}",
+            "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @router.patch("/resumes/{source_id}/stage", dependencies=[Depends(require_origin)])
     def update_stage(body: StageChange, source_id: str = Path(pattern=_RECORD_ID), open_id: str = Depends(principal)):

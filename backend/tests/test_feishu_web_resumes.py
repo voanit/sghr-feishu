@@ -3,7 +3,6 @@ import threading
 from contextvars import ContextVar
 from copy import deepcopy
 from types import SimpleNamespace
-from urllib.parse import unquote
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -172,13 +171,13 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
     assert client.get("/resumes/rec_other_source/attachments/0").status_code == 404
     assert base.downloads == []
     attachment = client.get("/resumes/rec_source/attachments/0")
-    assert attachment.status_code == 303
-    expected_url = "https://team.feishu.cn/wiki/recruitment?table=简历版本&record=rec_resume"
-    assert unquote(attachment.headers["location"]) == expected_url
-    assert data["items"][0]["attachments"] == [{"name": "resume.pdf", "url": "/api/feishu-recruitment/resumes/rec_source/attachments/0?scope=mine"}]
-    assert base.downloads == []
+    assert attachment.status_code == 200
+    assert attachment.content.startswith(b"%PDF-")
+    assert attachment.headers["content-disposition"].startswith("attachment;")
+    assert data["items"][0]["attachments"] == [{"name": "resume.pdf", "url": "/api/feishu-recruitment/resumes/rec_source/preview/0?scope=mine"}]
+    assert base.downloads == [("asset1", "简历版本", "fld_file", "rec_resume")]
     base.tables["简历版本"]["rec_resume"]["可访问人员"] = []
-    assert client.get("/resumes/rec_source/attachments/0").status_code == 303
+    assert client.get("/resumes/rec_source/attachments/0").status_code == 200
     assert client.get("/resumes").json()["total"] == 1
 
 
@@ -247,15 +246,15 @@ def test_my_resumes_aggregate_linked_inboxes_independently_of_intake_settings(ro
     assert filtered["total"] == 1
     assert [item["source_id"] for item in filtered["items"]] == ["rec_second_source"]
     assert filtered["mailboxes"] == data["mailboxes"]
-    assert client.get("/resumes/rec_source/attachments/0").status_code == 303
-    assert client.get("/resumes/rec_second_source/attachments/0").status_code == 303
+    assert client.get("/resumes/rec_source/attachments/0").status_code == 200
+    assert client.get("/resumes/rec_second_source/attachments/0").status_code == 200
     assert client.get("/resumes/rec_sender_source/attachments/0").status_code == 404
 
     base.tables["简历版本"]["rec_resume"]["可访问人员"] = []
     all_resumes = client.get("/resumes?scope=all").json()
     assert all_resumes["total"] == 3
     assert {box["id"] for box in all_resumes["mailboxes"]} == {"rec_mine", "rec_second", "rec_other"}
-    assert client.get("/resumes/rec_other_source/attachments/0?scope=all").status_code == 303
+    assert client.get("/resumes/rec_other_source/attachments/0?scope=all").status_code == 200
     assert client.get("/resumes/rec_sender_source/attachments/0?scope=all").status_code == 404
     # 查看全部不会授予他人邮箱的采集或阶段修改权限。
     response = client.patch("/resumes/rec_other_source/stage", json={"stage": "已联系", "expected_stage": "待联系"})

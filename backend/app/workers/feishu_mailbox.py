@@ -388,7 +388,9 @@ class MailboxPoller:
         resume_url = f"{self.runtime.base_url}?table={self.table_ids['简历版本']}&record={resume_id}"
         inbox_url = (f"{self.runtime.base_url}?table={self.table_ids['投递来源']}"
                      f"&view={inbox_view['view_id']}&record={source_id}")
-        # 原生附件入口继续保留，唯一应聘另提供网站直达，实际操作仍由登录身份核权。
+        # 查看按钮直达具体附件预览，卡片本身仍可回飞书档案；预览入口逐次核对登录权限。
+        preview_url = (f"{self.website_base_url}/api/feishu-recruitment/resumes/{source_id}/preview/0?scope=all"
+                       if self.website_base_url else inbox_url)
         applications = bitable_links(source.get("关联应聘"), target_table_id=self.table_ids["应聘记录"])
         followup = []
         if self.website_base_url and len(applications) == 1:
@@ -409,7 +411,7 @@ class MailboxPoller:
                          {"tag": "markdown", "content": f"<font color='grey'>来源人</font> {mentions}"},
                          {"tag": "button", "text": {"tag": "plain_text", "content": "查看简历"},
                           "type": "primary_filled", "width": "fill",
-                          "behaviors": [{"type": "open_url", "default_url": inbox_url}]},
+                          "behaviors": [{"type": "open_url", "default_url": preview_url}]},
                          *followup,
                      ]},
         }

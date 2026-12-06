@@ -52,10 +52,25 @@ type Settings = {
   automatic: boolean;
   interval_seconds: number;
 };
+type SmtpSettings = {
+  smtp_host: string;
+  smtp_port: number;
+  encryption: "ssl" | "starttls";
+  username: string;
+  from_email: string;
+  from_name: string;
+};
+type SmtpConfiguration = SmtpSettings & {
+  id: string;
+  email: string;
+  credentials_configured: boolean;
+  configuration_error?: string;
+};
 
 export function FeishuMailboxSettings() {
   const cache = useQueryClient();
   const [editing, setEditing] = useState<Mailbox | null>(null);
+  const [smtpEditing, setSmtpEditing] = useState<Mailbox | null>(null);
   const [creating, setCreating] = useState(false);
   const boxes = useQuery({
     queryKey: KEY,
@@ -91,10 +106,11 @@ export function FeishuMailboxSettings() {
           {boxes.data.items.length === 0 && <p className="rounded-xl bg-white p-6">你还没有配置招聘邮箱。点击“添加邮箱”，保存后会自动关联当前飞书账号。</p>}
           <div className="grid gap-4">
             {boxes.data.items.map((box) => (
-              <MailboxCard key={box.id} box={box} onEdit={() => setEditing(box)} onChanged={() => void cache.invalidateQueries({ queryKey: KEY })} />
+              <MailboxCard key={box.id} box={box} onEdit={() => setEditing(box)} onSmtpEdit={() => setSmtpEditing(box)} onChanged={() => void cache.invalidateQueries({ queryKey: KEY })} />
             ))}
           </div>
           {editing && <MailboxEditor key={editing.id} mailbox={editing} members={boxes.data.members} onClose={() => setEditing(null)} />}
+          {smtpEditing && <SmtpEditor key={smtpEditing.id} mailbox={smtpEditing} onClose={() => setSmtpEditing(null)} />}
           {creating && <MailboxEditor key="new" members={boxes.data.members} onClose={() => setCreating(false)} />}
         </>
       )}
@@ -102,7 +118,7 @@ export function FeishuMailboxSettings() {
   );
 }
 
-function MailboxCard({ box, onEdit, onChanged }: { box: Mailbox; onEdit: () => void; onChanged: () => void }) {
+function MailboxCard({ box, onEdit, onSmtpEdit, onChanged }: { box: Mailbox; onEdit: () => void; onSmtpEdit: () => void; onChanged: () => void }) {
   const test = useMutation({
     mutationFn: () => fetchJSON<{ ok: boolean; message: string }>(`${API}/mailboxes/${box.id}/test`, { method: "POST" }),
     retry: false,
@@ -128,6 +144,7 @@ function MailboxCard({ box, onEdit, onChanged }: { box: Mailbox; onEdit: () => v
           : "失败，请检查配置后重试"}
       </p>}
       <div className="mt-4 flex flex-wrap items-center gap-3">
+        {box.can_edit && <Button variant="secondary" onClick={onSmtpEdit}>发件配置</Button>}
         {box.can_edit && <Button variant="secondary" disabled={!box.credentials_configured || test.isPending} onClick={() => test.mutate()}>{test.isPending ? "测试中…" : "测试连接"}</Button>}
         {box.can_pull && <MailboxPull mailbox={box} selected />}
         <a className="text-sm underline" href={box.feishu_url} target="_blank" rel="noopener noreferrer">查看飞书记录</a>
@@ -135,6 +152,95 @@ function MailboxCard({ box, onEdit, onChanged }: { box: Mailbox; onEdit: () => v
       {test.data && <p role="status" className={`mt-3 text-sm ${test.data.ok ? "text-green-800" : "text-red-800"}`}>{test.data.message}</p>}
       {test.isError && <p role="alert" className={`${ERROR} mt-3`}>{test.error instanceof ApiError ? test.error.message : "连接测试失败"}</p>}
     </section>
+  );
+}
+
+function SmtpEditor({ mailbox, onClose }: { mailbox: Mailbox; onClose: () => void }) {
+  const configuration = useQuery({
+    queryKey: [...KEY, mailbox.id, "smtp"],
+    queryFn: ({ signal }) => fetchJSON<SmtpConfiguration>(`${API}/mailboxes/${mailbox.id}/smtp`, { signal }),
+    retry: false,
+    gcTime: 0,
+  });
+  if (configuration.data) return <SmtpForm mailbox={mailbox} configuration={configuration.data} onClose={onClose} />;
+
+  return (
+    <Modal open title="配置发件邮箱" description={mailbox.email} width={640} onClose={onClose} footer={
+      <Button variant="secondary" onClick={onClose}>关闭</Button>
+    }>
+      {configuration.isError ? <div className="space-y-3">
+        <p role="alert" className={ERROR}>{configuration.error instanceof ApiError ? configuration.error.message : "发件配置读取失败"}</p>
+        <Button variant="secondary" disabled={configuration.isFetching} onClick={() => void configuration.refetch()}>重新读取</Button>
+      </div> : <p role="status" className="text-sm text-[var(--color-text-secondary)]">正在读取发件配置…</p>}
+    </Modal>
+  );
+}
+
+function SmtpForm({ mailbox, configuration, onClose }: { mailbox: Mailbox; configuration: SmtpConfiguration; onClose: () => void }) {
+  const [form, setForm] = useState<SmtpSettings>({
+    smtp_host: configuration.smtp_host, smtp_port: configuration.smtp_port, encryption: configuration.encryption,
+    username: configuration.username, from_email: mailbox.email, from_name: configuration.from_name,
+  });
+  const [password, setPassword] = useState("");
+  const [saved, setSaved] = useState(configuration);
+  const [notice, setNotice] = useState("");
+  const test = useMutation({
+    mutationFn: () => fetchJSON<{ ok: boolean; message: string }>(`${API}/mailboxes/${mailbox.id}/smtp/test`, { method: "POST" }),
+    retry: false,
+    networkMode: "always",
+  });
+  const save = useMutation({
+    mutationFn: () => fetchJSON<SmtpConfiguration>(`${API}/mailboxes/${mailbox.id}/smtp`, {
+      method: "PUT", body: JSON.stringify({ ...form, password }),
+    }),
+    retry: false,
+    networkMode: "always",
+    onSuccess: (data) => {
+      setSaved(data);
+      setPassword("");
+      setNotice("发件配置已保存到飞书，可测试已保存的连接。");
+      test.reset();
+    },
+  });
+  const pending = save.isPending || test.isPending;
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!pending) { setNotice(""); save.mutate(); }
+  }
+
+  return (
+    <Modal open title="配置发件邮箱" description={mailbox.email} width={640} onClose={() => { if (!pending) onClose(); }} footer={<>
+      <Button variant="secondary" disabled={pending} onClick={onClose}>关闭</Button>
+      <Button type="submit" form="feishu-smtp-settings" disabled={pending}>{save.isPending ? "保存中…" : "保存发件配置"}</Button>
+    </>}>
+      <form id="feishu-smtp-settings" className="space-y-4" onSubmit={submit}>
+        <p className="text-sm text-[var(--color-text-secondary)]">面试邀请与 Offer 邮件使用此邮箱发出，发件地址对应本人已关联的招聘邮箱。</p>
+        <Input name="smtp-from-email" label="发件邮箱" type="email" value={form.from_email} readOnly />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input name="smtp-host" label="SMTP 主机" value={form.smtp_host} required disabled={pending} onChange={(event) => setForm({ ...form, smtp_host: event.target.value })} />
+          <Input name="smtp-port" label="SMTP 端口" type="number" min={1} max={65535} value={form.smtp_port} required disabled={pending} onChange={(event) => setForm({ ...form, smtp_port: Number(event.target.value) })} />
+        </div>
+        <label className="flex flex-col gap-1.5 text-sm">SMTP 加密方式
+          <select aria-label="SMTP 加密方式" className={SELECT} value={form.encryption} disabled={pending} onChange={(event) => setForm({ ...form, encryption: event.target.value as SmtpSettings["encryption"] })}>
+            <option value="ssl">SSL / TLS</option>
+            <option value="starttls">STARTTLS</option>
+          </select>
+        </label>
+        <Input name="smtp-username" label="SMTP 登录账号" value={form.username} required disabled={pending} autoComplete="username" onChange={(event) => setForm({ ...form, username: event.target.value })} />
+        <Input name="smtp-from-name" label="发件名称" value={form.from_name} disabled={pending} onChange={(event) => setForm({ ...form, from_name: event.target.value })} />
+        <Input name="smtp-password" label="SMTP 客户端授权码 / 专用密码" type="password" autoComplete="new-password" value={password} required={!saved.credentials_configured} disabled={pending}
+          placeholder={saved.credentials_configured ? "留空保留现有 SMTP 授权码" : "填写邮箱生成的 SMTP 授权码"} onChange={(event) => setPassword(event.target.value)} />
+        <p className="text-xs text-[var(--color-text-secondary)]">授权码加密保存。测试仅连接 SMTP 并登录，发送邀请与 Offer 时会使用已保存的配置。</p>
+        {saved.configuration_error && <p role="alert" className={ERROR}>{saved.configuration_error}</p>}
+        {notice && <p role="status" className="text-sm text-green-800">{notice}</p>}
+        {save.isError && <p role="alert" className={ERROR}>{save.error instanceof ApiError ? save.error.message : "发件配置保存失败"}</p>}
+        <Button type="button" variant="secondary" disabled={pending || !saved.credentials_configured || !!saved.configuration_error} onClick={() => test.mutate()}>
+          {test.isPending ? "测试中…" : "测试已保存配置"}
+        </Button>
+        {test.data && <p role="status" className={`text-sm ${test.data.ok ? "text-green-800" : "text-red-800"}`}>{test.data.message}</p>}
+        {test.isError && <p role="alert" className={ERROR}>{test.error instanceof ApiError ? test.error.message : "SMTP 连接测试失败"}</p>}
+      </form>
+    </Modal>
   );
 }
 

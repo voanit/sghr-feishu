@@ -305,6 +305,7 @@ def create_skill_app(runtime, *, login, tables: dict, mailbox_connections: list[
             connections=connections, pull=pull, job=job,
             notification_chat_id=mailbox_settings.env.get("FEISHU_MAILBOX_NOTIFY_CHAT_ID", "") if mailbox_settings else "",
             notification_default_owner=mailbox_settings.env.get("FEISHU_MAILBOX_DEFAULT_OWNER_OPEN_ID", "") if mailbox_settings else "",
+            mailbox_settings=mailbox_settings,
         ), prefix=prefix)
         app.include_router(create_business_router(
             RecruitmentBusiness(runtime, tables=tables), web_principal, require_origin,

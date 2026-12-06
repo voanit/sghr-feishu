@@ -180,6 +180,7 @@ def mailbox_site(tmp_path, monkeypatch, *, role="招聘管理员"):
         return True
     runtime = SimpleNamespace(client=base, app_id="cli_test", prefix="mailbox_test", members_table="tbl_members",
         tenant_key="tenant", base_url="https://team.feishu.cn/base/test", _member=lambda _open_id: {"招聘角色": role},
+        _schema=lambda *_: {name: {"type": 1} for name in feishu_web_mailboxes._SMTP_FIELDS},
         redis=SimpleNamespace(lock=lambda *args, **kwargs: nullcontext(lock), get=state.get,
                               set=set_value, delete=lambda key: state.pop(key, None)))
     schema = tmp_path / "schema.json"
@@ -241,3 +242,118 @@ def test_mailbox_owner_is_locked_to_session_for_create_save_and_duplicate_addres
     third = client.post("/mailboxes", json={**body, "email": "third@example.com"})
     assert third.status_code == 201
     assert len(client.get("/mailboxes").json()["items"]) == 3
+
+
+def smtp_body(**changes):
+    return {"smtp_host": "smtp.example.com", "smtp_port": 465, "encryption": "ssl",
+            "username": "smtp-login", "from_email": "mine@example.com", "from_name": "招聘团队",
+            "password": "smtp-test-authorization", **changes}
+
+
+@pytest.mark.parametrize("encryption,port,use_tls", [("ssl", 465, False), ("starttls", 587, True)])
+def test_smtp_owner_save_encrypts_credentials_and_test_only_logs_in(tmp_path, monkeypatch, encryption, port, use_tls):
+    from app.services import feishu_web_mailboxes
+
+    client, base, service, _ = mailbox_site(tmp_path, monkeypatch)
+    url = "/mailboxes/rec_my_mail/smtp"
+    calls = []
+    monkeypatch.setattr(feishu_web_mailboxes, "test_smtp_connection", lambda config: calls.append(config) or (True, "ok"))
+    initial = client.get(url)
+    assert initial.status_code == 200 and not initial.json()["credentials_configured"]
+    base.records["tbl_mailboxes"]["rec_my_mail"]["IMAP授权码密文"] = "existing-imap-secret"
+    saved = client.put(url, json=smtp_body(encryption=encryption, smtp_port=port))
+    assert saved.status_code == 200 and saved.json()["credentials_configured"]
+    assert saved.headers["cache-control"] == "no-store"
+    fields = base.records["tbl_mailboxes"]["rec_my_mail"]
+    encrypted = fields["SMTP授权码密文"]
+    assert fields["SMTP加密方式"] == ("STARTTLS" if use_tls else "隐式TLS")
+    assert encrypted != "smtp-test-authorization" and "smtp-test-authorization" not in saved.text
+    assert fields["IMAP授权码密文"] == "existing-imap-secret"
+    assert "SMTP授权码密文" not in saved.text
+    assert client.post(url + "/test").json()["ok"] and len(calls) == 1
+    config = calls[0]
+    assert config.host == "smtp.example.com" and config.port == port and config.use_tls is use_tls
+    assert config.password == "smtp-test-authorization" and config.from_email == "mine@example.com"
+    assert config.username == "smtp-login" and config.from_name == "招聘团队"
+    assert not service.connections
+
+
+def test_smtp_displays_existing_implicit_tls_configuration_without_credentials(tmp_path, monkeypatch):
+    client, base, _service, _ = mailbox_site(tmp_path, monkeypatch)
+    base.records["tbl_mailboxes"]["rec_my_mail"].update({"SMTP主机": "smtp.example.com", "SMTP端口": "465",
+        "SMTP加密方式": "隐式TLS", "SMTP登录账号": "existing-login", "发件名称": "现有发件名称"})
+    response = client.get("/mailboxes/rec_my_mail/smtp")
+    assert response.status_code == 200
+    assert response.json()["encryption"] == "ssl" and response.json()["username"] == "existing-login"
+    assert response.json()["credentials_configured"] is False
+
+
+def test_smtp_password_preservation_rejects_target_changes_and_sender_impersonation(tmp_path, monkeypatch):
+    client, base, service, _ = mailbox_site(tmp_path, monkeypatch)
+    url = "/mailboxes/rec_my_mail/smtp"
+    assert client.put(url, json=smtp_body()).status_code == 200
+    assert client.put(url, json=smtp_body(password="", from_name="拾光招聘")).status_code == 200
+    assert service.smtp_config("ou_admin", "rec_my_mail").password == "smtp-test-authorization"
+    before = len(base.writes)
+    for changed in ({"smtp_host": "other.example.com"}, {"smtp_port": 587}, {"encryption": "starttls"}, {"username": "other-login"}):
+        assert client.put(url, json=smtp_body(password="", **changed)).status_code == 400
+    assert client.put(url, json=smtp_body(from_email="other@example.com")).status_code == 400
+    assert len(base.writes) == before
+    fields = base.records["tbl_mailboxes"]["rec_my_mail"]
+    fields["SMTP主机"] = "changed.example.com"
+    response = client.get(url)
+    assert not response.json()["credentials_configured"] and response.json()["configuration_error"]
+    with pytest.raises(HTTPException) as caught:
+        service.smtp_config("ou_admin", "rec_my_mail")
+    assert caught.value.status_code == 409
+
+
+@pytest.mark.parametrize("role", ["招聘管理员", "面试官", "管理层查看"])
+def test_smtp_requires_unique_mailbox_owner_and_never_exposes_secret(tmp_path, monkeypatch, role):
+    client, base, service, _ = mailbox_site(tmp_path, monkeypatch, role=role)
+    for record in ("rec_other_mail", "rec_shared_mail"):
+        url = f"/mailboxes/{record}/smtp"
+        assert client.get(url).status_code == 404
+        assert client.put(url, json=smtp_body()).status_code == 404
+        assert client.post(url + "/test").status_code == 404
+    assert not base.writes
+    service.runtime._schema = lambda *_: {"SMTP主机": {"type": 1}}
+    missing = client.put("/mailboxes/rec_my_mail/smtp", json=smtp_body())
+    assert missing.status_code == 503 and "SMTP授权码密文" in missing.json()["detail"]
+    assert "smtp-test-authorization" not in missing.text and not base.writes
+
+
+def test_smtp_save_confirms_unknown_response_and_validation_does_not_echo_password(tmp_path, monkeypatch):
+    client, base, _service, _ = mailbox_site(tmp_path, monkeypatch)
+    url = "/mailboxes/rec_my_mail/smtp"
+    invalid = client.put(url, json=smtp_body(encryption="plaintext"))
+    assert invalid.status_code == 422 and "smtp-test-authorization" not in invalid.text
+    assert not base.writes
+    base.write_response_lost = True
+    saved = client.put(url, json=smtp_body())
+    assert saved.status_code == 200 and saved.json()["credentials_configured"]
+
+
+def test_smtp_ciphertext_is_bound_to_connection_and_current_owner(tmp_path, monkeypatch):
+    client, base, service, _ = mailbox_site(tmp_path, monkeypatch)
+    assert client.put("/mailboxes/rec_my_mail/smtp", json=smtp_body()).status_code == 200
+    original = base.records["tbl_mailboxes"]["rec_my_mail"]
+    base.records["tbl_mailboxes"]["rec_copy_mail"] = {**deepcopy(original), "邮箱地址": "copy@example.com"}
+    copied = client.get("/mailboxes/rec_copy_mail/smtp").json()
+    assert not copied["credentials_configured"] and copied["configuration_error"]
+    original["飞书所有人"] = [{"id": "ou_new_owner"}]
+    with pytest.raises(HTTPException) as caught:
+        service.smtp_config("ou_new_owner", "rec_my_mail")
+    assert caught.value.status_code == 409
+
+
+def test_smtp_connection_failure_returns_fixed_message_without_server_response(tmp_path, monkeypatch):
+    from app.services import feishu_web_mailboxes
+
+    client, _base, _service, _ = mailbox_site(tmp_path, monkeypatch)
+    url = "/mailboxes/rec_my_mail/smtp"
+    assert client.put(url, json=smtp_body()).status_code == 200
+    monkeypatch.setattr(feishu_web_mailboxes, "test_smtp_connection", lambda _: (False, "server echoed smtp-test-authorization"))
+    result = client.post(url + "/test")
+    assert result.status_code == 200 and result.json()["ok"] is False
+    assert "smtp-test-authorization" not in result.text and "server echoed" not in result.text

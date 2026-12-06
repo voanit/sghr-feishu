@@ -11,6 +11,7 @@ import threading
 import time
 from datetime import date
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -20,6 +21,8 @@ from redis import Redis
 from redis.exceptions import LockError
 
 from app.integrations.email.imap_collector import test_connection
+from app.integrations.email.smtp_sender import SMTPConfig
+from app.integrations.email.smtp_sender import test_connection as test_smtp_connection
 from app.integrations.feishu import FeishuError
 from app.services.feishu_recruitment import _plain, mailbox_scope, person_ids
 
@@ -28,6 +31,8 @@ _FIELDS = ["邮箱地址", "用途", "飞书所有人", "默认分配负责人",
            "迁入启用", "归属确认状态", "IMAP主机", "IMAP端口", "IMAP加密方式", "收件文件夹",
            "发件人筛选", "拉取起始日期", "自动拉取设置", "连接状态",
            "IMAP授权码密文", "拉取间隔秒数"]
+_SMTP_FIELDS = ("SMTP主机", "SMTP端口", "SMTP加密方式", "SMTP登录账号", "发件名称", "SMTP授权码密文")
+_SMTP_ENCRYPTION = {"隐式TLS": "ssl", "ssl": "ssl", "STARTTLS": "starttls", "starttls": "starttls"}
 
 
 class MailboxSettings(BaseModel):
@@ -43,6 +48,18 @@ class MailboxSettings(BaseModel):
     is_enabled: bool = True
     automatic: bool = False
     interval_seconds: int = Field(default=300, ge=60, le=86400)
+
+
+class SmtpSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    smtp_host: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9.-]+$")
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    encryption: Literal["ssl", "starttls"] = "ssl"
+    username: str = Field(min_length=1, max_length=256, pattern=r"^[^\r\n]+$")
+    from_email: str = Field(min_length=3, max_length=256, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    from_name: str = Field(default="", max_length=256, pattern=r"^[^\r\n]*$")
+    password: SecretStr | None = Field(default=None, max_length=4096)
 
 
 class MailboxService:
@@ -225,6 +242,108 @@ class MailboxService:
         fields = self._load(connection_id)
         self._authorize(open_id, fields)
         return self._public(connection_id, fields, open_id)
+
+    def _smtp_fields(self) -> None:
+        definitions = self.runtime._schema(self.tables["邮箱连接"], {})
+        invalid = [name for name in _SMTP_FIELDS if name not in definitions or definitions[name].get("type") != 1]
+        if invalid:
+            raise HTTPException(503, "飞书邮箱连接缺少文本字段或类型不符：" + "、".join(invalid))
+
+    def _smtp_saved(self, open_id: str, connection_id: str, fields: dict) -> dict:
+        encrypted = _plain(fields.get("SMTP授权码密文"))
+        if not encrypted:
+            raise HTTPException(409, "请先保存该邮箱的 SMTP 发件配置和授权码")
+        try:
+            payload = json.loads(self._cipher().decrypt(encrypted.encode()))
+            config = payload["config"]
+            if (payload["app_id"] != self.runtime.app_id or payload["connection_id"] != connection_id
+                    or payload["owner_open_id"] != open_id):
+                raise ValueError
+            settings = SmtpSettings.model_validate(config)
+            if not settings.password or not settings.password.get_secret_value():
+                raise ValueError
+            expected = {"SMTP主机": settings.smtp_host, "SMTP端口": str(settings.smtp_port),
+                        "SMTP登录账号": settings.username,
+                        "发件名称": settings.from_name, "邮箱地址": settings.from_email}
+            if (any(_plain(fields.get(name)) != value for name, value in expected.items())
+                    or _SMTP_ENCRYPTION.get(_plain(fields.get("SMTP加密方式"))) != settings.encryption):
+                raise ValueError
+            return config
+        except (InvalidToken, ValueError, KeyError, TypeError):
+            raise HTTPException(409, "SMTP 授权配置与飞书连接信息不一致，请重新保存发件配置") from None
+
+    def get_smtp(self, open_id: str, connection_id: str) -> dict:
+        fields = self._load(connection_id)
+        self._authorize(open_id, fields)
+        self._smtp_fields()
+        error = ""
+        configured = False
+        if _plain(fields.get("SMTP授权码密文")):
+            try:
+                self._smtp_saved(open_id, connection_id, fields)
+                configured = True
+            except HTTPException as exc:
+                error = exc.detail
+        port = _plain(fields.get("SMTP端口"))
+        encryption = _SMTP_ENCRYPTION.get(_plain(fields.get("SMTP加密方式")), "ssl")
+        return {"id": connection_id, "email": _plain(fields.get("邮箱地址")),
+                "smtp_host": _plain(fields.get("SMTP主机")),
+                "smtp_port": int(port) if port.isdigit() and 1 <= int(port) <= 65535 else 465,
+                "encryption": encryption,
+                "username": _plain(fields.get("SMTP登录账号")), "from_email": _plain(fields.get("邮箱地址")),
+                "from_name": _plain(fields.get("发件名称")), "credentials_configured": configured,
+                "configuration_error": error}
+
+    def save_smtp(self, open_id: str, connection_id: str, body: SmtpSettings) -> dict:
+        with self.runtime.redis.lock(f"{self.runtime.prefix}:mailbox-config:{connection_id}", timeout=90, blocking_timeout=0):
+            fields = self._load(connection_id)
+            self._authorize(open_id, fields)
+            self._smtp_fields()
+            email = _plain(fields.get("邮箱地址"))
+            if body.from_email.casefold() != email.casefold():
+                raise HTTPException(400, "发件地址必须使用当前已核对的收件邮箱地址")
+            body = body.model_copy(update={"from_email": email})
+            secret = body.password.get_secret_value() if body.password else ""
+            if not secret:
+                previous = self._smtp_saved(open_id, connection_id, fields)
+                if any(previous[name] != getattr(body, name) for name in
+                       ("smtp_host", "smtp_port", "encryption", "username", "from_email")):
+                    raise HTTPException(400, "变更 SMTP 服务器、加密方式或登录账号时，请重新填写授权码")
+                secret = previous["password"]
+            config = {**body.model_dump(exclude={"password"}), "password": secret}
+            encrypted = self._cipher().encrypt(json.dumps({"app_id": self.runtime.app_id,
+                "connection_id": connection_id, "owner_open_id": open_id, "config": config}, ensure_ascii=False).encode()).decode()
+            changes = {"SMTP主机": body.smtp_host, "SMTP端口": str(body.smtp_port),
+                       "SMTP加密方式": "隐式TLS" if body.encryption == "ssl" else "STARTTLS", "SMTP登录账号": body.username,
+                       "发件名称": body.from_name, "SMTP授权码密文": encrypted}
+            # SMTP 授权独立于收件凭证，写入后逐字段读回确认，结果未知时继续核对原记录。
+            try:
+                self.runtime.client.update_record(self.tables["邮箱连接"], connection_id, changes)
+            except FeishuError as exc:
+                if not exc.outcome_unknown:
+                    raise
+            observed = self._load(connection_id)
+            if any(_plain(observed.get(name)) != value for name, value in changes.items()):
+                raise HTTPException(409, "SMTP 发件配置尚未读回，请刷新后核对飞书记录")
+            self._authorize(open_id, observed)
+        return self.get_smtp(open_id, connection_id)
+
+    def smtp_config(self, open_id: str, connection_id: str) -> SMTPConfig:
+        """候选人发件仅复用本人邮箱当前已验证配置，明文密码只交给现有 SMTP 发送器。"""
+        fields = self._load(connection_id)
+        self._authorize(open_id, fields)
+        self._smtp_fields()
+        config = self._smtp_saved(open_id, connection_id, fields)
+        return SMTPConfig(host=config["smtp_host"], port=config["smtp_port"],
+                          use_tls=config["encryption"] == "starttls", username=config["username"],
+                          password=config["password"], from_email=config["from_email"], from_name=config["from_name"])
+
+    def test_smtp(self, open_id: str, connection_id: str) -> dict:
+        with self.runtime.redis.lock(f"{self.runtime.prefix}:mailbox-config:{connection_id}", timeout=60, blocking_timeout=0):
+            config = self.smtp_config(open_id, connection_id)
+            ok, _ = test_smtp_connection(config)
+            # 服务端认证错误可能含账号或响应原文，网站只返回固定测试结论。
+            return {"ok": ok, "message": "SMTP 连接成功，已验证登录" if ok else "SMTP 连接失败，请核对服务器和授权码"}
 
     def save(self, open_id: str, connection_id: str, body: MailboxSettings) -> dict:
         body = self._self_settings(open_id, body)
@@ -501,6 +620,14 @@ def create_mailbox_router(service: MailboxService, principal, require_origin) ->
 
     body_input = Depends(settings_body)
 
+    async def smtp_body(request: Request) -> SmtpSettings:
+        try:
+            return SmtpSettings.model_validate_json(await request.body())
+        except ValidationError:
+            raise HTTPException(422, "SMTP 设置格式无效，请检查服务器、端口、加密方式及发件账号") from None
+
+    smtp_input = Depends(smtp_body)
+
     def change(action, *args):
         try:
             return action(*args)
@@ -518,6 +645,21 @@ def create_mailbox_router(service: MailboxService, principal, require_origin) ->
     @router.post("/mailboxes/{connection_id}/test", dependencies=[Depends(require_origin)])
     def test(connection_id: str, open_id: str = Depends(principal)):
         return change(service.test, open_id, connection_id)
+
+    @router.get("/mailboxes/{connection_id}/smtp")
+    def get_smtp(connection_id: str, response: Response, open_id: str = Depends(principal)):
+        response.headers["Cache-Control"] = "no-store"
+        return service.get_smtp(open_id, connection_id)
+
+    @router.put("/mailboxes/{connection_id}/smtp", dependencies=[Depends(require_origin)])
+    def save_smtp(connection_id: str, response: Response, body: SmtpSettings = smtp_input,
+                  open_id: str = Depends(principal)):
+        response.headers["Cache-Control"] = "no-store"
+        return change(service.save_smtp, open_id, connection_id, body)
+
+    @router.post("/mailboxes/{connection_id}/smtp/test", dependencies=[Depends(require_origin)])
+    def test_smtp(connection_id: str, open_id: str = Depends(principal)):
+        return change(service.test_smtp, open_id, connection_id)
 
     @router.get("/settings/feishu")
     def feishu_settings(response: Response, open_id: str = Depends(principal)):
