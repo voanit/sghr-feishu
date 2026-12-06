@@ -363,7 +363,7 @@ class MailboxPoller:
         return owners
 
     def _resume_notification_card(self, source_id: str, owners: list[str]) -> dict:
-        # 两个入口均回到飞书原生记录，收件箱视图取自已核对的表结构契约。
+        # 卡片保留飞书档案入口，附件按钮直达网站预览，收件箱视图沿用已核对的配置。
         source = self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
         try:
             resume_ids = bitable_links(source.get("关联简历"), target_table_id=self.table_ids["简历版本"])

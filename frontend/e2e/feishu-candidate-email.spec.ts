@@ -6,8 +6,9 @@ let script = "";
 test.use({ channel: "chrome" });
 const confirmationId = "a".repeat(40);
 const templates = [
-  { id: "rec_interview_template", name: "线上初试邀请", purpose: "官方用途值", kind: "interview", version: "1", required_variables: ["联系人"] },
-  { id: "rec_offer_template", name: "正式录用邮件", purpose: "另一用途值", kind: "offer", version: "2", required_variables: ["薪资"] },
+  { id: "rec_interview_template", name: "线上初试邀请", purpose: "interview_schedule_initial", kind: "interview", version: "1", required_variables: ["contact_name", "contact_phone", "interviewer_title", "meeting_no"] },
+  { id: "rec_offer_template", name: "正式录用邮件", purpose: "offer_social", kind: "offer", version: "2", required_variables: ["salary"] },
+  { id: "rec_intern_template", name: "实习录用邮件", purpose: "offer_intern", kind: "offer", version: "1", required_variables: ["salary", "start_date_cn", "work_location"] },
   { id: "rec_onboarding_template", name: "报到通知", purpose: "报到用途值", kind: "onboarding", version: "1", required_variables: [] },
 ];
 
@@ -86,6 +87,9 @@ async function openMail(page: Page, sendResults: ("sent" | "unknown" | "failed" 
 
 async function previewInterview(page: Page) {
   await page.getByLabel("联系人", { exact: true }).fill("招聘同事");
+  await page.getByLabel("联系电话", { exact: true }).fill("13800000000");
+  await page.getByLabel("面试官岗位", { exact: true }).fill("研发负责人");
+  await page.getByLabel("会议号", { exact: true }).fill("123456");
   await page.getByRole("button", { name: "预览候选人邮件", exact: true }).click();
   await expect(page.getByText("拾光伴学面试邀请", { exact: true })).toBeVisible();
 }
@@ -97,7 +101,8 @@ test("candidate invitation uses the selected Feishu template and shows real reci
   await expect(page.getByLabel("飞书邮件模板").getByRole("option")).toHaveCount(1);
   await previewInterview(page);
   expect(requests.preview[0]).toEqual({ kind: "interview", expected_stage: "待面试", mailbox_id: "rec_sender",
-    template_id: "rec_interview_template", interview_id: "rec_interview", variables: { 联系人: "招聘同事" } });
+    template_id: "rec_interview_template", interview_id: "rec_interview", variables: {
+      contact_name: "招聘同事", contact_phone: "13800000000", interviewer_title: "研发负责人", meeting_no: "123456" } });
   await expect(page.getByText("hr@example.com", { exact: false })).toBeVisible();
   await expect(page.getByText("candidate@example.com", { exact: false })).toBeVisible();
   await expect(page.getByText("面试须知.pdf", { exact: true })).toBeVisible();
@@ -120,7 +125,17 @@ test("Offer selects the server-defined template kind and submits only its requir
   await page.getByRole("button", { name: "预览候选人邮件", exact: true }).click();
   await expect.poll(() => requests.preview.length).toBe(1);
   expect(requests.preview[0]).toEqual({ kind: "offer", expected_stage: "待面试", mailbox_id: "rec_sender",
-    template_id: "rec_offer_template", variables: { 薪资: "按双方确认的录用条款" } });
+    template_id: "rec_offer_template", variables: { salary: "按双方确认的录用条款" } });
+});
+
+test("intern Offer variables have business labels while preserving their request keys", async ({ page }) => {
+  await openMail(page);
+  await page.getByLabel("候选人邮件类型").selectOption("offer");
+  await page.getByLabel("飞书邮件模板").selectOption("rec_intern_template");
+  await expect(page.getByLabel("实习日薪（元/天）", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("入职日期", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("办公地址", { exact: true })).toBeVisible();
+  await expect(page.locator('[name="candidate-email-salary"]')).toHaveAttribute("id", "candidate-email-salary");
 });
 
 test("Offer attachment can be replaced while interview mail remains independent", async ({ page }) => {

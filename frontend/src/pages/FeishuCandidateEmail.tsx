@@ -9,6 +9,15 @@ const SELECT_STYLE = "h-10 rounded-lg border border-[var(--color-border-subtle)]
 const ERROR_STYLE = "rounded-lg bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-red-800";
 const SECONDARY = "text-[var(--color-text-secondary)]";
 const KIND_LABELS = { interview: "面试邀请", offer: "Offer 录用通知", onboarding: "入职通知" };
+const VARIABLE_LABELS: Record<string, string> = {
+  candidate_name: "候选人姓名", job_title: "应聘岗位", sender_name: "发件人名称", company_name: "公司名称",
+  contact_name: "联系人", contact_phone: "联系电话", interviewer_title: "面试官岗位", meeting_no: "会议号",
+  interview_stage: "面试轮次", start_time: "面试开始时间", end_time: "面试结束时间", duration: "面试时长",
+  interview_method: "面试方式", location: "面试地点", meeting_url: "会议链接", invite_url: "面试邀请链接",
+  interview_mode: "面试形式", interview_details: "面试说明", question_count: "题目数量",
+  salary: "薪资", start_date: "入职日期", start_date_cn: "入职日期", work_location: "办公地址",
+  issue_date: "通知日期", probation: "试用期", response_url: "Offer 回复链接", expires_at: "回复截止时间", note: "补充说明",
+};
 type Kind = keyof typeof KIND_LABELS;
 type Options = {
   available: boolean;
@@ -195,7 +204,10 @@ export function FeishuCandidateEmail({ applicationId, expectedStage, interviewId
                 {templates.map((item) => <option key={item.id} value={item.id}>{item.name} · 版本 {item.version}</option>)}
               </select>
             </label>
-            {template?.required_variables.map((name) => <Input key={name} label={name} name={`candidate-email-${name}`} value={variables[name] ?? ""}
+            {/* 标签按服务端模板变量显示中文，提交仍保留原变量名，实习薪资单位由明确用途编码确定。 */}
+            {template?.required_variables.map((name) => <Input key={name}
+              label={name === "salary" && template.purpose === "offer_intern" ? "实习日薪（元/天）" : VARIABLE_LABELS[name] ?? name}
+              name={`candidate-email-${name}`} value={variables[name] ?? ""}
               maxLength={10000} onChange={(event) => setVariables({ ...variables, [name]: event.target.value })} />)}
           </fieldset>
           {kind === "offer" && <div className="space-y-2 rounded-xl border border-[var(--color-border-subtle)] p-4 text-sm">
