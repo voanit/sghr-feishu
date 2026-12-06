@@ -1,4 +1,6 @@
 import json
+import threading
+from contextvars import ContextVar
 from copy import deepcopy
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -45,6 +47,7 @@ class Base:
         self.persist_failed_create = False
         self.update_error = None
         self.persist_failed_update = False
+        self.batch_reads = []
 
     def search_records(self, table, filter=None, page_size=100, *, field_names):
         self.searched_tables.append(table)
@@ -63,6 +66,11 @@ class Base:
         for name in self.relations.keys() & fields.keys():
             fields[name] = [{"type": "text", "table_id": self.relations[name], "record_ids": fields[name]}]
         return {"record_id": key, "fields": fields}
+
+    def get_records(self, table, record_ids):
+        self.batch_reads.append((table, list(record_ids)))
+        return [self.get_record(table, record_id) for record_id in dict.fromkeys(record_ids)
+                if record_id in self.tables[table]]
 
     def update_record(self, table, key, fields):
         self.writes.append((table, key))
@@ -145,6 +153,7 @@ def site(base=None, *, notification_chat_id="", role="招聘专员"):
         principal=principal, require_origin=require_origin, connections={}, pull=None, job=None,
         notification_chat_id=notification_chat_id))
     app.state.pending = pending
+    app.state.runtime = runtime
     return TestClient(app, cookies={"session": "fake"}, headers={"Origin": "https://hr.example.com"}, follow_redirects=False), base
 
 
@@ -300,6 +309,69 @@ def test_resume_list_keeps_sources_without_readable_resume_versions():
     assert base.searched_tables == ["邮箱连接", "投递来源"]
 
 
+def test_unfiltered_resume_page_only_reads_current_source_relations_and_keeps_pending_total():
+    base = hr_base()
+    base.tables["投递来源"] = {}
+    for index in range(4):
+        base.tables["投递来源"][f"rec_source_{index}"] = {
+            "邮箱连接": ["rec_mine"], "接收时间": index, "关联简历": [f"rec_resume_{index}"],
+            "关联应聘": [f"rec_app_{index}"],
+        }
+        base.tables["简历版本"][f"rec_resume_{index}"] = {
+            **base.tables["简历版本"]["rec_resume"], "关联候选人": [f"rec_candidate_{index}"],
+            "原始文件名": f"resume-{index}.pdf", "解析文本": "长正文不进入列表响应",
+        }
+        base.tables["候选人"][f"rec_candidate_{index}"] = {"姓名": f"候选人{index}"}
+        base.tables["应聘记录"][f"rec_app_{index}"] = {**base.tables["应聘记录"]["rec_app"]}
+    base.tables["投递来源"]["rec_pending"] = {"邮箱连接": ["rec_mine"], "接收时间": 4, "处理状态": "待处理"}
+    client, _ = site(base)
+
+    response = client.get("/resumes?limit=2")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 5
+    assert [item["source_id"] for item in data["items"]] == ["rec_pending", "rec_source_3"]
+    reads = dict(base.batch_reads)
+    assert reads["简历版本"] == ["rec_resume_3"] and reads["应聘记录"] == ["rec_app_3"]
+    assert reads["候选人"] == ["rec_candidate_3"] and reads["岗位库"] == ["rec_job"]
+    assert base.searched_tables == ["邮箱连接", "投递来源"]
+    assert "长正文" not in response.text and not base.writes
+    base.batch_reads.clear()
+    searched = client.get("/resumes?q=候选人0&limit=1").json()
+    assert searched["total"] == 1 and searched["items"][0]["source_id"] == "rec_source_0"
+    assert len(dict(base.batch_reads)["简历版本"]) == 4
+
+
+def test_resume_related_table_reads_are_parallel_and_keep_request_context():
+    base = hr_base()
+    client, _ = site(base)
+    original = base.get_records
+    first, second = threading.Barrier(2), threading.Barrier(2)
+    marker = ContextVar("resume_parallel_request", default="missing")
+    observed = []
+
+    def read(table, record_ids):
+        if record_ids:
+            observed.append(marker.get())
+            (first if table in {"简历版本", "应聘记录"} else second).wait(timeout=3)
+        return original(table, record_ids)
+
+    base.get_records = read
+
+    @client.app.middleware("http")
+    async def request_context(request, call_next):
+        token = marker.set("current-request")
+        try:
+            return await call_next(request)
+        finally:
+            marker.reset(token)
+
+    response = client.get("/resumes")
+    assert response.status_code == 200
+    assert observed == ["current-request"] * 4
+
+
 def test_progress_lists_application_scope_and_interview_participation():
     base = Base()
     me = [{"id": "ou_mine", "name": "本人"}]
@@ -425,6 +497,46 @@ def test_hr_context_and_application_stage_authorize_current_participants():
         assert viewer.post("/applications/rec_app/notifications/preview", json={
             "kind": "onboarding", "expected_stage": "待联系", "start_at": 1796198400000,
         }).status_code == 403
+
+
+def test_hr_context_parallel_reads_start_after_application_authorization():
+    base = hr_base()
+    first, second = threading.Barrier(3), threading.Barrier(3)
+    original_get, original_search = base.get_record, base.search_records
+    application_read = threading.Event()
+    observed = []
+
+    def get(table, key):
+        if table == "应聘记录":
+            application_read.set()
+        elif table in {"候选人", "岗位库"}:
+            assert application_read.is_set()
+            observed.append(table)
+            first.wait(timeout=3)
+        return original_get(table, key)
+
+    def search(table, *args, **kwargs):
+        if table == "面试记录":
+            assert application_read.is_set()
+            observed.append(table)
+            first.wait(timeout=3)
+        elif table == "招聘成员与权限":
+            second.wait(timeout=3)
+        return original_search(table, *args, **kwargs)
+
+    base.get_record, base.search_records = get, search
+    client, _ = site(base)
+    runtime = client.app.state.runtime
+    original_schema = runtime._schema
+
+    def schema(*args):
+        second.wait(timeout=3)
+        return original_schema(*args)
+
+    runtime._schema = schema
+
+    assert client.get("/applications/rec_app/hr-context").status_code == 200
+    assert set(observed) == {"候选人", "岗位库", "面试记录"}
 
 
 def test_interview_confirmation_is_independent_and_checks_stage_and_association():

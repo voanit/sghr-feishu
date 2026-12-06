@@ -283,31 +283,50 @@ class FeishuClient:
             body=body,
         )
 
-    def get_record(self, table_id: str, record_id: str) -> dict:
-        """按已授权 record_id 读回原记录，供写入后核验。"""
-        record_id = _identifier(record_id)
-        # 单记录 GET 在线上响应缓慢，改用官方批量查询单 ID，保持调用方的单记录返回形状。
+    def _batch_get_records(self, table_id: str, record_ids: list[str]) -> tuple[dict[str, dict], list[str], list[str]]:
+        """每个请求 ID 必须唯一出现在可读、缺失或无权限结果中，拒绝不完整批次。"""
         data = self._request(
             "POST",
             f"{self._table_path(table_id)}/records/batch_get",
             action="读取飞书记录",
-            body={"record_ids": [record_id], "user_id_type": "open_id", "automatic_fields": True},
+            body={"record_ids": record_ids, "user_id_type": "open_id", "automatic_fields": True},
         )
         records = data.get("records", [])
         absent = data.get("absent_record_ids", [])
         forbidden = data.get("forbidden_record_ids", [])
         if (not isinstance(records, list)
-                or any(not isinstance(record, dict) or record.get("record_id") != record_id
+                or any(not isinstance(record, dict) or not isinstance(record.get("record_id"), str)
                        or not isinstance(record.get("fields"), dict) for record in records)
-                or not isinstance(absent, list) or any(value != record_id for value in absent)
-                or not isinstance(forbidden, list) or any(value != record_id for value in forbidden)
-                or len(records) + len(absent) + len(forbidden) != 1):
+                or not isinstance(absent, list) or any(not isinstance(value, str) for value in absent)
+                or not isinstance(forbidden, list) or any(not isinstance(value, str) for value in forbidden)):
             raise FeishuError("读取飞书记录失败：响应格式错误")
+        observed_ids = [record["record_id"] for record in records] + absent + forbidden
+        if len(observed_ids) != len(record_ids) or set(observed_ids) != set(record_ids):
+            raise FeishuError("读取飞书记录失败：响应格式错误")
+        return {record["record_id"]: record for record in records}, absent, forbidden
+
+    def get_records(self, table_id: str, record_ids: Sequence[str]) -> list[dict]:
+        """按关联 ID 分批读取可见记录；缺失和无权限行保持查询列表中的不可见语义。"""
+        if isinstance(record_ids, (str, bytes)) or not isinstance(record_ids, Sequence):
+            raise FeishuError("飞书记录标识须为列表")
+        # 先校验全部输入，避免后续批次出现无效 ID 时已发送部分读取请求。
+        unique_ids = list(dict.fromkeys(_identifier(record_id) for record_id in record_ids))
+        records = {}
+        for start in range(0, len(unique_ids), 100):
+            batch, _, _ = self._batch_get_records(table_id, unique_ids[start:start + 100])
+            records.update(batch)
+        return [records[record_id] for record_id in unique_ids if record_id in records]
+
+    def get_record(self, table_id: str, record_id: str) -> dict:
+        """按已授权 record_id 读回原记录，供写入后核验。"""
+        record_id = _identifier(record_id)
+        # 单记录 GET 在线上响应缓慢，复用官方批量查询单 ID，保留原错误语义。
+        records, absent, forbidden = self._batch_get_records(table_id, [record_id])
         if forbidden:
             raise FeishuError("读取飞书记录失败：记录访问权限不足", code=1254302)
         if absent:
             raise FeishuError("读取飞书记录失败：记录不存在", code=1254043)
-        return records[0]
+        return records[record_id]
 
     def update_record(self, table_id: str, record_id: str, fields: dict) -> dict:
         """仅提交业务层授权的字段；响应丢失时交由业务层读回，不重复更新。"""

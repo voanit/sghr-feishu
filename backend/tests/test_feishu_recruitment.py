@@ -11,6 +11,59 @@ from app.integrations.feishu import FeishuError
 from app.services.feishu_recruitment import RecruitmentError, RecruitmentRuntime, _plain
 
 
+def test_read_request_reuses_member_and_schema_but_rechecks_next_request(runtime):
+    from app.services.feishu_recruitment import recruitment_read_scope
+
+    with recruitment_read_scope():
+        assert runtime._member("ou_hr")["招聘角色"] == "招聘专员"
+        runtime._schema("members", {"招聘角色": 3})
+        runtime._member("ou_hr")
+        assert len(runtime.client.searches) == 1
+
+    runtime.client.member["启用"] = False
+    with recruitment_read_scope(), pytest.raises(RecruitmentError, match="未启用"):
+        runtime._member("ou_hr")
+    assert len(runtime.client.searches) == 2
+
+
+def test_member_reads_outside_read_request_remain_live(runtime):
+    runtime._member("ou_hr")
+    runtime.client.member["启用"] = False
+    with pytest.raises(RecruitmentError, match="未启用"):
+        runtime._member("ou_hr")
+    assert len(runtime.client.searches) == 2
+
+
+def test_web_get_shares_verified_member_only_within_current_request(runtime):
+    from fastapi.testclient import TestClient
+
+    from app.services.feishu_login import FeishuLogin
+    from app.services.feishu_skill_api import create_skill_app
+
+    login = FeishuLogin(runtime, app_secret="offline-only", namespace="web",
+                        redirect_uri="https://hr.example.com/api/feishu-recruitment/auth/callback")
+    app = create_skill_app(runtime, login=None, web_login=login, mailbox_connections=[], tables={
+        name: name for name in ["邮箱连接", "投递来源", "简历版本", "候选人", "应聘记录"]
+    })
+
+    @app.get("/api/feishu-recruitment/read-check")
+    def read_check():
+        return [runtime._member("ou_hr")["招聘角色"], runtime._member("ou_hr")["招聘角色"]]
+
+    @app.post("/api/feishu-recruitment/write-check")
+    def write_check():
+        return [runtime._member("ou_hr")["招聘角色"], runtime._member("ou_hr")["招聘角色"]]
+
+    with TestClient(app) as client:
+        assert client.get("/api/feishu-recruitment/read-check").status_code == 200
+        assert len(runtime.client.searches) == 1
+        assert client.get("/api/feishu-recruitment/read-check").status_code == 200
+        assert len(runtime.client.searches) == 2
+        assert client.post("/api/feishu-recruitment/write-check").status_code == 200
+        assert len(runtime.client.searches) == 4
+    login.close()
+
+
 class MemoryLock:
     def __init__(self):
         self.held = False

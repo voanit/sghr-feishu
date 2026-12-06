@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
 from itertools import islice
 from typing import Literal
@@ -138,14 +140,17 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             raise FeishuError("飞书读回了不同的招聘记录")
         return row["fields"]
 
-    def record_fields(table: str, field_names: list[str]) -> dict[str, dict]:
-        rows = client.search_records(tables[table], field_names=field_names)
-        return {row["record_id"]: row["fields"] for row in rows}
+    def record_fields(table: str, field_names: list[str], record_ids: list[str] | None = None) -> dict[str, dict]:
+        rows = (client.search_records(tables[table], field_names=field_names) if record_ids is None
+                else client.get_records(tables[table], record_ids))
+        # 关联范围批量查询立即投影列表需要的字段，正文与其他业务数据不进入列表处理。
+        return {row["record_id"]: {name: row["fields"][name] for name in field_names if name in row["fields"]}
+                for row in rows}
 
-    def standard_positions() -> dict[str, dict]:
+    def standard_positions(record_ids: list[str] | None = None) -> dict[str, dict]:
         # 渠道自动建档的旧岗位仍待核实，网站标准归岗只展示当前有效的已核实岗位。
         try:
-            return {record_id: fields for record_id, fields in record_fields("岗位库", _POSITION).items()
+            return {record_id: fields for record_id, fields in record_fields("岗位库", _POSITION, record_ids).items()
                     if fields.get("状态") == "启用" and fields.get("核实状态") == "已核实"
                     and not bitable_links(fields.get("归并目标"), target_table_id=tables["岗位库"])}
         except ValueError:
@@ -255,12 +260,17 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         fields = managed_application(application_id, open_id)
         require_tables("岗位库", "面试记录")
         candidate_id = linked_id(fields, "候选人", "候选人")
-        candidate = load("候选人", candidate_id) if candidate_id else {}
         position_id = linked_id(fields, "岗位", "岗位库")
-        position = load("岗位库", position_id) if position_id else {}
-        rows = client.search_records(tables["面试记录"], {
-            "conjunction": "and", "conditions": [_condition("关联应聘", "contains", [application_id])],
-        }, field_names=_INTERVIEW)
+        # 应聘核权完成后独立读取相关档案；复制请求上下文，沿用本请求已验证的身份与字段。
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            candidate_request = executor.submit(copy_context().run, load, "候选人", candidate_id) if candidate_id else None
+            position_request = executor.submit(copy_context().run, load, "岗位库", position_id) if position_id else None
+            interviews_request = executor.submit(copy_context().run, client.search_records, tables["面试记录"], {
+                "conjunction": "and", "conditions": [_condition("关联应聘", "contains", [application_id])],
+            }, field_names=_INTERVIEW)
+            candidate = candidate_request.result() if candidate_request else {}
+            position = position_request.result() if position_request else {}
+            rows = interviews_request.result()
         interviews = [interview_item(row["record_id"], row["fields"]) for row in rows
                       if linked_id(row["fields"], "关联应聘", "应聘记录") == application_id]
         return {"id": application_id, **_stage(fields), "can_manage": True,
@@ -369,15 +379,35 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         if not sources:
             return result
 
+        term = q.strip().casefold()
+        sources.sort(key=lambda source: (_date(source[1], "接收时间") or 0, source[0]), reverse=True)
+        total_sources = len(sources)
+        page_sources = not term and not category
+        if page_sources:
+            # 无关联字段筛选时先按来源分页，首屏只补读当前页档案，未关联的待处理来源照常计数。
+            start = (page - 1) * limit
+            sources = sources[start:start + limit]
         # 纯投递批次只读来源，已关联的简历和应聘各自补查，避免空关联阻断收件箱。
         resume_ids = {source_id: linked_id(fields, "关联简历", "简历版本") for source_id, fields, _ in sources}
         application_ids = {source_id: linked_id(fields, "关联应聘", "应聘记录") for source_id, fields, _ in sources}
-        visible_resumes = record_fields("简历版本", _RESUME) if any(resume_ids.values()) else {}
-        candidates = record_fields("候选人", ["姓名", "可访问人员"]) if visible_resumes else {}
-        applications = record_fields("应聘记录", [*_APPLICATION, *_APPLICATION_PARTICIPANTS, "岗位"]) if any(application_ids.values()) else {}
-        positions = standard_positions() if applications and tables.get("岗位库") else {}
-        owned_ids = set(available_mailboxes(open_id)) if all_resumes else set(mailboxes)
-        term = q.strip().casefold()
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            resumes_request = executor.submit(copy_context().run, record_fields, "简历版本", _RESUME,
+                                              sorted({value for value in resume_ids.values() if value}))
+            applications_request = executor.submit(copy_context().run, record_fields, "应聘记录",
+                                                   [*_APPLICATION, *_APPLICATION_PARTICIPANTS, "岗位"],
+                                                   sorted({value for value in application_ids.values() if value}))
+            visible_resumes, applications = resumes_request.result(), applications_request.result()
+            candidate_ids = {linked_id(fields, "关联候选人", "候选人") for fields in visible_resumes.values()}
+            position_ids = ({linked_id(fields, "岗位", "岗位库") for fields in applications.values()}
+                            if tables.get("岗位库") else set())
+            candidates_request = executor.submit(copy_context().run, record_fields, "候选人", ["姓名", "可访问人员"],
+                                                 sorted(value for value in candidate_ids if value))
+            positions_request = (executor.submit(copy_context().run, standard_positions,
+                                                 sorted(value for value in position_ids if value))
+                                 if tables.get("岗位库") else None)
+            candidates = candidates_request.result()
+            positions = positions_request.result() if positions_request else {}
+        owned_ids = {box for box, info in mailboxes.items() if open_id in person_ids(info["owners"])}
         items = []
         for source_id, fields, box in sources:
             # 采集未完成的投递仍参与列表，附件和阶段操作必须有可读的关联简历。
@@ -417,7 +447,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 **({"application": {"id": application_id, **_stage(application)}} if application is not None else {}),
             })
         items.sort(key=lambda item: (item["received_at"] or 0, item["source_id"]), reverse=True)
-        return {**result, **_page(items, page, limit),
+        return {**result, **({"items": items, "total": total_sources} if page_sources else _page(items, page, limit)),
                 "stage_options": stage_options() if can_write and applications else []}
 
     @router.get("/applications")
@@ -517,11 +547,15 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             receipt = json.loads(saved) if saved else None
             if receipt and receipt.get("open_id") == open_id:
                 pending_schedule = receipt["request"]
-        return {**context, "stage_options": stage_options(), "confirmation_options": _CONFIRMATIONS,
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            stages_request = executor.submit(copy_context().run, stage_options)
+            interviewers_request = executor.submit(copy_context().run, enabled_interviewers)
+            methods_request = executor.submit(copy_context().run, runtime._schema, tables["面试记录"], {"面试方式": 3})
+            stages, interviewers, methods = stages_request.result(), interviewers_request.result(), methods_request.result()
+        return {**context, "stage_options": stages, "confirmation_options": _CONFIRMATIONS,
                 "pending_interview_schedule": pending_schedule,
-                "interviewer_options": enabled_interviewers(),
-                "interview_method_options": [item["name"] for item in runtime._schema(
-                    tables["面试记录"], {"面试方式": 3})["面试方式"]["property"]["options"]],
+                "interviewer_options": interviewers,
+                "interview_method_options": [item["name"] for item in methods["面试方式"]["property"]["options"]],
                 "notification_channels": [
                     {"channel": "feishu_group", "available": bool(notification_chat_id),
                      **({} if notification_chat_id else {"reason": "尚未配置招聘通知群"})},

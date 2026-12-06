@@ -165,6 +165,87 @@ def test_single_record_batch_read_rejects_ambiguous_or_malformed_results(data):
     assert caught.value.outcome_unknown is False
 
 
+def test_multi_record_batch_read_preserves_requested_order_and_skips_absent_or_forbidden():
+    requested = []
+
+    def handler(request):
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        assert request.method == "POST" and request.url.path == f"{_TABLE_PATH}/records/batch_get"
+        assert not request.url.query
+        body = json.loads(request.content)
+        requested.append(body)
+        return _ok({
+            "records": [{"record_id": "rec_last", "fields": {"姓名": "后者"}},
+                        {"record_id": "rec_first", "fields": {"执行人": [{"id": "ou_owner"}]}}],
+            "absent_record_ids": ["rec_absent"], "forbidden_record_ids": ["rec_forbidden"],
+        })
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        rows = client.get_records("tbl_test", ["rec_first", "rec_absent", "rec_first", "rec_forbidden", "rec_last"])
+    assert [row["record_id"] for row in rows] == ["rec_first", "rec_last"]
+    assert rows[0]["fields"]["执行人"] == [{"id": "ou_owner"}]
+    assert requested == [{"record_ids": ["rec_first", "rec_absent", "rec_forbidden", "rec_last"],
+                          "user_id_type": "open_id", "automatic_fields": True}]
+
+
+def test_multi_record_batch_read_chunks_one_hundred_ids_and_returns_all_records():
+    requested = []
+    record_ids = [f"rec_{number}" for number in range(205)]
+
+    def handler(request):
+        if request.url.path == _AUTH_PATH:
+            return _token_response()
+        batch = json.loads(request.content)["record_ids"]
+        requested.append(batch)
+        return _ok({"records": [{"record_id": record_id, "fields": {}} for record_id in reversed(batch)]})
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        rows = client.get_records("tbl_test", record_ids)
+    assert list(map(len, requested)) == [100, 100, 5]
+    assert [row["record_id"] for row in rows] == record_ids
+
+
+@pytest.mark.parametrize("record_ids", [None, "rec_first", b"rec_first", {"rec_first": True},
+                                        ["rec_first", None], ["rec_first", "rec/bad"]])
+def test_multi_record_batch_read_validates_all_ids_before_request(record_ids):
+    def handler(request):
+        pytest.fail("无效 ID 不应发送请求")
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError):
+            client.get_records("tbl_test", record_ids)
+
+
+def test_empty_multi_record_batch_read_does_not_request():
+    def handler(request):
+        pytest.fail("空 ID 列表不应发送请求")
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        assert client.get_records("tbl_test", []) == []
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"records": []}, {"records": None}, {"records": [None]},
+    {"records": [{"record_id": "rec_first", "fields": {}}]},
+    {"records": [{"record_id": "rec_first", "fields": None}], "absent_record_ids": ["rec_last"]},
+    {"records": [{"record_id": "rec_first", "fields": {}}] * 2},
+    {"records": [{"record_id": "rec_first", "fields": {}}], "absent_record_ids": ["rec_first", "rec_last"]},
+    {"absent_record_ids": ["rec_first"], "forbidden_record_ids": ["rec_first", "rec_last"]},
+    {"absent_record_ids": ["rec_first", "rec_unknown"]},
+    {"forbidden_record_ids": "rec_first"}, {"forbidden_record_ids": [["rec_first"]]},
+    {"records": [{"record_id": "rec_unknown", "fields": {}}], "absent_record_ids": ["rec_last"]},
+])
+def test_multi_record_batch_read_rejects_partial_or_ambiguous_results(data):
+    def handler(request):
+        return _token_response() if request.url.path == _AUTH_PATH else _ok(data)
+
+    with FeishuClient("cli_test", "secret-test", "base_test", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeishuError, match="响应格式错误") as caught:
+            client.get_records("tbl_test", ["rec_first", "rec_last"])
+    assert caught.value.outcome_unknown is False
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_slow_request_logs_only_fixed_metadata_without_request_or_response_secrets(monkeypatch, caplog, failure):
     now = [10.0]

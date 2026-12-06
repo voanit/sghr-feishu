@@ -10,6 +10,8 @@ import json
 import re
 import time
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from redis.exceptions import RedisError
@@ -26,6 +28,17 @@ _ROLES = HR_ROLES | {"面试官", "管理层查看"}
 _OPEN_STATES = {"待处理", "处理中"}
 _RESULTS = {"简历初筛": {"进入约面", "暂缓", "不进入面试"}, "约面联系": {"已联系", "候选人放弃"},
             "面试反馈": {"已提交反馈"}, "归岗确认": {"已确认归岗"}}
+_READ_REQUEST: ContextVar[dict | None] = ContextVar("recruitment_read_request", default=None)
+
+
+@contextmanager
+def recruitment_read_scope():
+    """一次只读 HTTP 请求共用已验证身份与字段定义，请求结束立即丢弃，写入仍实时核对。"""
+    token = _READ_REQUEST.set({})
+    try:
+        yield
+    finally:
+        _READ_REQUEST.reset(token)
 
 
 class RecruitmentError(RuntimeError):
@@ -83,12 +96,22 @@ class RecruitmentRuntime:
         self.prefix = f"shiguang-hr:feishu:{app_id}"
 
     def _schema(self, table: str, required: dict[str, int]) -> dict:
-        fields = {row["field_name"]: row for row in self.client.list_fields(table)}
+        request = _READ_REQUEST.get()
+        key = (self, "schema", table)
+        fields = request.get(key) if request is not None else None
+        if fields is None:
+            fields = {row["field_name"]: row for row in self.client.list_fields(table)}
+            if request is not None:
+                request[key] = fields
         if any(name not in fields or fields[name]["type"] != kind for name, kind in required.items()):
             raise RecruitmentError("招聘表字段或类型与本版契约不一致，本次未执行修改。")
         return fields
 
     def _member(self, open_id: str) -> dict:
+        request = _READ_REQUEST.get()
+        key = (self, "member", open_id)
+        if request is not None and key in request:
+            return request[key]
         self._schema(self.members_table, _MEMBER_TYPES)
         records = self.client.search_records(self.members_table, {
             "conjunction": "and", "conditions": [
@@ -104,6 +127,8 @@ class RecruitmentRuntime:
                 or fields.get("启用") is not True
                 or fields.get("招聘角色") not in _ROLES):
             raise RecruitmentError("你的招聘成员未启用或角色尚未授权，本次没有读取招聘待办。")
+        if request is not None:
+            request[key] = fields
         return fields
 
     @staticmethod

@@ -59,7 +59,7 @@ type ApplicationsPage = ListPage<ApplicationItem> & { stage_options: string[] };
 type InterviewsPage = ListPage<InterviewItem>;
 const LIST_KEYS = { applications: APPLICATIONS_KEY, interviews: INTERVIEWS_KEY };
 
-function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLabel, allLabel, emptyTitle, icon, notice, children }: {
+function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLabel, allLabel, emptyTitle, icon, notice, enabled = true, children }: {
   resource: keyof typeof LIST_KEYS;
   title: string;
   mineLabel: string;
@@ -67,6 +67,7 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
   emptyTitle: string;
   icon: LucideIcon;
   notice?: StageNotice | null;
+  enabled?: boolean;
   children: (data: Data, refreshing: boolean) => ReactNode;
 }) {
   const [scope, setScope] = useState<Scope>("mine");
@@ -83,6 +84,7 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
       return fetchJSON<Data>(`${API}/${resource}?${params}`, { signal });
     },
     placeholderData: keepPreviousData,
+    enabled,
     retry: false,
     gcTime: 0,
   });
@@ -101,7 +103,7 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
     <main className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-heading text-2xl font-semibold">{title}</h1>
-        <Button type="button" variant="secondary" disabled={list.isFetching} onClick={() => void list.refetch()}>
+        <Button type="button" variant="secondary" disabled={!enabled || list.isFetching} onClick={() => void list.refetch()}>
           <RefreshCw aria-hidden="true" className={`size-4 ${list.isFetching ? "animate-spin" : ""}`} />
           {list.isFetching ? "读取中…" : "刷新列表"}
         </Button>
@@ -189,7 +191,8 @@ export function FeishuApplications() {
   return (
     <>
       <PipelineList<ApplicationsPage> resource="applications" title="招聘进度"
-        mineLabel="我的应聘" allLabel="全部应聘" emptyTitle="暂无应聘记录" icon={ListTodo} notice={notice}>
+        // 卡片直达先查询当前候选人，关闭跟进面板后再读取完整列表，避免同时争用飞书请求。
+        enabled={!applicationId} mineLabel="我的应聘" allLabel="全部应聘" emptyTitle="暂无应聘记录" icon={ListTodo} notice={notice}>
         {(data, refreshing) => (
           <table className="w-full min-w-[830px] table-fixed text-left text-sm">
             <thead><tr className={TABLE_HEADER}>
