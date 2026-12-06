@@ -8,7 +8,12 @@ import pytest
 from redis.exceptions import ConnectionError, LockNotOwnedError
 
 from app.integrations.feishu import FeishuError
-from app.services.feishu_recruitment import RecruitmentError, RecruitmentRuntime, _plain
+from app.services.feishu_recruitment import (
+    RecruitmentError,
+    RecruitmentRuntime,
+    _plain,
+    recruitment_read_scope,
+)
 
 
 def test_read_request_reuses_member_and_schema_but_rechecks_next_request(runtime):
@@ -32,6 +37,154 @@ def test_member_reads_outside_read_request_remain_live(runtime):
     with pytest.raises(RecruitmentError, match="未启用"):
         runtime._member("ou_hr")
     assert len(runtime.client.searches) == 2
+
+
+def test_schema_read_cache_lasts_60_seconds_without_extending_on_hits(runtime, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("app.services.feishu_recruitment.time.monotonic", lambda: clock[0])
+    original, reads = runtime.client.list_fields, []
+
+    def list_fields(table):
+        reads.append(table)
+        return original(table)
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    with recruitment_read_scope():
+        first = runtime._schema("members", {"招聘角色": 3})
+        assert runtime._schema("members", {"启用": 7}) is first
+    clock[0] = 159.9
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"招聘角色": 3}) is first
+    clock[0] = 160.0
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"招聘角色": 3}) is not first
+    assert reads == ["members", "members"]
+
+
+def test_schema_cache_is_runtime_and_table_scoped_and_supports_new(runtime, monkeypatch):
+    original, reads = runtime.client.list_fields, []
+
+    def list_fields(table):
+        reads.append(table)
+        return original(table)
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    second = RecruitmentRuntime.__new__(RecruitmentRuntime)
+    second.client = runtime.client
+    for _ in range(2):
+        with recruitment_read_scope():
+            runtime._schema("members", {"启用": 7})
+            runtime._schema("tasks", {"状态": 3})
+            second._schema("members", {"启用": 7})
+    assert reads == ["members", "tasks", "members"]
+
+
+def test_schema_definition_changes_are_seen_at_most_60_seconds_later(runtime, monkeypatch):
+    clock, kind = [100.0], [7]
+    monkeypatch.setattr("app.services.feishu_recruitment.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(runtime.client, "list_fields", lambda _table: [{"field_name": "启用", "type": kind[0]}])
+    with recruitment_read_scope():
+        runtime._schema("members", {"启用": 7})
+    kind[0], clock[0] = 1, 159.9
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"启用": 7})["启用"]["type"] == 7
+    clock[0] = 160.0
+    with recruitment_read_scope(), pytest.raises(RecruitmentError, match="字段或类型"):
+        runtime._schema("members", {"启用": 7})
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"启用": 1})["启用"]["type"] == 1
+
+
+@pytest.mark.parametrize("same_request", [False, True])
+def test_schema_revalidates_required_types_on_every_cache_hit(runtime, monkeypatch, same_request):
+    original, reads = runtime.client.list_fields, []
+
+    def list_fields(table):
+        reads.append(table)
+        return original(table)
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    with recruitment_read_scope():
+        runtime._schema("members", {"启用": 7})
+        if same_request:
+            with pytest.raises(RecruitmentError, match="字段或类型"):
+                runtime._schema("members", {"启用": 1})
+            runtime._schema("members", {"启用": 7})
+    if not same_request:
+        with recruitment_read_scope(), pytest.raises(RecruitmentError, match="字段或类型"):
+            runtime._schema("members", {"启用": 1})
+        with recruitment_read_scope():
+            runtime._schema("members", {"启用": 7})
+    assert reads == ["members", "members"]
+
+
+@pytest.mark.parametrize("failure", ["network", "type"])
+def test_schema_does_not_cache_failed_read_or_required_mismatch(runtime, monkeypatch, failure):
+    reads = []
+
+    def list_fields(table):
+        reads.append(table)
+        if len(reads) == 1:
+            if failure == "network":
+                raise FeishuError("list fields failed")
+            return [{"field_name": "启用", "type": 1}]
+        return [{"field_name": "启用", "type": 7}]
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    with recruitment_read_scope():
+        with pytest.raises((FeishuError, RecruitmentError)):
+            runtime._schema("members", {"启用": 7})
+        assert runtime._schema("members", {"启用": 7})["启用"]["type"] == 7
+    assert reads == ["members", "members"]
+
+
+def test_schema_writes_always_read_live_and_invalidate_read_cache(runtime, monkeypatch):
+    kind, reads = [7], []
+
+    def list_fields(table):
+        reads.append(table)
+        return [{"field_name": "启用", "type": kind[0]}]
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    with recruitment_read_scope():
+        runtime._schema("members", {"启用": 7})
+    kind[0] = 1
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"启用": 7})["启用"]["type"] == 7
+    with pytest.raises(RecruitmentError, match="字段或类型"):
+        runtime._schema("members", {"启用": 7})
+    assert runtime._schema("members", {"启用": 1})["启用"]["type"] == 1
+    with recruitment_read_scope():
+        assert runtime._schema("members", {"启用": 1})["启用"]["type"] == 1
+    assert len(reads) == 4
+
+
+def test_schema_concurrent_read_scopes_share_one_cold_request(runtime, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    started, release, ready = Event(), Event(), Barrier(5)
+    original, reads = runtime.client.list_fields, []
+
+    def list_fields(table):
+        reads.append(table)
+        started.set()
+        assert release.wait(2)
+        return original(table)
+
+    def read():
+        ready.wait(timeout=2)
+        with recruitment_read_scope():
+            return runtime._schema("members", {"启用": 7})
+
+    monkeypatch.setattr(runtime.client, "list_fields", list_fields)
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(read) for _ in range(4)]
+        ready.wait(timeout=2)
+        assert started.wait(2)
+        release.set()
+        results = [future.result(timeout=2) for future in futures]
+    assert reads == ["members"] and all(fields is results[0] for fields in results)
 
 
 def test_web_get_shares_verified_member_only_within_current_request(runtime):

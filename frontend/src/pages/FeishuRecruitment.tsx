@@ -122,7 +122,9 @@ export function FeishuRecruitmentLayout() {
       return current;
     },
     retry: false,
-    gcTime: 0,
+    // 身份仅留在当前内存，重新进入时仍后台核对最新授权。
+    gcTime: 5 * 60 * 1000,
+    staleTime: 0,
   });
   const logout = useMutation({
     mutationFn: () => fetchJSON<void>(`${API}/auth/logout`, { method: "POST" }),
@@ -133,15 +135,13 @@ export function FeishuRecruitmentLayout() {
   if (member.error instanceof ApiError && member.error.status === 401) {
     return <Navigate to={`/login?${new URLSearchParams({ next: location.pathname + location.search })}`} replace />;
   }
-  if (!member.data) {
+  if (member.isError) {
     return (
       <main className="mx-auto max-w-lg p-6 sm:pt-16">
-        {member.isError ? (
-          <div className="space-y-3">
-            <p role="alert" className={ERROR_STYLE}>无法确认飞书登录状态，请重试。</p>
-            <Button type="button" variant="secondary" onClick={() => void member.refetch()} disabled={member.isFetching}>重试</Button>
-          </div>
-        ) : <p role="status" className="text-sm text-[var(--color-text-secondary)]">正在验证飞书登录…</p>}
+        <div className="space-y-3">
+          <p role="alert" className={ERROR_STYLE}>无法确认飞书登录状态，请重试。</p>
+          <Button type="button" variant="secondary" onClick={() => void member.refetch()} disabled={member.isFetching}>重试</Button>
+        </div>
       </main>
     );
   }
@@ -155,7 +155,7 @@ export function FeishuRecruitmentLayout() {
             <NavLink to="/assistant" end className={({ isActive }) => navClass(isActive)}>
               <Sparkles aria-hidden="true" className="size-4" />AI 助手
             </NavLink>
-            {member.data.name && <span className="hidden max-w-28 truncate text-sm text-[var(--color-text-secondary)] sm:inline">{member.data.name}</span>}
+            {member.data?.name && <span className="hidden max-w-28 truncate text-sm text-[var(--color-text-secondary)] sm:inline">{member.data.name}</span>}
             <Button type="button" variant="secondary" className="shrink-0 px-3 py-2" onClick={() => logout.mutate()} disabled={logout.isPending}>
               {logout.isPending ? "退出中…" : "退出登录"}
             </Button>
@@ -176,19 +176,20 @@ export function FeishuRecruitmentLayout() {
         </div>
       </header>
       {logout.isError && <p role="alert" className={`${ERROR_STYLE} mx-auto mt-4 max-w-7xl`}>未能退出登录，请重试。</p>}
+      {/* 业务接口各自校验会话，身份读取与首屏数据并行，权限入口等待成员结果。 */}
       <Outlet context={member.data} />
     </>
   );
 }
 
 export function FeishuSettingsLayout() {
-  const member = useOutletContext<Member>();
+  const member = useOutletContext<Member | undefined>();
   return (
     <>
       <div className="border-b border-[var(--color-border-subtle)] bg-white">
         <nav aria-label="系统配置" className="mx-auto flex max-w-7xl flex-wrap gap-1 px-4 py-2 sm:px-8">
           {/* LLM 子入口沿用登录接口权限，直接访问仍由路由守卫复核。 */}
-          {SETTINGS_NAV.filter(({ to }) => to !== "llm" || member.can_manage_llm === true).map(({ to, label }) => (
+          {SETTINGS_NAV.filter(({ to }) => to !== "llm" || member?.can_manage_llm === true).map(({ to, label }) => (
             <NavLink key={to} to={to} end className={({ isActive }) => navClass(isActive)}>{label}</NavLink>
           ))}
         </nav>
@@ -199,7 +200,8 @@ export function FeishuSettingsLayout() {
 }
 
 export function FeishuModelSettingsGate() {
-  const member = useOutletContext<Member>();
+  const member = useOutletContext<Member | undefined>();
+  if (!member) return <p role="status" className="p-6 text-sm text-[var(--color-text-secondary)]">正在验证配置权限…</p>;
   if (member.can_manage_llm === true) return <Outlet />;
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8">
@@ -231,9 +233,12 @@ export function FeishuRecruitment() {
     },
     placeholderData: keepPreviousData,
     retry: false,
-    gcTime: 0,
+    // 回页先展示内存中的列表，再后台读取飞书，手动刷新仍立即请求。
+    gcTime: 5 * 60 * 1000,
+    staleTime: 0,
   });
-  const data = resumes.data;
+  // 后台请求被拒绝后隐藏旧快照，包括邮箱筛选信息。
+  const data = resumes.isError ? undefined : resumes.data;
   const mailboxes = data?.mailboxes ?? [];
   const selectedMailbox = mailboxId
     ? mailboxes.find((box) => box.id === mailboxId)
@@ -441,6 +446,8 @@ export function FeishuStageEditor({ sourceId, applicationId, candidateName, curr
     await Promise.all([
       client.invalidateQueries({ queryKey: RESUMES_KEY }),
       client.invalidateQueries({ queryKey: APPLICATIONS_KEY }),
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "interviews"] }),
+      client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context", applicationId] }),
     ]);
   }
 
@@ -580,6 +587,8 @@ export function MailboxPull({ mailbox, selected }: { mailbox: Mailbox; selected:
     if (state === "success") {
       void client.invalidateQueries({ queryKey: RESUMES_KEY });
       void client.invalidateQueries({ queryKey: APPLICATIONS_KEY });
+      void client.invalidateQueries({ queryKey: ["feishu-recruitment", "interviews"] });
+      void client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context"] });
     }
   }, [state, jobId, client]);
 

@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Lock
 from urllib.parse import urlsplit
 
 from redis.exceptions import RedisError
@@ -29,11 +30,13 @@ _OPEN_STATES = {"待处理", "处理中"}
 _RESULTS = {"简历初筛": {"进入约面", "暂缓", "不进入面试"}, "约面联系": {"已联系", "候选人放弃"},
             "面试反馈": {"已提交反馈"}, "归岗确认": {"已确认归岗"}}
 _READ_REQUEST: ContextVar[dict | None] = ContextVar("recruitment_read_request", default=None)
+_SCHEMA_CACHE_LOCK = Lock()
+_SCHEMA_READ_SECONDS = 60
 
 
 @contextmanager
 def recruitment_read_scope():
-    """一次只读 HTTP 请求共用已验证身份与字段定义，请求结束立即丢弃，写入仍实时核对。"""
+    """身份仅当前只读请求复用，字段定义跨读请求最多复用 60 秒，写入仍实时核对。"""
     token = _READ_REQUEST.set({})
     try:
         yield
@@ -98,14 +101,33 @@ class RecruitmentRuntime:
     def _schema(self, table: str, required: dict[str, int]) -> dict:
         request = _READ_REQUEST.get()
         key = (self, "schema", table)
-        fields = request.get(key) if request is not None else None
-        if fields is None:
-            fields = {row["field_name"]: row for row in self.client.list_fields(table)}
+        # 懒初始化兼容直接构造 runtime 的测试；同表并发共用冷读取，不阻塞其他表。
+        with _SCHEMA_CACHE_LOCK:
+            cache = self.__dict__.setdefault("_schema_read_cache", {})
+            locks = self.__dict__.setdefault("_schema_table_locks", {})
+            table_lock = locks.setdefault(table, Lock())
+        with table_lock:
+            fields = request.get(key) if request is not None else None
+            fresh = False
+            if fields is None:
+                cached = cache.get(table)
+                if request is not None and cached is not None and cached[0] > time.monotonic():
+                    fields = cached[1]
+                else:
+                    # 写操作永远读取飞书当前定义，并清除同表旧缓存；失败结果不会进入缓存。
+                    cache.pop(table, None)
+                    fields = {row["field_name"]: row for row in self.client.list_fields(table)}
+                    fresh = True
+            if any(name not in fields or fields[name]["type"] != kind for name, kind in required.items()):
+                cache.pop(table, None)
+                if request is not None:
+                    request.pop(key, None)
+                raise RecruitmentError("招聘表字段或类型与本版契约不一致，本次未执行修改。")
             if request is not None:
                 request[key] = fields
-        if any(name not in fields or fields[name]["type"] != kind for name, kind in required.items()):
-            raise RecruitmentError("招聘表字段或类型与本版契约不一致，本次未执行修改。")
-        return fields
+                if fresh:
+                    cache[table] = (time.monotonic() + _SCHEMA_READ_SECONDS, fields)
+            return fields
 
     def _member(self, open_id: str) -> dict:
         request = _READ_REQUEST.get()

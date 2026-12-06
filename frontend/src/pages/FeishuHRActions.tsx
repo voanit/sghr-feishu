@@ -101,10 +101,13 @@ export function FeishuHRActions({ target, onClose, onResult }: {
     queryKey: ["feishu-recruitment", "hr-context", target.applicationId],
     queryFn: ({ signal }) => fetchJSON<HRContext>(`${API}/applications/${encodeURIComponent(target.applicationId)}/hr-context`, { signal }),
     retry: false,
-    gcTime: 0,
+    // 同一候选人再次打开先显示内存快照，后台重读与提交阶段校验继续执行。
+    gcTime: 5 * 60 * 1000,
+    staleTime: 0,
   });
-  const data = context.data;
-  const candidateName = data?.candidate.name || target.candidateName;
+  // 单记录权限或可见性失效时，弹窗标题和操作区一起停止使用旧快照。
+  const data = context.isError ? undefined : context.data;
+  const candidateName = context.isError ? "" : data?.candidate.name || target.candidateName;
   useEffect(() => {
     // 群链接只携带应聘 ID，首次读回后冻结阶段快照，后续刷新仍能发现并发变更。
     if (expectedStage === undefined && data?.id === target.applicationId) setExpectedStage(data.stage);

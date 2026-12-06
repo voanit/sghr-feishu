@@ -927,6 +927,12 @@
     ],
     "简历版本": [
       {
+        "name": "姓名",
+        "type": "公式",
+        "field_id": "fldSfLCFqK",
+        "api_type": 20
+      },
+      {
         "name": "原始文件名",
         "type": "文本",
         "field_id": "fldy75PPb8",

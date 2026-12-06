@@ -42,7 +42,7 @@ from app.services.feishu_web_notifications import (
 
 _MAIL_FIELDS = ["邮箱地址", "用途", "飞书所有人", "迁入启用", "归属确认状态", "自动拉取设置"]
 _SOURCE = ["邮箱连接", "关联简历", "关联应聘", "接收时间", "原始职位名", "处理状态"]
-_RESUME = ["关联候选人", "原始文件名", "解析状态", "简历附件", "可访问人员"]
+_RESUME = ["关联候选人", "姓名", "原始文件名", "解析状态", "简历附件", "可访问人员"]
 _APPLICATION = ["阶段", "流程状态", "可访问人员"]
 _APPLICATION_PARTICIPANTS = ("招聘负责人", "协作人")
 _APPLICATION_LINKS = ["候选人", "岗位"]
@@ -420,15 +420,11 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                                    [*_APPLICATION, *_APPLICATION_PARTICIPANTS, "岗位"],
                                                    sorted({value for value in application_ids.values() if value}))
             visible_resumes, applications = resumes_request.result(), applications_request.result()
-            candidate_ids = {linked_id(fields, "关联候选人", "候选人") for fields in visible_resumes.values()}
             position_ids = ({linked_id(fields, "岗位", "岗位库") for fields in applications.values()}
                             if tables.get("岗位库") else set())
-            candidates_request = executor.submit(copy_context().run, record_fields, "候选人", ["姓名", "可访问人员"],
-                                                 sorted(value for value in candidate_ids if value))
             positions_request = (executor.submit(copy_context().run, standard_positions,
                                                  sorted(value for value in position_ids if value))
                                  if tables.get("岗位库") else None)
-            candidates = candidates_request.result()
             positions = positions_request.result() if positions_request else {}
         owned_ids = {box for box, info in mailboxes.items() if open_id in person_ids(info["owners"])}
         items = []
@@ -436,8 +432,15 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             # 采集未完成的投递仍参与列表，附件和阶段操作必须有可读的关联简历。
             resume = visible_resumes.get(resume_ids[source_id])
             resume_fields = resume if resume is not None else {}
-            candidate = candidates.get(linked_id(resume_fields, "关联候选人", "候选人"), {})
-            name = _plain(candidate.get("姓名"))
+            # 姓名公式直接取关联候选人的姓名，沿用已可读简历，省去列表的候选人补查。
+            name_formula = resume_fields.get("姓名")
+            if name_formula is not None and (not isinstance(name_formula, dict)
+                    or type(name_formula.get("type")) is not int or name_formula["type"] != 1
+                    or not isinstance(name_formula.get("value"), list)
+                    or any(not isinstance(part, dict) or part.get("type") != "text"
+                           or not isinstance(part.get("text"), str) for part in name_formula["value"])):
+                raise RecruitmentError("招聘表文本字段格式不符，请管理员核对字段定义。")
+            name = _plain(name_formula["value"] if name_formula is not None else None)
             filename = _plain(resume_fields.get("原始文件名"))
             application_id = application_ids[source_id]
             application = applications.get(application_id)

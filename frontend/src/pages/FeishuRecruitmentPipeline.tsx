@@ -86,9 +86,11 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
     placeholderData: keepPreviousData,
     enabled,
     retry: false,
-    gcTime: 0,
+    // 保留短时内存列表，返回页面即时展示并重新核对最新进度。
+    gcTime: 5 * 60 * 1000,
+    staleTime: 0,
   });
-  const data = list.data;
+  const data = list.isError ? undefined : list.data;
   const total = data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const term = search.trim();

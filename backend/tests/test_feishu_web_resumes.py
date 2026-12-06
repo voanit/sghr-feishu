@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.integrations.feishu import FeishuError
 from app.services.feishu_login import FeishuLogin
-from app.services.feishu_recruitment import mailbox_scope
+from app.services.feishu_recruitment import RecruitmentError, mailbox_scope
 from app.services.feishu_skill_api import create_skill_app
 from app.services.feishu_web_resumes import create_web_resume_router
 
@@ -33,6 +33,7 @@ class Base:
                 "rec_other_source": {"邮箱连接": ["rec_other"], "关联简历": ["rec_resume"], "关联应聘": ["rec_app"]},
             },
             "简历版本": {"rec_resume": {"可访问人员": me, "关联候选人": ["rec_candidate"],
+                "姓名": {"type": 1, "value": [{"type": "text", "text": "测试候选人"}]},
                 "原始文件名": "resume.pdf", "简历附件": [{"name": "resume.pdf", "file_token": "asset1", "type": "application/pdf"}]}},
             "应聘记录": {"rec_app": {"可访问人员": me, "阶段": "待联系", "流程状态": "进行中"}},
             "候选人": {"rec_candidate": {"可访问人员": me, "姓名": "测试候选人"}},
@@ -167,6 +168,7 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
         {"field_name": "邮箱连接", "operator": "contains", "value": ["rec_mine"]},
     ]}]
     assert data["items"][0]["candidate_name"] == "测试候选人"
+    assert all(table != "候选人" for table, _ in base.batch_reads)
     assert "file_token" not in response.text
     assert client.get("/resumes/rec_other_source/attachments/0").status_code == 404
     assert base.downloads == []
@@ -179,6 +181,27 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
     base.tables["简历版本"]["rec_resume"]["可访问人员"] = []
     assert client.get("/resumes/rec_source/attachments/0").status_code == 200
     assert client.get("/resumes").json()["total"] == 1
+
+
+@pytest.mark.parametrize("formula", [None, {"type": 1, "value": []}])
+def test_resume_list_empty_name_formula_is_blank_without_candidate_lookup(formula):
+    client, base = site()
+    base.tables["简历版本"]["rec_resume"]["姓名"] = formula
+    assert client.get("/resumes").json()["items"][0]["candidate_name"] == ""
+    assert all(table != "候选人" for table, _ in base.batch_reads)
+
+
+@pytest.mark.parametrize("formula", [
+    "候选人", {"type": True, "value": []}, {"type": 2, "value": []}, {"type": 1, "value": None},
+    {"type": 1, "value": [{"type": "url", "text": "候选人"}]},
+    {"type": 1, "value": [{"type": "text"}]}, {"type": 1, "value": [{"type": "text", "text": 123}]},
+])
+def test_resume_list_rejects_unobserved_name_formula_shapes(formula):
+    client, base = site()
+    base.tables["简历版本"]["rec_resume"]["姓名"] = formula
+    with pytest.raises(RecruitmentError, match="招聘表文本字段格式不符"):
+        client.get("/resumes")
+    assert all(table != "候选人" for table, _ in base.batch_reads)
 
 
 def test_resume_uses_verified_standard_position_and_filters_category_before_paging():
@@ -318,6 +341,7 @@ def test_unfiltered_resume_page_only_reads_current_source_relations_and_keeps_pe
         }
         base.tables["简历版本"][f"rec_resume_{index}"] = {
             **base.tables["简历版本"]["rec_resume"], "关联候选人": [f"rec_candidate_{index}"],
+            "姓名": {"type": 1, "value": [{"type": "text", "text": f"候选人{index}"}]},
             "原始文件名": f"resume-{index}.pdf", "解析文本": "长正文不进入列表响应",
         }
         base.tables["候选人"][f"rec_candidate_{index}"] = {"姓名": f"候选人{index}"}
@@ -333,7 +357,7 @@ def test_unfiltered_resume_page_only_reads_current_source_relations_and_keeps_pe
     assert [item["source_id"] for item in data["items"]] == ["rec_pending", "rec_source_3"]
     reads = dict(base.batch_reads)
     assert reads["简历版本"] == ["rec_resume_3"] and reads["应聘记录"] == ["rec_app_3"]
-    assert reads["候选人"] == ["rec_candidate_3"] and reads["岗位库"] == ["rec_job"]
+    assert "候选人" not in reads and reads["岗位库"] == ["rec_job"]
     assert base.searched_tables == ["邮箱连接", "投递来源"]
     assert "长正文" not in response.text and not base.writes
     base.batch_reads.clear()
@@ -346,14 +370,15 @@ def test_resume_related_table_reads_are_parallel_and_keep_request_context():
     base = hr_base()
     client, _ = site(base)
     original = base.get_records
-    first, second = threading.Barrier(2), threading.Barrier(2)
+    first = threading.Barrier(2)
     marker = ContextVar("resume_parallel_request", default="missing")
     observed = []
 
     def read(table, record_ids):
         if record_ids:
             observed.append(marker.get())
-            (first if table in {"简历版本", "应聘记录"} else second).wait(timeout=3)
+            if table in {"简历版本", "应聘记录"}:
+                first.wait(timeout=3)
         return original(table, record_ids)
 
     base.get_records = read
@@ -368,7 +393,7 @@ def test_resume_related_table_reads_are_parallel_and_keep_request_context():
 
     response = client.get("/resumes")
     assert response.status_code == 200
-    assert observed == ["current-request"] * 4
+    assert observed == ["current-request"] * 3
 
 
 def test_progress_lists_application_scope_and_interview_participation():
