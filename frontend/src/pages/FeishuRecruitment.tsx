@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   keepPreviousData,
   skipToken,
@@ -221,6 +221,7 @@ export function FeishuRecruitment() {
   const [editing, setEditing] = useState<Resume | null>(null);
   const [managing, setManaging] = useState<HRApplicationTarget | null>(null);
   const [stageNotice, setStageNotice] = useState<StageNotice | null>(null);
+  const freshRead = useRef(false);
 
   const resumes = useQuery({
     queryKey: [...RESUMES_KEY, { page, q, mailboxId, scope, category }],
@@ -229,6 +230,9 @@ export function FeishuRecruitment() {
       if (q) params.set("q", q);
       if (mailboxId) params.set("mailbox_id", mailboxId);
       if (category) params.set("category", category);
+      // 只有本人点击刷新时绕过服务端快照，随后自动读取继续复用短时缓存。
+      if (freshRead.current) params.set("fresh", "true");
+      freshRead.current = false;
       return fetchJSON<ResumePage>(`${API}/resumes?${params}`, { signal });
     },
     placeholderData: keepPreviousData,
@@ -274,7 +278,7 @@ export function FeishuRecruitment() {
             <h1 className="font-heading text-2xl font-semibold">简历收件箱</h1>
             <p className="text-sm text-[var(--color-text-secondary)]">{scope === "mine" ? "显示本人关联招聘邮箱的投递。" : "显示全部招聘邮箱的投递。"}</p>
           </div>
-          <Button type="button" variant="secondary" onClick={() => void resumes.refetch()} disabled={resumes.isFetching}>
+          <Button type="button" variant="secondary" onClick={() => { freshRead.current = true; void resumes.refetch(); }} disabled={resumes.isFetching}>
             <RefreshCw aria-hidden="true" className={`size-4 ${resumes.isFetching ? "animate-spin" : ""}`} />
             {resumes.isFetching ? "读取中…" : "刷新列表"}
           </Button>

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from app.integrations.feishu import FeishuError
 from app.services.feishu_recruitment import RecruitmentError
 from app.services.feishu_skill_api import create_skill_app
 
@@ -129,3 +130,24 @@ def test_candidate_results_recheck_real_access_people_after_base_filter():
     test = TestClient(create_skill_app(runtime, login=Login(), tables={"候选人": "tbl_candidates"}, mailbox_connections=[], calendar=None))
     response = test.get("/v1/candidates", headers={"Authorization": "Bearer owner-token"})
     assert [row["record_id"] for row in response.json()["items"]] == ["rec_allowed"]
+
+
+@pytest.mark.parametrize("outcome,status", [("success", 200), ("rejected", 502), ("unknown", 502)])
+def test_web_mutation_invalidates_read_generation_before_and_after_outcome(outcome, status):
+    client, runtime = app()
+    key = f"shiguang-hr:feishu:{runtime.app_id}:web-read-generation"
+    runtime.redis.set(key, "previous-generation")
+    during = []
+
+    @client.app.post("/api/feishu-recruitment/test-mutation")
+    def mutate():
+        during.append(runtime.redis.get(key))
+        if outcome != "success":
+            raise FeishuError("模拟写入结果", outcome_unknown=outcome == "unknown")
+        return {"ok": True}
+
+    response = client.post("/api/feishu-recruitment/test-mutation")
+
+    assert response.status_code == status
+    assert len(during) == 1 and during[0] != "previous-generation"
+    assert runtime.redis.get(key) not in {"previous-generation", during[0]}

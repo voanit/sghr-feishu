@@ -628,6 +628,9 @@ class MailboxPoller:
         self.last_result = {"fetched_messages": len(result.messages),
                             "new_resumes": sum(message.new_resumes for message in result.messages),
                             "new_sources": sum(message.new_sources for message in result.messages)}
+        if self.last_result["new_resumes"] or self.last_result["new_sources"]:
+            # 自动采集也会新增列表，换版本让网站下一次读取立即看见新简历。
+            self.redis.set(f"shiguang-hr:feishu:{self.runtime.app_id}:web-read-generation", operation_id)
         succeeded = all(message.status in {"success", "needs_review"} for message in statuses.values())
         # 历史和新增积压均在成功推进后续批，避免十封批量上限拖慢新增邮件；失败或停滞正常等待。
         self.history_pending = succeeded and progressed and safe_uid < fetched.current_max_uid

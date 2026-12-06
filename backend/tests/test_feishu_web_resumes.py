@@ -163,6 +163,7 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
     assert response.status_code == 200
     data = response.json()
     assert [item["source_id"] for item in data["items"]] == ["rec_source"]
+
     assert [box["email"] for box in data["mailboxes"]] == ["mine@example.com"]
     assert base.source_filters == [{"conjunction": "or", "conditions": [
         {"field_name": "邮箱连接", "operator": "contains", "value": ["rec_mine"]},
@@ -182,6 +183,29 @@ def test_my_mailbox_controls_list_and_attachment_even_for_shared_resume():
     assert client.get("/resumes/rec_source/attachments/0").status_code == 200
     assert client.get("/resumes").json()["total"] == 1
 
+
+def test_resume_snapshot_rechecks_member_and_manual_refresh_reads_live_data():
+    client, base = site()
+    checks = []
+    client.app.state.runtime._member = lambda user: checks.append(user) or {"招聘角色": "招聘专员"}
+    assert client.get("/resumes").json()["total"] == 1
+    reads = len(base.batch_reads)
+    base.tables["投递来源"]["rec_new_source"] = deepcopy(base.tables["投递来源"]["rec_source"])
+    assert client.get("/resumes").json()["total"] == 1
+    assert len(base.batch_reads) == reads
+    assert checks == ["ou_mine", "ou_mine"]
+    assert client.get("/resumes?fresh=true").json()["total"] == 2
+    assert len(base.batch_reads) > reads
+    client.app.state.runtime._member = lambda _: (_ for _ in ()).throw(HTTPException(403, "成员已停用"))
+    assert client.get("/resumes").status_code == 403
+
+
+def test_resume_snapshot_generation_change_invalidates_cached_rows():
+    client, base = site()
+    assert client.get("/resumes").json()["total"] == 1
+    base.tables["投递来源"]["rec_new_source"] = deepcopy(base.tables["投递来源"]["rec_source"])
+    client.app.state.pending["test:web-read-generation"] = "new-intake"
+    assert client.get("/resumes").json()["total"] == 2
 
 @pytest.mark.parametrize("formula", [None, {"type": 1, "value": []}])
 def test_resume_list_empty_name_formula_is_blank_without_candidate_lookup(formula):
@@ -228,7 +252,7 @@ def test_resume_uses_verified_standard_position_and_filters_category_before_pagi
     unresolved = client.get("/resumes").json()["items"][0]
     assert unresolved["position_title"] == unresolved["position_category"] == ""
     assert unresolved["original_position_title"] == "高级Android开发工程师"
-    assert client.get("/resumes?category=技术").json()["total"] == 0
+    assert client.get("/resumes?category=技术&fresh=true").json()["total"] == 0
     base.tables["岗位库"]["rec_android"]["归并目标"] = ["rec_raw"]
     application["岗位"] = ["rec_android"]
     assert client.get("/resumes").json()["items"][0]["position_title"] == ""
@@ -327,7 +351,7 @@ def test_resume_list_keeps_sources_without_readable_resume_versions():
     assert client.patch("/resumes/rec_pending/stage", json={"stage": "已联系", "expected_stage": "待联系"}).status_code == 404
     base.tables["投递来源"] = {"rec_pending": sources["rec_pending"]}
     base.searched_tables.clear()
-    assert client.get("/resumes").json()["total"] == 1
+    assert client.get("/resumes?fresh=true").json()["total"] == 1
     assert base.searched_tables == ["邮箱连接", "投递来源"]
 
 
@@ -880,7 +904,9 @@ def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status(rol
             data[job_key] = value
         return data[marker]
 
-    runtime = SimpleNamespace(client=base, redis=SimpleNamespace(get=data.get, eval=enqueue),
+    runtime = SimpleNamespace(client=base, redis=SimpleNamespace(get=data.get, eval=enqueue,
+                              set=lambda key, value, **kwargs: data.update({key: value}) or True,
+                              lock=lambda *args, **kwargs: __import__("contextlib").nullcontext()),
                               app_id="cli_test", prefix="test", base_url="https://team.feishu.cn/wiki/recruitment",
                               _member=lambda *_: {"招聘角色": role},
                               _schema=lambda *args: {"阶段": {"property": {"options": []}}})
@@ -901,7 +927,7 @@ def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status(rol
         browser.cookies.set("__Host-feishu-recruitment-session", session)
         assert browser.get(f"{prefix}/auth/me").json() == {"role": role}
         url = f"{prefix}/mailboxes/rec_mine/pull"
-        resumes_url = f"{prefix}/resumes"
+        resumes_url = f"{prefix}/resumes?fresh=true"
         scope = mailbox_scope(runtime.app_id, "rec_mine")
 
         assert not browser.get(resumes_url).json()["mailboxes"][0]["can_pull"]
@@ -931,3 +957,51 @@ def test_web_entry_queues_only_to_an_available_worker_and_returns_its_status(rol
         data[job_key] = json.dumps({**json.loads(data[job_key]), "state": "success"})
         assert browser.get(f"{prefix}/mailbox-jobs/{job_id}").json()["state"] == "success"
     web_login.close()
+
+
+def test_hr_context_snapshot_hits_still_recheck_member_and_application_access():
+    client, base = site(hr_base())
+    runtime = client.app.state.runtime
+    original_get, original_member = base.get_record, runtime._member
+    reads, checks = [], []
+
+    def get(table, key):
+        reads.append(table)
+        return original_get(table, key)
+
+    def member(open_id):
+        checks.append(open_id)
+        return original_member(open_id)
+
+    base.get_record, runtime._member = get, member
+    url = "/applications/rec_app/hr-context"
+    first = client.get(url)
+    assert first.status_code == 200
+    reads.clear()
+    searches = len(base.searched_tables)
+    assert client.get(url).json() == first.json()
+    assert checks == ["ou_mine", "ou_mine"]
+    assert reads == ["应聘记录"]
+    assert len(base.searched_tables) == searches
+
+    fields = base.tables["应聘记录"]["rec_app"]
+    fields.update({"可访问人员": [], "招聘负责人": [], "协作人": []})
+    assert client.get(url).status_code == 403
+    assert checks == ["ou_mine"] * 3
+
+
+def test_hr_context_snapshot_application_changes_and_fresh_read_related_updates():
+    client, base = site(hr_base())
+    url = "/applications/rec_app/hr-context"
+    first = client.get(url).json()
+    assert first["stage"] == "待联系"
+    base.tables["应聘记录"]["rec_app"]["阶段"] = "已联系"
+    changed = client.get(url).json()
+    assert changed["stage"] == "已联系"
+
+    base.tables["面试记录"]["rec_interview"]["地点或会议链接"] = "https://meeting.example.com/new"
+    assert client.get(url).json()["interviews"][0]["location"] == changed["interviews"][0]["location"]
+    fresh = client.get(f"{url}?fresh=true")
+    assert fresh.status_code == 200
+    assert fresh.json()["interviews"][0]["location"] == "https://meeting.example.com/new"
+    assert client.get(url).json() == fresh.json()

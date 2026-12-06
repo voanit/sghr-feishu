@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,9 +97,15 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const [previewState, setPreviewState] = useState<PreviewState | null>(null);
   const [emailPending, setEmailPending] = useState(false);
   const [emailPreviewOpen, setEmailPreviewOpen] = useState(false);
+  const freshRead = useRef(false);
   const context = useQuery({
     queryKey: ["feishu-recruitment", "hr-context", target.applicationId],
-    queryFn: ({ signal }) => fetchJSON<HRContext>(`${API}/applications/${encodeURIComponent(target.applicationId)}/hr-context`, { signal }),
+    queryFn: ({ signal }) => {
+      // 出错后的本人重新读取绕过服务端快照，正常打开与后台刷新保持默认策略。
+      const query = freshRead.current ? "?fresh=true" : "";
+      freshRead.current = false;
+      return fetchJSON<HRContext>(`${API}/applications/${encodeURIComponent(target.applicationId)}/hr-context${query}`, { signal });
+    },
     retry: false,
     // 同一候选人再次打开先显示内存快照，后台重读与提交阶段校验继续执行。
     gcTime: 5 * 60 * 1000,
@@ -294,7 +300,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
       ) : context.isError ? (
         <div className="space-y-3 pb-3">
           <p role="alert" className={ERROR_STYLE}>{context.error instanceof ApiError ? context.error.message : "暂时无法读取应聘信息。"}</p>
-          <Button type="button" variant="secondary" disabled={context.isFetching} onClick={() => void context.refetch()}>重新读取</Button>
+          <Button type="button" variant="secondary" disabled={context.isFetching} onClick={() => { freshRead.current = true; void context.refetch(); }}>重新读取</Button>
         </div>
       ) : !data ? <p role="status" className={`pb-5 text-sm ${SECONDARY}`}>正在读取应聘与面试信息…</p> : (
         <div className="space-y-6 pb-4">

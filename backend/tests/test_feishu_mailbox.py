@@ -421,7 +421,8 @@ def test_rebuilt_target_restarts_cursor_and_operation_but_preserves_old_notifica
     assert poller.intake.calls[-1][1]["operation_id"] != first_operation
     assert poller.redis.get(old_pending_key) == old_keys[old_pending_key]
     assert old_pending_key in poller.redis.smembers(old_active)
-    assert all(poller.redis.get(key) == raw for key, raw in old_keys.items())
+    assert all(poller.redis.get(key) == raw for key, raw in old_keys.items()
+               if key != "shiguang-hr:feishu:cli_test:web-read-generation")
 
 
 @pytest.mark.parametrize("role", ["招聘专员", "面试官", "管理层查看"])

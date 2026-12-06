@@ -65,6 +65,14 @@ def create_skill_app(runtime, *, login, tables: dict, mailbox_connections: list[
         if request.method == "GET" and request.url.path.startswith("/api/feishu-recruitment/"):
             with recruitment_read_scope():
                 return await call_next(request)
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/feishu-recruitment/"):
+            # 请求可能已部分写回后返回待核对，前后均切换快照版本，确保下一次页面重新读取。
+            key = f"shiguang-hr:feishu:{runtime.app_id}:web-read-generation"
+            runtime.redis.set(key, secrets.token_hex(16))
+            try:
+                return await call_next(request)
+            finally:
+                runtime.redis.set(key, secrets.token_hex(16))
         return await call_next(request)
 
     connections = {item["connection_id"]: item for item in mailbox_connections}

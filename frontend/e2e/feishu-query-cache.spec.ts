@@ -31,6 +31,7 @@ test.beforeAll(async () => {
 
 test("returning to inbox shows cached resumes immediately and refreshes them in the background", async ({ page }) => {
   let reads = 0;
+  const freshRequests: (string | null)[] = [];
   let releaseRefresh = () => {};
   const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
   await page.route("http://localhost/**", async (route) => {
@@ -39,6 +40,7 @@ test("returning to inbox shows cached resumes immediately and refreshes them in 
       await route.fulfill({ json: { role: "招聘专员", name: "HR", can_manage_llm: false } });
     } else if (url.pathname === "/api/feishu-recruitment/resumes") {
       reads += 1;
+      freshRequests.push(url.searchParams.get("fresh"));
       const current = reads;
       if (current === 2) await refreshGate;
       await route.fulfill({ json: {
@@ -70,6 +72,7 @@ test("returning to inbox shows cached resumes immediately and refreshes them in 
   await expect(page.getByText("缓存候选人", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "刷新列表", exact: true }).click();
   await expect.poll(() => reads).toBe(3);
+  expect(freshRequests).toEqual([null, null, "true"]);
 });
 
 test("cold inbox requests run while member identity is still loading", async ({ page }) => {
@@ -136,16 +139,20 @@ test("a revoked list scope hides cached resumes after the background request is 
 
 test("a removed candidate context hides its cached details on reopening", async ({ page }) => {
   let reads = 0;
+  const applicationFreshRequests: (string | null)[] = [];
+  const contextFreshRequests: (string | null)[] = [];
   await page.route("http://localhost/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/api/feishu-recruitment/auth/me") {
       await route.fulfill({ json: { role: "招聘专员", can_manage_llm: false } });
     } else if (url.pathname === "/api/feishu-recruitment/applications") {
+      applicationFreshRequests.push(url.searchParams.get("fresh"));
       await route.fulfill({ json: { items: [{ id: "rec_app", candidate_name: "候选人", position_title: "研发",
         position_category: "技术", owners: [], stage: "待联系", phase: "进行中", last_followup: "", next_followup_at: null,
         feishu_url: "https://example.feishu.cn", can_update_stage: false, can_manage_actions: true }], total: 1, stage_options: [] } });
     } else if (url.pathname.endsWith("/hr-context")) {
       reads += 1;
+      contextFreshRequests.push(url.searchParams.get("fresh"));
       await route.fulfill(reads === 1 ? { json: { id: "rec_app", stage: "待联系", phase: "进行中", can_manage: true,
         candidate: { name: "私密缓存姓名", email: "candidate@example.com", phone: "" }, interviews: [],
         stage_options: [], confirmation_options: [], interviewer_options: [], interview_method_options: [],
@@ -157,6 +164,9 @@ test("a removed candidate context hides its cached details on reopening", async 
     }
   });
   await page.goto("http://localhost/applications");
+  await page.getByRole("button", { name: "刷新列表", exact: true }).click();
+  await expect.poll(() => applicationFreshRequests.length).toBe(2);
+  expect(applicationFreshRequests).toEqual([null, "true"]);
   await page.getByRole("button", { name: "跟进候选人", exact: true }).click();
   await expect(page.getByText("当前阶段 待联系 · 进行中", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "关闭", exact: true }).last().click();
@@ -164,4 +174,7 @@ test("a removed candidate context hides its cached details on reopening", async 
   await expect(page.getByRole("alert")).toContainText("应聘已移除");
   await expect(page.getByText("当前阶段 待联系 · 进行中", { exact: true })).toHaveCount(0);
   await expect(page.getByText("私密缓存姓名", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await expect.poll(() => reads).toBe(3);
+  expect(contextFreshRequests).toEqual([null, null, "true"]);
 });

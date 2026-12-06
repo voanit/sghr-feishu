@@ -26,6 +26,7 @@ from app.services.feishu_candidate_email import (
     CandidateEmailSend,
 )
 from app.services.feishu_offer_attachment import create_offer_attachment_router
+from app.services.feishu_read_snapshot import read_snapshot
 from app.services.feishu_recruitment import (
     HR_ROLES,
     RecruitmentError,
@@ -266,8 +267,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     (person["name"] for person in people if person["id"] == member_id), "") or member_id}
         return sorted(members.values(), key=lambda person: (person["name"], person["id"]))
 
-    def application_context(application_id: str, open_id: str) -> dict:
-        fields = managed_application(application_id, open_id)
+    def application_context(application_id: str, open_id: str, fields: dict | None = None) -> dict:
+        fields = managed_application(application_id, open_id) if fields is None else fields
         require_tables("岗位库", "面试记录")
         candidate_id = linked_id(fields, "候选人", "候选人")
         position_id = linked_id(fields, "岗位", "岗位库")
@@ -384,9 +385,18 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                 q: str = Query(default="", max_length=100), mailbox_id: str = Query(default="", max_length=100),
                 scope: Literal["mine", "all"] = "mine",
                 category: JobCategory = "",
+                fresh: bool = False,
                 open_id: str = Depends(principal)):
         response.headers["Cache-Control"] = "no-store"
         role = runtime._member(open_id)["招聘角色"]
+        # 成员资格每次实时核验，短快照只复用列表结果；手动刷新和业务写入后立即读取飞书。
+        arguments = {"page": page, "limit": limit, "q": q, "mailbox_id": mailbox_id,
+                     "scope": scope, "category": category, "role": role}
+        return read_snapshot(runtime, open_id, "resumes", arguments,
+                             lambda: load_resumes(page, limit, q, mailbox_id, scope, category, open_id, role), fresh=fresh)
+
+    def load_resumes(page: int, limit: int, q: str, mailbox_id: str, scope: str,
+                     category: str, open_id: str, role: str) -> dict:
         # 所有已启用招聘成员可切换全部简历；默认筛选仍取当前飞书用户关联的全部收件邮箱。
         all_resumes = scope == "all"
         mailboxes = available_mailboxes(open_id, all_resumes=all_resumes)
@@ -562,9 +572,16 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
 
     @router.get("/applications/{application_id}/hr-context")
     def hr_context(response: Response, application_id: str = Path(pattern=_RECORD_ID),
+                   fresh: bool = False,
                    open_id: str = Depends(principal)):
         response.headers["Cache-Control"] = "no-store"
-        context = application_context(application_id, open_id)
+        fields = managed_application(application_id, open_id)
+        # 当前应聘的人员权限与阶段实时读回，快照键绑定原记录，撤权或阶段变化立即失效。
+        return read_snapshot(runtime, open_id, "hr-context", {"id": application_id, "application": fields},
+                             lambda: load_hr_context(application_id, open_id, fields), fresh=fresh)
+
+    def load_hr_context(application_id: str, open_id: str, fields: dict) -> dict:
+        context = application_context(application_id, open_id, fields)
         context.pop("access")
         active = runtime.redis.get(f"{runtime.prefix}:web-interview-create:active:{application_id}")
         pending_schedule = None

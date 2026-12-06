@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { CalendarDays, ExternalLink, ListTodo, RefreshCw, type LucideIcon } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
@@ -75,12 +75,16 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const freshRead = useRef(false);
   const list = useQuery({
     queryKey: [...LIST_KEYS[resource], { scope, q, page, category }],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({ scope, page: String(page), limit: String(PAGE_SIZE) });
       if (q) params.set("q", q);
       if (category) params.set("category", category);
+      // 手动刷新只为本次请求追加强制读取标记。
+      if (freshRead.current) params.set("fresh", "true");
+      freshRead.current = false;
       return fetchJSON<Data>(`${API}/${resource}?${params}`, { signal });
     },
     placeholderData: keepPreviousData,
@@ -105,7 +109,7 @@ function PipelineList<Data extends ListPage<unknown>>({ resource, title, mineLab
     <main className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-6 sm:px-8 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-heading text-2xl font-semibold">{title}</h1>
-        <Button type="button" variant="secondary" disabled={!enabled || list.isFetching} onClick={() => void list.refetch()}>
+        <Button type="button" variant="secondary" disabled={!enabled || list.isFetching} onClick={() => { freshRead.current = true; void list.refetch(); }}>
           <RefreshCw aria-hidden="true" className={`size-4 ${list.isFetching ? "animate-spin" : ""}`} />
           {list.isFetching ? "读取中…" : "刷新列表"}
         </Button>
