@@ -650,7 +650,8 @@ class MailboxService:
                 rows, total = self._daily_resume_counts(report_day)
                 card = self._daily_resume_report_card(report_day, rows, total)
                 uuid = hashlib.sha256(
-                    f"daily-resume-report:{report_day.isoformat()}:{chat_id}".encode()).hexdigest()[:32]
+                    f"daily-resume-report:1830-original-title:{report_day.isoformat()}:{chat_id}".encode()
+                ).hexdigest()[:32]
                 sending = {"state": "sending", "attempts": attempts, "uuid": uuid}
                 if not self.runtime.redis.set(key, json.dumps(sending)):
                     return
@@ -701,7 +702,7 @@ class MailboxService:
                     if time.monotonic() >= self._next_daily_report_check:
                         self._next_daily_report_check = time.monotonic() + 30
                         try:
-                            # 汇总在本轮邮箱采集后执行，晚启动也只统计到当天固定 18:00。
+                            # 汇总在本轮邮箱采集后执行，晚启动也只统计到当天固定 18:30。
                             self._send_daily_resume_report(datetime.now(_SHANGHAI))
                         except Exception:
                             logger.error("每日简历统计本轮未完成，将在下一轮重试")

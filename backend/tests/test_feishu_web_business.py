@@ -408,7 +408,8 @@ def test_daily_report_waits_until_1830_and_counts_original_boss_titles(tmp_path,
     assert len(base.sent) == 1
     chat_id, card, uuid = base.sent[0]
     summary, details = (element["content"] for element in card["body"]["elements"] if "content" in element)
-    assert chat_id == "oc_recruitment" and card["schema"] == "2.0" and len(uuid) == 32
+    assert chat_id == "oc_recruitment" and card["schema"] == "2.0"
+    assert uuid == "df5c90a9bf9ad84cfc0ac4db904c8656"
     assert "共收到</font> **4 份**" in summary
     assert "00:00–18:30" in summary
     assert details.splitlines() == [
