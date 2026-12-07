@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from app.services.feishu_login import FeishuLogin
@@ -112,9 +112,14 @@ def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout(de
     prefix = "/api/feishu-recruitment"
     callback = f"{prefix}/auth/callback"
     service, requests = login(runtime, redirect_uri=f"{origin}:443{callback}", namespace="web")
-    router, _, _ = create_web_auth(service, can_manage_llm=lambda open_id: open_id == "ou_verified")
+    router, _, _, session_principal = create_web_auth(
+        service, can_manage_llm=lambda open_id: open_id == "ou_verified")
     app = FastAPI()
     app.include_router(router, prefix=prefix)
+
+    @app.get("/session-only")
+    def session_only(open_id: str = Depends(session_principal)):
+        return {"open_id": open_id}
 
     with TestClient(app, base_url=origin, follow_redirects=False) as browser:
         me = f"{prefix}/auth/me"
@@ -155,6 +160,8 @@ def test_web_login_binds_callback_to_browser_and_rechecks_member_until_logout(de
         assert browser.get(me).status_code == 200
         runtime.enabled = False
         assert browser.get(me).status_code == 401
+        # 候选人详情只在入口领取会话身份，随后与应聘记录并行实时核验成员权限。
+        assert browser.get("/session-only").json() == {"open_id": "ou_verified"}
         runtime.enabled = True
         assert browser.post(logout, headers={"Origin": origin}).status_code == 204
         assert not any(":session:" in key for key in runtime.redis.values)

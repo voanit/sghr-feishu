@@ -303,7 +303,7 @@ def create_skill_app(runtime, *, login, tables: dict, mailbox_connections: list[
 
     if web_login is not None:
         # 网页和技能共用应用、邮箱清单与采集队列，浏览器使用独立的同源登录会话。
-        auth, web_principal, require_origin = create_web_auth(
+        auth, web_principal, require_origin, web_session_principal = create_web_auth(
             web_login, can_manage_llm=llm.can_manage if llm is not None else None,
         )
         prefix = "/api/feishu-recruitment"
@@ -314,6 +314,7 @@ def create_skill_app(runtime, *, login, tables: dict, mailbox_connections: list[
             notification_chat_id=mailbox_settings.env.get("FEISHU_MAILBOX_NOTIFY_CHAT_ID", "") if mailbox_settings else "",
             notification_default_owner=mailbox_settings.env.get("FEISHU_MAILBOX_DEFAULT_OWNER_OPEN_ID", "") if mailbox_settings else "",
             mailbox_settings=mailbox_settings,
+            session_principal=web_session_principal,
         ), prefix=prefix)
         app.include_router(create_business_router(
             RecruitmentBusiness(runtime, tables=tables), web_principal, require_origin,

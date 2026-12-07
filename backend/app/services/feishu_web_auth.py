@@ -26,7 +26,7 @@ def _return_path(value: str) -> str:
 
 
 def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool] | None = None) -> tuple[
-    APIRouter, Callable[[Request], str], Callable[[Request], None]
+    APIRouter, Callable[[Request], str], Callable[[Request], None], Callable[[Request], str]
 ]:
     """挂载网页入口，并为业务路由提供成员身份及同源校验。"""
     router = APIRouter()
@@ -53,6 +53,13 @@ def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool]
 
     def principal(request: Request) -> str:
         return read_identity(request)["open_id"]
+
+    def session_principal(request: Request) -> str:
+        # 候选人详情把成员表和应聘记录并行实时核权，此处只领取已登录的本人标识。
+        try:
+            return login.session_open_id(request.cookies.get(session_cookie, ""))
+        except RecruitmentError as exc:
+            raise HTTPException(401, "飞书登录已失效或招聘成员未授权") from exc
 
     @router.get("/auth/start")
     def start(next: str = "/") -> RedirectResponse:
@@ -115,4 +122,4 @@ def create_web_auth(login: FeishuLogin, *, can_manage_llm: Callable[[str], bool]
         response.delete_cookie(state_cookie, **cookie_settings)
         return response
 
-    return router, principal, require_origin
+    return router, principal, require_origin, session_principal

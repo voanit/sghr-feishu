@@ -124,12 +124,13 @@ def _attachment_name(attachment: dict, resume: dict) -> str:
 
 def create_web_resume_router(runtime, *, tables, principal, require_origin, connections, pull, job,
                              notification_chat_id: str = "", notification_default_owner: str = "",
-                             mailbox_settings=None) -> APIRouter:
+                             mailbox_settings=None, session_principal=None) -> APIRouter:
     if _TABLES - tables.keys() or any(not tables[name] for name in _TABLES):
         raise RecruitmentError("网站未配置邮箱连接、投递来源、简历版本、候选人或应聘记录表")
 
     router = APIRouter()
     client = runtime.client
+    session_actor = session_principal or principal
 
     def linked_id(fields: dict, name: str, target: str) -> str | None:
         try:
@@ -580,7 +581,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
     @router.get("/applications/{application_id}/hr-context")
     def hr_context(response: Response, application_id: str = Path(pattern=_RECORD_ID),
                    fresh: bool = False,
-                   open_id: str = Depends(principal)):
+                   open_id: str = Depends(session_actor)):
         response.headers["Cache-Control"] = "no-store"
         fields = managed_application(application_id, open_id)
         # 当前应聘的人员权限与阶段实时读回，快照键绑定原记录，撤权或阶段变化立即失效。

@@ -137,13 +137,28 @@ class FeishuLogin:
         claimed = self.redis.getdel(key)
         return json.loads(claimed) if claimed is not None else {"status": "expired"}
 
+    def session_open_id(self, session: str) -> str:
+        """只核对网站会话；业务入口仍须在返回数据前实时核验成员权限。"""
+        raw = self.redis.get(self._key("session", session))
+        if raw is None:
+            raise RecruitmentError("登录已过期，请重新进行飞书登录")
+        identity = json.loads(raw)
+        if (not isinstance(identity, dict) or not isinstance(identity.get("open_id"), str)
+                or not identity["open_id"].startswith("ou_")):
+            raise RecruitmentError("登录凭证无效或已过期")
+        return identity["open_id"]
+
     def session_identity(self, session: str) -> dict[str, str]:
         """实时核对成员状态与角色，账号停用后旧会话也不能访问。"""
         raw = self.redis.get(self._key("session", session))
         if raw is None:
             raise RecruitmentError("登录已过期，请重新进行飞书登录")
         identity = json.loads(raw)
-        member = self.runtime._member(identity["open_id"])
+        if (not isinstance(identity, dict) or not isinstance(identity.get("open_id"), str)
+                or not identity["open_id"].startswith("ou_")):
+            raise RecruitmentError("登录凭证无效或已过期")
+        open_id = identity["open_id"]
+        member = self.runtime._member(open_id)
         return {**identity, "role": member["招聘角色"]}
 
     def authenticate(self, session: str) -> str:
