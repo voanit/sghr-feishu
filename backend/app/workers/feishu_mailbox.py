@@ -363,7 +363,7 @@ class MailboxPoller:
         return owners
 
     def _resume_notification_card(self, source_id: str, owners: list[str]) -> dict:
-        # 卡片保留飞书档案入口，附件按钮直达网站预览，收件箱视图沿用已核对的配置。
+        # 卡片主体优先进入应聘记录办理状态，附件按钮单独打开简历原件。
         source = self.client.get_record(self.table_ids["投递来源"], source_id)["fields"]
         try:
             resume_ids = bitable_links(source.get("关联简历"), target_table_id=self.table_ids["简历版本"])
@@ -393,12 +393,10 @@ class MailboxPoller:
                        if self.website_base_url else inbox_url)
         applications = bitable_links(source.get("关联应聘"), target_table_id=self.table_ids["应聘记录"])
         followup = []
+        card_url = resume_url
         if len(applications) == 1:
             application_id = applications[0]
-            followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "飞书修改状态"},
-                             "type": "default", "width": "fill",
-                             "behaviors": [{"type": "open_url", "default_url":
-                                 f"{self.runtime.base_url}?table={self.table_ids['应聘记录']}&record={application_id}"}]})
+            card_url = f"{self.runtime.base_url}?table={self.table_ids['应聘记录']}&record={application_id}"
             if self.website_base_url:
                 followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "跟进候选人"},
                                  "type": "default", "width": "fill",
@@ -406,7 +404,7 @@ class MailboxPoller:
                                      f"{self.website_base_url}/applications?application_id={application_id}"}]})
         return {
             "schema": "2.0",
-            "card_link": {"url": resume_url},
+            "card_link": {"url": card_url},
             "config": {"width_mode": "compact", "summary": {"content": f"新简历 · {filename}"}},
             "header": {"title": {"tag": "plain_text", "content": "新简历"}, "template": "blue",
                        "icon": {"tag": "standard_icon", "token": "hirelogo_colorful"}},

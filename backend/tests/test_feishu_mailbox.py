@@ -459,14 +459,14 @@ def test_group_notifications_cover_new_uid_sources_and_recheck_current_owners(po
     assert elements[2]["text"]["content"] == "查看简历"
     assert elements[2]["behaviors"][0]["default_url"] == (
         "https://hr.example.com/api/feishu-recruitment/resumes/rec_source_1/preview/0?scope=all")
-    assert card["card_link"]["url"] == "https://example.feishu.cn/base/test?table=tbl_resumes&record=rec_resume"
-    assert elements[3]["text"]["content"] == "飞书修改状态"
-    assert elements[3]["behaviors"][0]["default_url"] == (
+    assert card["card_link"]["url"] == (
         "https://example.feishu.cn/base/test?table=tbl_applications&record=rec_application")
-    assert elements[4]["text"]["content"] == "跟进候选人"
-    assert elements[4]["behaviors"][0]["default_url"] == "https://hr.example.com/applications?application_id=rec_application"
+    assert elements[3]["text"]["content"] == "跟进候选人"
+    assert elements[3]["behaviors"][0]["default_url"] == "https://hr.example.com/applications?application_id=rec_application"
     records["rec_source_1"]["关联应聘"] = []
-    assert len(poller._resume_notification_card("rec_source_1", ["ou_owner"])["body"]["elements"]) == 3
+    fallback = poller._resume_notification_card("rec_source_1", ["ou_owner"])
+    assert len(fallback["body"]["elements"]) == 3
+    assert fallback["card_link"]["url"] == "https://example.feishu.cn/base/test?table=tbl_resumes&record=rec_resume"
     records["rec_source_1"]["关联应聘"] = ["rec_application"]
     poller._queue_resume_notifications([SimpleNamespace(source_record_ids=["rec_source_1"])])
     poller.outbox.drain()
