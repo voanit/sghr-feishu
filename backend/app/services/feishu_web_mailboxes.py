@@ -26,7 +26,6 @@ from app.integrations.email.imap_collector import test_connection
 from app.integrations.email.smtp_sender import SMTPConfig
 from app.integrations.email.smtp_sender import test_connection as test_smtp_connection
 from app.integrations.feishu import FeishuError
-from app.integrations.feishu.client import bitable_links
 from app.services.feishu_recruitment import _plain, mailbox_scope, person_ids
 
 logger = logging.getLogger(__name__)
@@ -38,7 +37,7 @@ _SMTP_FIELDS = ("SMTP主机", "SMTP端口", "SMTP加密方式", "SMTP登录账�
 _SMTP_ENCRYPTION = {"隐式TLS": "ssl", "ssl": "ssl", "STARTTLS": "starttls", "starttls": "starttls"}
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _DAILY_REPORT_HOUR = 18
-_POSITION_CATEGORY_ORDER = {"教研": 0, "区域运营": 1, "伴学师": 2, "技术": 3}
+_DAILY_REPORT_MINUTE = 30
 
 
 class MailboxSettings(BaseModel):
@@ -563,68 +562,25 @@ class MailboxService:
         self._fingerprint = fingerprints
 
     def _daily_report_key(self, report_day: date) -> str:
-        return f"{self.runtime.prefix}:daily-resume-report:{report_day.isoformat()}"
+        return f"{self.runtime.prefix}:daily-resume-report:1830-original-title:{report_day.isoformat()}"
 
     def _daily_resume_counts(self, report_day: date) -> tuple[list[tuple[str, int]], int]:
         start = datetime.combine(report_day, datetime_time.min, tzinfo=_SHANGHAI)
-        cutoff = datetime.combine(report_day, datetime_time(_DAILY_REPORT_HOUR), tzinfo=_SHANGHAI)
+        cutoff = datetime.combine(
+            report_day, datetime_time(_DAILY_REPORT_HOUR, _DAILY_REPORT_MINUTE), tzinfo=_SHANGHAI)
         start_millis, cutoff_millis = int(start.timestamp() * 1000), int(cutoff.timestamp() * 1000)
-
-        position_rows = self.runtime.client.search_records(
-            self.tables["岗位库"], field_names=["标准名称", "岗位类别", "状态", "核实状态", "归并目标"])
-        positions = {}
-        for row in position_rows:
-            fields = row["fields"]
-            try:
-                merged = bitable_links(fields.get("归并目标"), target_table_id=self.tables["岗位库"])
-            except ValueError:
-                merged = ["invalid"]
-            title = _plain(fields.get("标准名称")).strip()
-            if (fields.get("状态") == "启用" and fields.get("核实状态") == "已核实"
-                    and not merged and title):
-                positions[row["record_id"]] = (title, _plain(fields.get("岗位类别")).strip())
-
         source_rows = self.runtime.client.search_records(
-            self.tables["投递来源"], field_names=["接收时间", "关联应聘"])
-        sources = []
-        application_ids = []
+            self.tables["投递来源"], field_names=["接收时间", "原始职位名"])
+        counts = {}
         for row in source_rows:
             fields = row["fields"]
             received_at = fields.get("接收时间")
             if type(received_at) is not int or not start_millis <= received_at <= cutoff_millis:
                 continue
-            try:
-                linked = bitable_links(fields.get("关联应聘"), target_table_id=self.tables["应聘记录"])
-            except ValueError:
-                linked = []
-            application_id = linked[0] if len(linked) == 1 else None
-            sources.append(application_id)
-            if application_id:
-                application_ids.append(application_id)
-
-        applications = {
-            row["record_id"]: row["fields"]
-            for row in self.runtime.client.get_records(self.tables["应聘记录"], application_ids)
-        } if application_ids else {}
-        counts = {title: 0 for title, _category in positions.values()}
-        pending = 0
-        for application_id in sources:
-            application = applications.get(application_id) if application_id else None
-            try:
-                linked = bitable_links(application.get("岗位"), target_table_id=self.tables["岗位库"]) if application else []
-            except ValueError:
-                linked = []
-            position = positions.get(linked[0]) if len(linked) == 1 else None
-            if position is None:
-                pending += 1
-                continue
-            counts[position[0]] += 1
-
-        categories = {title: category for title, category in positions.values()}
-        rows = sorted(counts.items(), key=lambda item: (
-            _POSITION_CATEGORY_ORDER.get(categories[item[0]], len(_POSITION_CATEGORY_ORDER)), item[0]))
-        rows.append(("待确认岗位", pending))
-        return rows, len(sources)
+            # 原始职位名由 BOSS 附件文件名【】内容解析而来，日报不再经过标准岗位归并。
+            title = _plain(fields.get("原始职位名")).strip() or "岗位名称缺失"
+            counts[title] = counts.get(title, 0) + 1
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0])), sum(counts.values())
 
     def _daily_resume_report_card(self, report_day: date, rows: list[tuple[str, int]], total: int) -> dict:
         inbox_view = next((view for view in self.daily_views
@@ -632,7 +588,7 @@ class MailboxService:
         inbox_url = f"{self.runtime.base_url}?table={self.tables['投递来源']}"
         if inbox_view:
             inbox_url += f"&view={inbox_view['view_id']}"
-        details = "\n".join(f"{title}　**{count} 份**" for title, count in rows)
+        details = "\n".join(f"{title}　**{count} 份**" for title, count in rows) or "今日没有新简历"
         return {
             "schema": "2.0",
             "card_link": {"url": inbox_url},
@@ -646,7 +602,8 @@ class MailboxService:
                 "direction": "vertical", "padding": "12px 12px 20px 12px", "vertical_spacing": "8px",
                 "elements": [
                     {"tag": "markdown", "content": (
-                        f"<font color='grey'>统计时段</font> 00:00–{_DAILY_REPORT_HOUR}:00\n"
+                        f"<font color='grey'>统计时段</font> 00:00–{_DAILY_REPORT_HOUR}:"
+                        f"{_DAILY_REPORT_MINUTE:02d}\n"
                         f"<font color='grey'>共收到</font> **{total} 份**")},
                     {"tag": "hr"},
                     {"tag": "markdown", "content": details},
@@ -661,7 +618,7 @@ class MailboxService:
         if not chat_id:
             return
         now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
-        if now.hour < _DAILY_REPORT_HOUR:
+        if (now.hour, now.minute) < (_DAILY_REPORT_HOUR, _DAILY_REPORT_MINUTE):
             return
         report_day = now.date()
         key = self._daily_report_key(report_day)

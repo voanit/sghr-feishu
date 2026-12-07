@@ -381,15 +381,7 @@ def daily_report_service(tmp_path, monkeypatch):
     _client, base, service, _calls = mailbox_site(tmp_path, monkeypatch)
     base.records.update({
         "tbl_sources": {},
-        "tbl_applications": {},
-        "tbl_jobs": {
-            "rec_ai": {"标准名称": "AI全栈研发", "岗位类别": "技术", "状态": "启用", "核实状态": "已核实"},
-            "rec_english": {"标准名称": "教研-英语", "岗位类别": "教研", "状态": "启用", "核实状态": "已核实"},
-            "rec_old": {"标准名称": "旧岗位", "岗位类别": "技术", "状态": "归并", "核实状态": "已核实",
-                        "归并目标": ["rec_ai"]},
-        },
     })
-    service.tables.update({"应聘记录": "tbl_applications", "岗位库": "tbl_jobs"})
     service.env.update({"FEISHU_MAILBOX_NOTIFY_ENABLED": "1", "FEISHU_MAILBOX_NOTIFY_CHAT_ID": "oc_recruitment"})
     return base, service
 
@@ -398,33 +390,32 @@ def received_at(hour: int, minute: int = 0, second: int = 0, *, day: int = 7) ->
     return int(datetime(2026, 12, day, hour, minute, second, tzinfo=_SHANGHAI).timestamp() * 1000)
 
 
-def test_daily_report_waits_until_1800_and_counts_each_source_once(tmp_path, monkeypatch):
+def test_daily_report_waits_until_1830_and_counts_original_boss_titles(tmp_path, monkeypatch):
     base, service = daily_report_service(tmp_path, monkeypatch)
-    base.records["tbl_applications"].update({
-        "rec_app_ai": {"岗位": ["rec_ai"]},
-        "rec_app_old": {"岗位": ["rec_old"]},
-    })
     base.records["tbl_sources"].update({
-        "rec_ai": {"接收时间": received_at(9), "关联应聘": ["rec_app_ai"]},
-        "rec_at_cutoff": {"接收时间": received_at(18), "关联应聘": ["rec_app_ai"]},
-        "rec_unassigned": {"接收时间": received_at(12), "关联应聘": []},
-        "rec_old_job": {"接收时间": received_at(16), "关联应聘": ["rec_app_old"]},
-        "rec_after_cutoff": {"接收时间": received_at(18, 0, 1), "关联应聘": ["rec_app_ai"]},
-        "rec_previous_day": {"接收时间": received_at(23, day=6), "关联应聘": ["rec_app_ai"]},
+        "rec_ai_1": {"接收时间": received_at(9), "原始职位名": "AI全栈工程师"},
+        "rec_ai_2": {"接收时间": received_at(18, 30), "原始职位名": "AI全栈工程师"},
+        "rec_finance": {"接收时间": received_at(12), "原始职位名": "财务运营专员(资金方向，秋招岗)"},
+        "rec_missing": {"接收时间": received_at(16), "原始职位名": ""},
+        "rec_after_cutoff": {"接收时间": received_at(18, 30, 1), "原始职位名": "AI全栈工程师"},
+        "rec_previous_day": {"接收时间": received_at(23, day=6), "原始职位名": "AI全栈工程师"},
     })
 
-    service._send_daily_resume_report(datetime(2026, 12, 7, 17, 59, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 29, tzinfo=_SHANGHAI))
     assert base.sent == []
 
-    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 0, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 30, tzinfo=_SHANGHAI))
     assert len(base.sent) == 1
     chat_id, card, uuid = base.sent[0]
     summary, details = (element["content"] for element in card["body"]["elements"] if "content" in element)
     assert chat_id == "oc_recruitment" and card["schema"] == "2.0" and len(uuid) == 32
     assert "共收到</font> **4 份**" in summary
-    assert "AI全栈研发　**2 份**" in details
-    assert "教研-英语　**0 份**" in details
-    assert "待确认岗位　**2 份**" in details
+    assert "00:00–18:30" in summary
+    assert details.splitlines() == [
+        "AI全栈工程师　**2 份**",
+        "岗位名称缺失　**1 份**",
+        "财务运营专员(资金方向，秋招岗)　**1 份**",
+    ]
 
 
 def test_daily_report_sends_zero_report_and_never_repeats_after_restart(tmp_path, monkeypatch):
@@ -441,15 +432,14 @@ def test_daily_report_sends_zero_report_and_never_repeats_after_restart(tmp_path
     summary, details = (element["content"] for element in base.sent[0][1]["body"]["elements"]
                         if "content" in element)
     assert "共收到</font> **0 份**" in summary
-    assert "AI全栈研发　**0 份**" in details and "教研-英语　**0 份**" in details
-    assert "待确认岗位　**0 份**" in details
+    assert details == "今日没有新简历"
     state = json.loads(service.runtime.redis.get(service._daily_report_key(now.date())))
     assert state["state"] == "sent" and state["message_id"] == "om_1"
 
 
 def test_daily_report_does_not_resend_an_interrupted_sending_state(tmp_path, monkeypatch):
     base, service = daily_report_service(tmp_path, monkeypatch)
-    now = datetime(2026, 12, 7, 18, 5, tzinfo=_SHANGHAI)
+    now = datetime(2026, 12, 7, 18, 35, tzinfo=_SHANGHAI)
     service.runtime.redis.set(service._daily_report_key(now.date()), json.dumps({
         "state": "sending", "attempts": 1, "uuid": "stable",
     }))
@@ -462,17 +452,17 @@ def test_daily_report_does_not_resend_an_interrupted_sending_state(tmp_path, mon
 def test_daily_report_retries_confirmed_failure_but_quarantines_unknown_result(tmp_path, monkeypatch):
     base, service = daily_report_service(tmp_path, monkeypatch)
     base.send_failure = FeishuError("temporary", outcome_unknown=False, http_status=503)
-    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 0, tzinfo=_SHANGHAI))
-    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 4, 59, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 30, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 34, 59, tzinfo=_SHANGHAI))
     assert len(base.sent) == 1
 
     base.send_failure = None
-    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 5, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 35, tzinfo=_SHANGHAI))
     assert len(base.sent) == 2
     state = json.loads(service.runtime.redis.get(service._daily_report_key(datetime(2026, 12, 7).date())))
     assert state["state"] == "sent" and state["attempts"] == 2
 
-    next_day = datetime(2026, 12, 8, 18, 0, tzinfo=_SHANGHAI)
+    next_day = datetime(2026, 12, 8, 18, 30, tzinfo=_SHANGHAI)
     base.send_failure = FeishuError("unknown", outcome_unknown=True)
     service._send_daily_resume_report(next_day)
     base.send_failure = None
