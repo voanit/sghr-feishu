@@ -37,9 +37,10 @@ class Base:
         "tbl_templates": {
             "rec_offer": {"模板名称": "入职通知", "用途编码": "offer", "版本": [{"type": "text", "text": "1"}],
                           "发布状态": "迁入待核对", "正文纯文本": "原正文", "正文HTML": "<b>原正文</b>",
-                          "实际发送主题": "主题", "可发送": True},
+                          "实际发送主题": "主题", "允许变量": "[]", "必填变量": "[]", "可发送": True},
             "rec_published": {"模板名称": "发布快照", "用途编码": "offer", "版本": "2", "发布状态": "已发布",
-                              "发布时间": 1, "可发送": True},
+                              "实际发送主题": "发布主题", "正文纯文本": "发布正文", "正文HTML": "<p>发布正文</p>",
+                              "允许变量": "[]", "必填变量": "[]", "发布时间": 1, "可发送": True},
         },
     }
     enum_options = {"状态": ("草稿", "进行中", "暂停"), "用工类型": ("社招",),
@@ -77,8 +78,8 @@ class Base:
             raise FeishuError("网络异常", outcome_unknown=True)
 
     def schema(self, _table, required):
-        return {name: {"property": {"options": [{"name": item} for item in self.enum_options.get(name, ())]}}
-                for name in required}
+        return {name: {"type": kind, "property": {"options": [{"name": item} for item in self.enum_options.get(name, ())]}}
+                for name, kind in required.items()}
 
 
 def site(*, with_applications=True):
@@ -139,7 +140,7 @@ def test_demand_requires_application_table_only_when_visible_demands_exist():
     assert empty.json()["items"] == [] and empty.json()["application_counts"] == {}
 
 
-def test_template_preserves_history_and_disables_sending_after_a_body_edit():
+def test_template_editing_publishes_valid_content_and_versions_live_templates():
     client, base = site()
     assert client.get("/templates", headers={"x-test-actor": "ou_viewer"}).status_code == 403
     reader = {"x-test-actor": "ou_recruiter"}
@@ -148,7 +149,6 @@ def test_template_preserves_history_and_disables_sending_after_a_body_edit():
     assert items["items"][0]["fields"]["正文HTML"] == "<b>原正文</b>"
     assert client.patch("/templates/rec_offer", json={"body": "新正文"}, headers=reader).status_code == 403
     assert client.patch("/templates/rec_offer", json={"body": "新正文", "expected_version": "0"}).status_code == 409
-    assert client.patch("/templates/rec_published", json={"body": "不能覆盖"}).status_code == 409
     assert base.writes == []
 
     saved = client.patch("/templates/rec_offer", json={"body": "新正文", "expected_version": "1"})
@@ -158,8 +158,31 @@ def test_template_preserves_history_and_disables_sending_after_a_body_edit():
     updates = base.writes[-1][2]
     assert updates["正文HTML"] == ""
     assert len(updates["内容SHA256"]) == 64
-    assert client.patch("/templates/rec_published", json={"status": "停用"}).status_code == 200
-    assert client.patch("/templates/rec_published", json={"body": "仍不能覆盖"}).status_code == 409
+
+    published = client.patch("/templates/rec_offer", json={"status": "已发布", "expected_version": "1"})
+    assert published.status_code == 200
+    assert published.json()["fields"]["发布状态"] == "已发布"
+    assert published.json()["fields"]["可发送"] is True
+
+    revised = client.patch("/templates/rec_published", json={
+        "name": "发布快照（新版）", "subject": "新版主题", "body": "新版正文", "expected_version": "2",
+    })
+    assert revised.status_code == 200
+    fields = revised.json()["fields"]
+    assert fields["版本"] == "3" and fields["发布状态"] == "已发布" and fields["可发送"] is True
+    assert fields["模板名称"] == "发布快照（新版）" and fields["实际发送主题"] == "新版主题"
+    assert fields["正文纯文本"] == "新版正文" and fields["正文HTML"] == ""
+    assert len(base.records["tbl_templates"]["rec_published"]["内容SHA256"]) == 64
+
+    before = len(base.writes)
+    invalid = client.patch("/templates/rec_published", json={
+        "subject": "{{unknown}}", "expected_version": "3",
+    })
+    assert invalid.status_code == 422 and "变量" in invalid.json()["detail"]
+    assert client.patch("/templates/rec_published", json={
+        "purpose": "offer_intern", "expected_version": "3",
+    }).status_code == 409
+    assert len(base.writes) == before
 
 
 def mailbox_site(tmp_path, monkeypatch, *, role="招聘管理员"):

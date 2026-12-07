@@ -95,6 +95,29 @@ def _time(value: int) -> str:
         raise HTTPException(422, "飞书面试时间无效，请核对排期") from None
 
 
+def validate_candidate_email_template(fields: dict, *, require_sendable: bool = True) -> dict:
+    """校验网页保存和实际发送共用的模板契约，避免已发布模板保存后才在发件环节失败。"""
+    purpose = _text(fields.get("用途编码"))
+    if purpose not in _KINDS:
+        raise HTTPException(422, "邮件模板用途编码不支持当前面试、Offer 或入职发送流程")
+    if require_sendable and (fields.get("发布状态") != "已发布" or fields.get("可发送") is not True):
+        raise HTTPException(409, "请选择飞书中已发布且可发送的真人面试、Offer 或入职邮件模板")
+    source = {name: _text(fields.get(name)) for name in
+              ("模板名称", "用途编码", "版本", "实际发送主题", "正文纯文本", "正文HTML", "公司名称")}
+    if not source["版本"] or not source["实际发送主题"].strip() or not source["正文纯文本"].strip():
+        raise HTTPException(422, "飞书邮件模板须有版本、主题和纯文本正文")
+    allowed, required = _variables(fields.get("允许变量")), _variables(fields.get("必填变量"))
+    contents = source["实际发送主题"] + source["正文纯文本"] + source["正文HTML"]
+    used = set(_VARIABLE.findall(contents))
+    remaining = _VARIABLE.sub("", contents)
+    if "{{" in remaining or "}}" in remaining:
+        raise HTTPException(422, "飞书邮件模板变量格式无效，请核对双花括号中的变量名")
+    if not used <= allowed or not required <= allowed:
+        raise HTTPException(422, "飞书邮件模板存在未声明的变量，请核对允许变量")
+    source.update(kind=_KINDS[purpose], used=sorted(used), required=sorted(required))
+    return source
+
+
 class CandidateEmails:
     def __init__(self, runtime, *, tables: dict, mailboxes, context: Callable, authorize: Callable,
                  sender: Callable = send_email) -> None:
@@ -124,23 +147,8 @@ class CandidateEmails:
         return self.tables[name]
 
     def _template(self, fields: dict) -> dict:
-        purpose = _text(fields.get("用途编码"))
-        if purpose not in _KINDS or fields.get("发布状态") != "已发布" or fields.get("可发送") is not True:
-            raise HTTPException(409, "请选择飞书中已发布且可发送的真人面试、Offer 或入职邮件模板")
-        source = {name: _text(fields.get(name)) for name in
-                  ("模板名称", "用途编码", "版本", "实际发送主题", "正文纯文本", "正文HTML", "公司名称")}
-        if not source["版本"] or not source["实际发送主题"].strip() or not source["正文纯文本"].strip():
-            raise HTTPException(422, "飞书邮件模板须有版本、主题和纯文本正文")
-        allowed, required = _variables(fields.get("允许变量")), _variables(fields.get("必填变量"))
-        contents = source["实际发送主题"] + source["正文纯文本"] + source["正文HTML"]
-        used = set(_VARIABLE.findall(contents))
-        remaining = _VARIABLE.sub("", contents)
-        if "{{" in remaining or "}}" in remaining:
-            raise HTTPException(422, "飞书邮件模板变量格式无效，请核对双花括号中的变量名")
-        if not used <= allowed or not required <= allowed:
-            raise HTTPException(422, "飞书邮件模板存在未声明的变量，请核对允许变量")
-        source.update(kind=_KINDS[purpose], used=sorted(used), required=sorted(required),
-                      attachments=self._attachment_metadata(fields.get("通用附件")))
+        source = validate_candidate_email_template(fields)
+        source["attachments"] = self._attachment_metadata(fields.get("通用附件"))
         return source
 
     @staticmethod

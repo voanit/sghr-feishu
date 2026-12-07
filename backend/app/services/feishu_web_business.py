@@ -10,6 +10,7 @@ from redis.exceptions import LockError
 
 from app.integrations.feishu import FeishuError
 from app.integrations.feishu.client import bitable_links
+from app.services.feishu_candidate_email import validate_candidate_email_template
 from app.services.feishu_recruitment import HR_ROLES, _condition, _plain, person_ids
 
 _EDIT_ROLES = {"招聘管理员", "招聘负责人"}
@@ -209,11 +210,12 @@ class RecruitmentBusiness:
                        if not _matches(fields, {name: value}, _TEMPLATE_TYPES)}
             if not changes:
                 return changes
-            identity_fields = set(changes) - {"发布状态"}
-            # 发布人和发布时间保留已发布版本的历史标识，停用也不能覆盖历史内容。
-            published = fields.get("发布状态") == "已发布" or fields.get("发布时间") or person_ids(fields.get("发布人"))
-            if published and (identity_fields or changes.get("发布状态") != "停用"):
-                raise HTTPException(409, "已发布版本只能停用，请在飞书创建新版本后修改")
+            if "用途编码" in changes:
+                raise HTTPException(409, "模板用途编码关联发送流程，不能在网站中修改")
+            published = fields.get("发布状态") == "已发布"
+            content_fields = set(changes) & {"模板名称", "实际发送主题", "正文纯文本"}
+            if published and "版本" in changes:
+                raise HTTPException(409, "已发布模板保存内容时由系统自动递增版本")
             if "正文纯文本" in changes:
                 changes["正文HTML"] = ""
             if changes.keys() & {"实际发送主题", "正文纯文本", "正文HTML"}:
@@ -221,11 +223,23 @@ class RecruitmentBusiness:
                            for name in ("实际发送主题", "正文纯文本", "正文HTML")]
                 encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
                 changes["内容SHA256"] = hashlib.sha256(encoded.encode()).hexdigest()
-            # 改内容或状态均撤销可发送；重新审核属于正式发送流程。
-            changes["可发送"] = False
+            if published and content_fields:
+                try:
+                    changes["版本"] = str(int(_plain(fields.get("版本"))) + 1)
+                except ValueError:
+                    raise HTTPException(409, "已发布模板版本须为整数，请先在飞书核对") from None
+                changes.update({"发布状态": "已发布", "可发送": True})
+            elif changes.get("发布状态") == "已发布":
+                changes["可发送"] = True
+            else:
+                # 草稿、迁入待核对与停用状态均不能进入候选人发件选择。
+                changes["可发送"] = False
             definitions = self.runtime._schema(table, {name: _TEMPLATE_TYPES[name] for name in changes})
             if "发布状态" in changes and changes["发布状态"] not in _option_names(definitions, "发布状态"):
                 raise HTTPException(422, "发布状态不在飞书当前选项中")
+            candidate = {**fields, **changes}
+            if changes.get("发布状态") == "已发布" or published and content_fields:
+                validate_candidate_email_template(candidate, require_sendable=False)
             return changes
 
         return self._patch(open_id, table, record_id, prepare, _TEMPLATE_TYPES, _TEMPLATE_FIELDS)

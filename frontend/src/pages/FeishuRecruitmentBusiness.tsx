@@ -321,7 +321,10 @@ export function FeishuOfferTemplates() {
         <TemplateEditor key={editing.record_id} row={editing} statuses={data.options.发布状态} canEdit={data.can_edit}
           onClose={() => setEditing(null)} onSaved={(updated) => {
             setEditing(null);
-            setNotice(updated.fields.可发送 === false ? "邮件模板已保存，当前不可发送。" : "邮件模板已保存。");
+            const version = cellText(updated.fields.版本);
+            setNotice(updated.fields.可发送 === false
+              ? "邮件模板已保存，当前不可发送。"
+              : `邮件模板已保存${version ? `为版本 ${version}` : ""}，可用于发送。`);
           }} />
       )}
     </main>
@@ -347,7 +350,7 @@ function TemplateEditor({ row, statuses, canEdit, onClose, onSaved }: {
   const [form, setForm] = useState(original);
   const html = cellText(row.fields.正文HTML);
   const published = original.status === "已发布";
-  const canEditContent = canEdit && !published;
+  const canEditContent = canEdit;
   const availableStatuses = published ? statuses.filter((status) => status === "已发布" || status === "停用") : statuses;
   type Patch = Partial<typeof original> & { expected_version?: string };
   const patch: Patch = {};
@@ -376,7 +379,7 @@ function TemplateEditor({ row, statuses, canEdit, onClose, onSaved }: {
 
   return (
     <Modal open title={canEdit ? "编辑邮件模板" : "查看邮件模板"} width={680}
-      description={canEdit && published ? "已发布版本保留原内容，可在这里停用。" : undefined}
+      description={canEdit && published ? "修改后系统自动递增版本号，保存内容仍保持已发布并可发送。" : undefined}
       onClose={() => { if (!save.isPending) onClose(); }} footer={(
         <>
           <Button type="button" variant="secondary" disabled={save.isPending} onClick={onClose}>{canEdit ? "取消" : "关闭"}</Button>
@@ -391,15 +394,15 @@ function TemplateEditor({ row, statuses, canEdit, onClose, onSaved }: {
         <fieldset disabled={save.isPending} className="space-y-3">
           <Input label="模板名称" name="feishu-template-name" value={form.name} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, name: event.target.value })} />
           <div className="grid gap-3 sm:grid-cols-3">
-            <Input label="用途编码" name="feishu-template-purpose" value={form.purpose} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, purpose: event.target.value })} />
-            <Input label="版本" name="feishu-template-version" value={form.version} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, version: event.target.value })} />
+            <Input label="用途编码" name="feishu-template-purpose" value={form.purpose} readOnly />
+            <Input label="版本" name="feishu-template-version" value={form.version} readOnly />
             {canEdit ? <EnumField name="发布状态" value={form.status} options={availableStatuses} onChange={(status) => setForm({ ...form, status })} />
               : <Input label="发布状态" name="feishu-template-status" value={form.status} readOnly />}
           </div>
           <Input label="实际发送主题" name="feishu-template-subject" value={form.subject} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, subject: event.target.value })} />
-          <label className="flex flex-col gap-1.5 text-sm">
+          <label htmlFor="feishu-template-body" className="flex flex-col gap-1.5 text-sm">
             纯文本正文
-            <textarea className={`${FIELD_STYLE} min-h-48 font-mono`} value={form.body} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, body: event.target.value })} />
+            <textarea id="feishu-template-body" name="feishu-template-body" aria-label="纯文本正文" className={`${FIELD_STYLE} min-h-48 font-mono`} value={form.body} readOnly={!canEditContent} onChange={(event) => setForm({ ...form, body: event.target.value })} />
           </label>
         </fieldset>
         {html && (
@@ -409,7 +412,8 @@ function TemplateEditor({ row, statuses, canEdit, onClose, onSaved }: {
           </details>
         )}
         {canEdit && changed && <p role="status" className="rounded-lg bg-[var(--color-warning-soft)] px-3 py-2 text-sm text-[var(--color-warning-text)]">
-          保存后模板将标记为不可发送。{html && form.body !== original.body && "修改纯文本正文会清空原 HTML 正文。"}
+          {published ? "保存后版本号将自动递增，并继续用于发送。" : "草稿保存后须选择已发布才能用于发送。"}
+          {html && form.body !== original.body && " 修改纯文本正文会清空原 HTML 正文。"}
         </p>}
         {cellText(row.fields.允许变量) && <p className="whitespace-pre-wrap text-xs text-[var(--color-text-secondary)]">允许变量：{cellText(row.fields.允许变量)}</p>}
         {cellText(row.fields.必填变量) && <p className="whitespace-pre-wrap text-xs text-[var(--color-text-secondary)]">必填变量：{cellText(row.fields.必填变量)}</p>}
