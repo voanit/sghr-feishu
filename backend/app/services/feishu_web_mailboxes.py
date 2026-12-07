@@ -9,10 +9,12 @@ import re
 import secrets
 import threading
 import time
-from datetime import date
+from datetime import date, datetime
+from datetime import time as datetime_time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -24,6 +26,7 @@ from app.integrations.email.imap_collector import test_connection
 from app.integrations.email.smtp_sender import SMTPConfig
 from app.integrations.email.smtp_sender import test_connection as test_smtp_connection
 from app.integrations.feishu import FeishuError
+from app.integrations.feishu.client import bitable_links
 from app.services.feishu_recruitment import _plain, mailbox_scope, person_ids
 
 logger = logging.getLogger(__name__)
@@ -33,6 +36,9 @@ _FIELDS = ["邮箱地址", "用途", "飞书所有人", "默认分配负责人",
            "IMAP授权码密文", "拉取间隔秒数"]
 _SMTP_FIELDS = ("SMTP主机", "SMTP端口", "SMTP加密方式", "SMTP登录账号", "发件名称", "SMTP授权码密文")
 _SMTP_ENCRYPTION = {"隐式TLS": "ssl", "ssl": "ssl", "STARTTLS": "starttls", "starttls": "starttls"}
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+_DAILY_REPORT_HOUR = 18
+_POSITION_CATEGORY_ORDER = {"教研": 0, "区域运营": 1, "伴学师": 2, "技术": 3}
 
 
 class MailboxSettings(BaseModel):
@@ -84,6 +90,7 @@ class MailboxService:
         self._fingerprint = {}
         self._heartbeat_thread = None
         self._next_cloud_refresh = 0.0
+        self._next_daily_report_check = 0.0
 
     def _load(self, connection_id: str) -> dict:
         if re.fullmatch(r"rec[A-Za-z0-9_-]{1,100}", connection_id) is None:
@@ -555,6 +562,163 @@ class MailboxService:
             self._scheduler = None
         self._fingerprint = fingerprints
 
+    def _daily_report_key(self, report_day: date) -> str:
+        return f"{self.runtime.prefix}:daily-resume-report:{report_day.isoformat()}"
+
+    def _daily_resume_counts(self, report_day: date) -> tuple[list[tuple[str, int]], int]:
+        start = datetime.combine(report_day, datetime_time.min, tzinfo=_SHANGHAI)
+        cutoff = datetime.combine(report_day, datetime_time(_DAILY_REPORT_HOUR), tzinfo=_SHANGHAI)
+        start_millis, cutoff_millis = int(start.timestamp() * 1000), int(cutoff.timestamp() * 1000)
+
+        position_rows = self.runtime.client.search_records(
+            self.tables["岗位库"], field_names=["标准名称", "岗位类别", "状态", "核实状态", "归并目标"])
+        positions = {}
+        for row in position_rows:
+            fields = row["fields"]
+            try:
+                merged = bitable_links(fields.get("归并目标"), target_table_id=self.tables["岗位库"])
+            except ValueError:
+                merged = ["invalid"]
+            title = _plain(fields.get("标准名称")).strip()
+            if (fields.get("状态") == "启用" and fields.get("核实状态") == "已核实"
+                    and not merged and title):
+                positions[row["record_id"]] = (title, _plain(fields.get("岗位类别")).strip())
+
+        source_rows = self.runtime.client.search_records(
+            self.tables["投递来源"], field_names=["接收时间", "关联应聘"])
+        sources = []
+        application_ids = []
+        for row in source_rows:
+            fields = row["fields"]
+            received_at = fields.get("接收时间")
+            if type(received_at) is not int or not start_millis <= received_at <= cutoff_millis:
+                continue
+            try:
+                linked = bitable_links(fields.get("关联应聘"), target_table_id=self.tables["应聘记录"])
+            except ValueError:
+                linked = []
+            application_id = linked[0] if len(linked) == 1 else None
+            sources.append(application_id)
+            if application_id:
+                application_ids.append(application_id)
+
+        applications = {
+            row["record_id"]: row["fields"]
+            for row in self.runtime.client.get_records(self.tables["应聘记录"], application_ids)
+        } if application_ids else {}
+        counts = {title: 0 for title, _category in positions.values()}
+        pending = 0
+        for application_id in sources:
+            application = applications.get(application_id) if application_id else None
+            try:
+                linked = bitable_links(application.get("岗位"), target_table_id=self.tables["岗位库"]) if application else []
+            except ValueError:
+                linked = []
+            position = positions.get(linked[0]) if len(linked) == 1 else None
+            if position is None:
+                pending += 1
+                continue
+            counts[position[0]] += 1
+
+        categories = {title: category for title, category in positions.values()}
+        rows = sorted(counts.items(), key=lambda item: (
+            _POSITION_CATEGORY_ORDER.get(categories[item[0]], len(_POSITION_CATEGORY_ORDER)), item[0]))
+        rows.append(("待确认岗位", pending))
+        return rows, len(sources)
+
+    def _daily_resume_report_card(self, report_day: date, rows: list[tuple[str, int]], total: int) -> dict:
+        inbox_view = next((view for view in self.daily_views
+                           if view["table_name"] == "投递来源" and view["name"] == "简历收件箱"), None)
+        inbox_url = f"{self.runtime.base_url}?table={self.tables['投递来源']}"
+        if inbox_view:
+            inbox_url += f"&view={inbox_view['view_id']}"
+        details = "\n".join(f"{title}　**{count} 份**" for title, count in rows)
+        return {
+            "schema": "2.0",
+            "card_link": {"url": inbox_url},
+            "config": {"width_mode": "compact", "summary": {"content": f"今日简历统计 · {total} 份"}},
+            "header": {
+                "title": {"tag": "plain_text", "content": f"今日简历统计｜{report_day.month}月{report_day.day}日"},
+                "template": "blue",
+                "icon": {"tag": "standard_icon", "token": "hirelogo_colorful"},
+            },
+            "body": {
+                "direction": "vertical", "padding": "12px 12px 20px 12px", "vertical_spacing": "8px",
+                "elements": [
+                    {"tag": "markdown", "content": (
+                        f"<font color='grey'>统计时段</font> 00:00–{_DAILY_REPORT_HOUR}:00\n"
+                        f"<font color='grey'>共收到</font> **{total} 份**")},
+                    {"tag": "hr"},
+                    {"tag": "markdown", "content": details},
+                ],
+            },
+        }
+
+    def _send_daily_resume_report(self, now: datetime) -> None:
+        if self.env.get("FEISHU_MAILBOX_NOTIFY_ENABLED", "0") != "1":
+            return
+        chat_id = self.env.get("FEISHU_MAILBOX_NOTIFY_CHAT_ID", "").strip()
+        if not chat_id:
+            return
+        now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
+        if now.hour < _DAILY_REPORT_HOUR:
+            return
+        report_day = now.date()
+        key = self._daily_report_key(report_day)
+        try:
+            with self.runtime.redis.lock(f"{key}:lock", timeout=120, blocking_timeout=0):
+                raw = self.runtime.redis.get(key)
+                state = None
+                if raw is not None:
+                    try:
+                        state = json.loads(raw)
+                    except (TypeError, ValueError):
+                        state = None
+                    if not isinstance(state, dict) or state.get("state") not in {
+                            "sending", "sent", "unknown", "failed"}:
+                        # 防重凭证损坏时无法证明消息未发送，按未知结果隔离。
+                        self.runtime.redis.set(key, json.dumps({"state": "unknown"}))
+                        return
+                    if state["state"] == "sending":
+                        self.runtime.redis.set(key, json.dumps({**state, "state": "unknown"}))
+                        return
+                    if state["state"] in {"sent", "unknown"}:
+                        return
+                    attempts = state.get("attempts")
+                    retry_at = state.get("retry_at", 0)
+                    if (type(attempts) is not int or attempts < 1 or attempts >= 3
+                            or type(retry_at) is not int or retry_at > int(now.timestamp())):
+                        return
+                attempts = (state["attempts"] if state else 0) + 1
+                rows, total = self._daily_resume_counts(report_day)
+                card = self._daily_resume_report_card(report_day, rows, total)
+                uuid = hashlib.sha256(
+                    f"daily-resume-report:{report_day.isoformat()}:{chat_id}".encode()).hexdigest()[:32]
+                sending = {"state": "sending", "attempts": attempts, "uuid": uuid}
+                if not self.runtime.redis.set(key, json.dumps(sending)):
+                    return
+                try:
+                    result = self.runtime.client.send_group_card_message(chat_id, card, uuid)
+                except FeishuError as exc:
+                    failed = {**sending, "state": "unknown" if exc.outcome_unknown else "failed"}
+                    if not exc.outcome_unknown and attempts < 3:
+                        failed["retry_at"] = int(now.timestamp()) + 300
+                    if type(exc.code) is int:
+                        failed["code"] = exc.code
+                    if type(exc.http_status) is int:
+                        failed["http_status"] = exc.http_status
+                    self.runtime.redis.set(key, json.dumps(failed))
+                    return
+                except Exception:
+                    # 已进入外部发送调用后发生异常，结果不可证明，禁止自动重发。
+                    self.runtime.redis.set(key, json.dumps({**sending, "state": "unknown"}))
+                    logger.exception("每日简历统计发送结果未知，已停止自动重发")
+                    return
+                self.runtime.redis.set(key, json.dumps({**sending, "state": "sent",
+                                                        "message_id": result["message_id"]}))
+        except LockError:
+            return
+
     def start(self) -> None:
         def heartbeat():
             while not self._heartbeat_stop.wait(15):
@@ -577,6 +741,13 @@ class MailboxService:
                             self._scheduler.tick()
                     except Exception:
                         logger.error("邮箱采集本轮未确认完成，已保留增量游标与入库凭证")
+                    if time.monotonic() >= self._next_daily_report_check:
+                        self._next_daily_report_check = time.monotonic() + 30
+                        try:
+                            # 汇总在本轮邮箱采集后执行，晚启动也只统计到当天固定 18:00。
+                            self._send_daily_resume_report(datetime.now(_SHANGHAI))
+                        except Exception:
+                            logger.error("每日简历统计本轮未完成，将在下一轮重试")
                     self._stop.wait(5)
             finally:
                 self._heartbeat_stop.set()

@@ -1,7 +1,10 @@
 """用内存模拟飞书 Search、GET 和部分更新。"""
+import json
 from contextlib import nullcontext
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from cryptography.fernet import Fernet
@@ -45,6 +48,8 @@ class Base:
     def __init__(self):
         self.records = deepcopy(self.rows)
         self.writes = []
+        self.sent = []
+        self.send_failure = None
         self.write_response_lost = False
         self.record_override = None
 
@@ -54,6 +59,16 @@ class Base:
 
     def get_record(self, table, key):
         return {"record_id": self.record_override or key, "fields": deepcopy(self.records[table][key])}
+
+    def get_records(self, table, record_ids):
+        return [{"record_id": key, "fields": deepcopy(self.records[table][key])}
+                for key in dict.fromkeys(record_ids) if key in self.records[table]]
+
+    def send_group_card_message(self, chat_id, card, uuid):
+        self.sent.append((chat_id, deepcopy(card), uuid))
+        if self.send_failure:
+            raise self.send_failure
+        return {"message_id": f"om_{len(self.sent)}"}
 
     def update_record(self, table, key, fields):
         self.writes.append((table, key, fields))
@@ -357,3 +372,111 @@ def test_smtp_connection_failure_returns_fixed_message_without_server_response(t
     result = client.post(url + "/test")
     assert result.status_code == 200 and result.json()["ok"] is False
     assert "smtp-test-authorization" not in result.text and "server echoed" not in result.text
+
+
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def daily_report_service(tmp_path, monkeypatch):
+    _client, base, service, _calls = mailbox_site(tmp_path, monkeypatch)
+    base.records.update({
+        "tbl_sources": {},
+        "tbl_applications": {},
+        "tbl_jobs": {
+            "rec_ai": {"标准名称": "AI全栈研发", "岗位类别": "技术", "状态": "启用", "核实状态": "已核实"},
+            "rec_english": {"标准名称": "教研-英语", "岗位类别": "教研", "状态": "启用", "核实状态": "已核实"},
+            "rec_old": {"标准名称": "旧岗位", "岗位类别": "技术", "状态": "归并", "核实状态": "已核实",
+                        "归并目标": ["rec_ai"]},
+        },
+    })
+    service.tables.update({"应聘记录": "tbl_applications", "岗位库": "tbl_jobs"})
+    service.env.update({"FEISHU_MAILBOX_NOTIFY_ENABLED": "1", "FEISHU_MAILBOX_NOTIFY_CHAT_ID": "oc_recruitment"})
+    return base, service
+
+
+def received_at(hour: int, minute: int = 0, second: int = 0, *, day: int = 7) -> int:
+    return int(datetime(2026, 12, day, hour, minute, second, tzinfo=_SHANGHAI).timestamp() * 1000)
+
+
+def test_daily_report_waits_until_1800_and_counts_each_source_once(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    base.records["tbl_applications"].update({
+        "rec_app_ai": {"岗位": ["rec_ai"]},
+        "rec_app_old": {"岗位": ["rec_old"]},
+    })
+    base.records["tbl_sources"].update({
+        "rec_ai": {"接收时间": received_at(9), "关联应聘": ["rec_app_ai"]},
+        "rec_at_cutoff": {"接收时间": received_at(18), "关联应聘": ["rec_app_ai"]},
+        "rec_unassigned": {"接收时间": received_at(12), "关联应聘": []},
+        "rec_old_job": {"接收时间": received_at(16), "关联应聘": ["rec_app_old"]},
+        "rec_after_cutoff": {"接收时间": received_at(18, 0, 1), "关联应聘": ["rec_app_ai"]},
+        "rec_previous_day": {"接收时间": received_at(23, day=6), "关联应聘": ["rec_app_ai"]},
+    })
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 17, 59, tzinfo=_SHANGHAI))
+    assert base.sent == []
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 0, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 1
+    chat_id, card, uuid = base.sent[0]
+    summary, details = (element["content"] for element in card["body"]["elements"] if "content" in element)
+    assert chat_id == "oc_recruitment" and card["schema"] == "2.0" and len(uuid) == 32
+    assert "共收到</font> **4 份**" in summary
+    assert "AI全栈研发　**2 份**" in details
+    assert "教研-英语　**0 份**" in details
+    assert "待确认岗位　**2 份**" in details
+
+
+def test_daily_report_sends_zero_report_and_never_repeats_after_restart(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    now = datetime(2026, 12, 7, 20, 0, tzinfo=_SHANGHAI)
+
+    service._send_daily_resume_report(now)
+    service._send_daily_resume_report(now)
+    restarted = MailboxService(service.runtime, tables=service.tables, env=service.env,
+                               worker=service.worker, connections={})
+    restarted._send_daily_resume_report(now)
+
+    assert len(base.sent) == 1
+    summary, details = (element["content"] for element in base.sent[0][1]["body"]["elements"]
+                        if "content" in element)
+    assert "共收到</font> **0 份**" in summary
+    assert "AI全栈研发　**0 份**" in details and "教研-英语　**0 份**" in details
+    assert "待确认岗位　**0 份**" in details
+    state = json.loads(service.runtime.redis.get(service._daily_report_key(now.date())))
+    assert state["state"] == "sent" and state["message_id"] == "om_1"
+
+
+def test_daily_report_does_not_resend_an_interrupted_sending_state(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    now = datetime(2026, 12, 7, 18, 5, tzinfo=_SHANGHAI)
+    service.runtime.redis.set(service._daily_report_key(now.date()), json.dumps({
+        "state": "sending", "attempts": 1, "uuid": "stable",
+    }))
+
+    service._send_daily_resume_report(now)
+
+    assert base.sent == []
+
+
+def test_daily_report_retries_confirmed_failure_but_quarantines_unknown_result(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    base.send_failure = FeishuError("temporary", outcome_unknown=False, http_status=503)
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 0, tzinfo=_SHANGHAI))
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 4, 59, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 1
+
+    base.send_failure = None
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 5, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 2
+    state = json.loads(service.runtime.redis.get(service._daily_report_key(datetime(2026, 12, 7).date())))
+    assert state["state"] == "sent" and state["attempts"] == 2
+
+    next_day = datetime(2026, 12, 8, 18, 0, tzinfo=_SHANGHAI)
+    base.send_failure = FeishuError("unknown", outcome_unknown=True)
+    service._send_daily_resume_report(next_day)
+    base.send_failure = None
+    service._send_daily_resume_report(next_day.replace(hour=20))
+    assert len(base.sent) == 3
+    state = json.loads(service.runtime.redis.get(service._daily_report_key(next_day.date())))
+    assert state["state"] == "unknown"
