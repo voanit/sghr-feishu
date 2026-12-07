@@ -381,8 +381,8 @@ def test_unfiltered_resume_page_only_reads_current_source_relations_and_keeps_pe
     assert [item["source_id"] for item in data["items"]] == ["rec_pending", "rec_source_3"]
     reads = dict(base.batch_reads)
     assert reads["简历版本"] == ["rec_resume_3"] and reads["应聘记录"] == ["rec_app_3"]
-    assert "候选人" not in reads and reads["岗位库"] == ["rec_job"]
-    assert base.searched_tables == ["邮箱连接", "投递来源"]
+    assert "候选人" not in reads and "岗位库" not in reads
+    assert base.searched_tables == ["邮箱连接", "投递来源", "岗位库"]
     assert "长正文" not in response.text and not base.writes
     base.batch_reads.clear()
     searched = client.get("/resumes?q=候选人0&limit=1").json()
@@ -393,8 +393,8 @@ def test_unfiltered_resume_page_only_reads_current_source_relations_and_keeps_pe
 def test_resume_related_table_reads_are_parallel_and_keep_request_context():
     base = hr_base()
     client, _ = site(base)
-    original = base.get_records
-    first = threading.Barrier(2)
+    original_get, original_search = base.get_records, base.search_records
+    first = threading.Barrier(3)
     marker = ContextVar("resume_parallel_request", default="missing")
     observed = []
 
@@ -403,9 +403,15 @@ def test_resume_related_table_reads_are_parallel_and_keep_request_context():
             observed.append(marker.get())
             if table in {"简历版本", "应聘记录"}:
                 first.wait(timeout=3)
-        return original(table, record_ids)
+        return original_get(table, record_ids)
 
-    base.get_records = read
+    def search(table, *args, **kwargs):
+        if table == "岗位库":
+            observed.append(marker.get())
+            first.wait(timeout=3)
+        return original_search(table, *args, **kwargs)
+
+    base.get_records, base.search_records = read, search
 
     @client.app.middleware("http")
     async def request_context(request, call_next):

@@ -436,12 +436,10 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                                    sorted({value for value in application_ids.values() if value}))
             stages_request = (executor.submit(copy_context().run, stage_options)
                               if can_write and any(application_ids.values()) else None)
+            # 岗位库规模小且岗位读取不依赖应聘结果，提前并行可省去列表最后一次串行等待。
+            positions_request = (executor.submit(copy_context().run, standard_positions)
+                                 if tables.get("岗位库") and any(application_ids.values()) else None)
             visible_resumes, applications = resumes_request.result(), applications_request.result()
-            position_ids = ({linked_id(fields, "岗位", "岗位库") for fields in applications.values()}
-                            if tables.get("岗位库") else set())
-            positions_request = (executor.submit(copy_context().run, standard_positions,
-                                                 sorted(value for value in position_ids if value))
-                                 if tables.get("岗位库") else None)
             positions = positions_request.result() if positions_request else {}
             stages = stages_request.result() if stages_request and applications else []
         owned_ids = {box for box, info in mailboxes.items() if open_id in person_ids(info["owners"])}
