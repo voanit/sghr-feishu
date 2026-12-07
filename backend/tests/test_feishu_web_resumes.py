@@ -1010,6 +1010,14 @@ def test_hr_context_snapshot_hits_still_recheck_member_and_application_access():
     assert checks == ["ou_mine"] * 3
 
 
+def test_hr_context_existing_session_returns_unauthorized_after_member_is_disabled():
+    client, _ = site(hr_base())
+    client.app.state.runtime._member = lambda _: (_ for _ in ()).throw(RecruitmentError("成员已停用"))
+    response = client.get("/applications/rec_app/hr-context")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "飞书登录已失效或招聘成员未授权"}
+
+
 def test_hr_context_snapshot_application_changes_and_fresh_read_related_updates():
     client, base = site(hr_base())
     url = "/applications/rec_app/hr-context"

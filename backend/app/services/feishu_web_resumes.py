@@ -243,7 +243,11 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         with ThreadPoolExecutor(max_workers=2) as executor:
             member_request = executor.submit(copy_context().run, runtime._member, open_id)
             application_request = executor.submit(copy_context().run, load, "应聘记录", application_id)
-            role = member_request.result()["招聘角色"]
+            try:
+                role = member_request.result()["招聘角色"]
+            except RecruitmentError:
+                # 网站会话仍存在但成员已停用时，保持通用登录依赖的重新登录语义。
+                raise HTTPException(401, "飞书登录已失效或招聘成员未授权") from None
             fields = application_request.result()
         if not can_manage(fields, open_id, role):
             raise HTTPException(403, "当前成员不能办理该应聘记录")
