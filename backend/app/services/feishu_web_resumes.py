@@ -238,8 +238,12 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                        ("可访问人员", *_APPLICATION_PARTICIPANTS))
 
     def managed_application(application_id: str, open_id: str) -> dict:
-        role = runtime._member(open_id)["招聘角色"]
-        fields = load("应聘记录", application_id)
+        # 成员资格与应聘记录相互独立，仍须两者都读回并通过核权后才读取候选人等业务详情。
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            member_request = executor.submit(copy_context().run, runtime._member, open_id)
+            application_request = executor.submit(copy_context().run, load, "应聘记录", application_id)
+            role = member_request.result()["招聘角色"]
+            fields = application_request.result()
         if not can_manage(fields, open_id, role):
             raise HTTPException(403, "当前成员不能办理该应聘记录")
         return fields
@@ -429,6 +433,8 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             applications_request = executor.submit(copy_context().run, record_fields, "应聘记录",
                                                    [*_APPLICATION, *_APPLICATION_PARTICIPANTS, "岗位"],
                                                    sorted({value for value in application_ids.values() if value}))
+            stages_request = (executor.submit(copy_context().run, stage_options)
+                              if can_write and any(application_ids.values()) else None)
             visible_resumes, applications = resumes_request.result(), applications_request.result()
             position_ids = ({linked_id(fields, "岗位", "岗位库") for fields in applications.values()}
                             if tables.get("岗位库") else set())
@@ -436,6 +442,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                                  sorted(value for value in position_ids if value))
                                  if tables.get("岗位库") else None)
             positions = positions_request.result() if positions_request else {}
+            stages = stages_request.result() if stages_request and applications else []
         owned_ids = {box for box, info in mailboxes.items() if open_id in person_ids(info["owners"])}
         items = []
         for source_id, fields, box in sources:
@@ -484,7 +491,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             })
         items.sort(key=lambda item: (item["received_at"] or 0, item["source_id"]), reverse=True)
         return {**result, **({"items": items, "total": total_sources} if page_sources else _page(items, page, limit)),
-                "stage_options": stage_options() if can_write and applications else []}
+                "stage_options": stages}
 
     @router.get("/applications")
     def applications(response: Response, page: int = Query(default=1, ge=1), limit: int = Query(default=25, ge=1, le=100),
@@ -581,8 +588,6 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                              lambda: load_hr_context(application_id, open_id, fields), fresh=fresh)
 
     def load_hr_context(application_id: str, open_id: str, fields: dict) -> dict:
-        context = application_context(application_id, open_id, fields)
-        context.pop("access")
         active = runtime.redis.get(f"{runtime.prefix}:web-interview-create:active:{application_id}")
         pending_schedule = None
         if active:
@@ -590,11 +595,15 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             receipt = json.loads(saved) if saved else None
             if receipt and receipt.get("open_id") == open_id:
                 pending_schedule = receipt["request"]
+        # 核权已经完成，候选人详情、字段选项和面试官名单可在同一批次读取。
         with ThreadPoolExecutor(max_workers=4) as executor:
+            context_request = executor.submit(copy_context().run, application_context, application_id, open_id, fields)
             stages_request = executor.submit(copy_context().run, stage_options)
             interviewers_request = executor.submit(copy_context().run, enabled_interviewers)
             methods_request = executor.submit(copy_context().run, runtime._schema, tables["面试记录"], {"面试方式": 3})
+            context = context_request.result()
             stages, interviewers, methods = stages_request.result(), interviewers_request.result(), methods_request.result()
+        context.pop("access")
         return {**context, "stage_options": stages, "confirmation_options": _CONFIRMATIONS,
                 "pending_interview_schedule": pending_schedule,
                 "interviewer_options": interviewers,

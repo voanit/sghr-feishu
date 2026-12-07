@@ -549,42 +549,56 @@ def test_hr_context_and_application_stage_authorize_current_participants():
 
 def test_hr_context_parallel_reads_start_after_application_authorization():
     base = hr_base()
-    first, second = threading.Barrier(3), threading.Barrier(3)
+    authorization = threading.Barrier(2)
+    details = threading.Barrier(6)
     original_get, original_search = base.get_record, base.search_records
-    application_read = threading.Event()
+    member_done, application_done = threading.Event(), threading.Event()
     observed = []
 
     def get(table, key):
         if table == "应聘记录":
-            application_read.set()
+            authorization.wait(timeout=3)
+            result = original_get(table, key)
+            application_done.set()
+            return result
         elif table in {"候选人", "岗位库"}:
-            assert application_read.is_set()
+            assert member_done.is_set() and application_done.is_set()
             observed.append(table)
-            first.wait(timeout=3)
+            details.wait(timeout=3)
         return original_get(table, key)
 
     def search(table, *args, **kwargs):
         if table == "面试记录":
-            assert application_read.is_set()
+            assert member_done.is_set() and application_done.is_set()
             observed.append(table)
-            first.wait(timeout=3)
+            details.wait(timeout=3)
         elif table == "招聘成员与权限":
-            second.wait(timeout=3)
+            assert member_done.is_set() and application_done.is_set()
+            observed.append(table)
+            details.wait(timeout=3)
         return original_search(table, *args, **kwargs)
 
     base.get_record, base.search_records = get, search
     client, _ = site(base)
     runtime = client.app.state.runtime
-    original_schema = runtime._schema
+    original_member, original_schema = runtime._member, runtime._schema
+
+    def member(open_id):
+        authorization.wait(timeout=3)
+        result = original_member(open_id)
+        member_done.set()
+        return result
 
     def schema(*args):
-        second.wait(timeout=3)
+        assert member_done.is_set() and application_done.is_set()
+        observed.append("字段定义")
+        details.wait(timeout=3)
         return original_schema(*args)
 
-    runtime._schema = schema
+    runtime._member, runtime._schema = member, schema
 
     assert client.get("/applications/rec_app/hr-context").status_code == 200
-    assert set(observed) == {"候选人", "岗位库", "面试记录"}
+    assert sorted(observed) == sorted(["候选人", "岗位库", "面试记录", "招聘成员与权限", "字段定义", "字段定义"])
 
 
 def test_interview_confirmation_is_independent_and_checks_stage_and_association():

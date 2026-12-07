@@ -228,7 +228,7 @@ export function FeishuApplications() {
                   <td>
                     <div className="flex flex-wrap items-center gap-2">
                       {row.can_manage_actions && (
-                        <Button type="button" variant="secondary" className="shrink-0 px-2.5 py-1 text-xs" disabled={refreshing}
+                        <Button type="button" variant="secondary" className="shrink-0 px-2.5 py-1 text-xs"
                           onClick={() => {
                             setNotice(null);
                             setSelected({ applicationId: row.id, candidateName: row.candidate_name, expectedStage: row.stage });

@@ -393,11 +393,17 @@ class MailboxPoller:
                        if self.website_base_url else inbox_url)
         applications = bitable_links(source.get("关联应聘"), target_table_id=self.table_ids["应聘记录"])
         followup = []
-        if self.website_base_url and len(applications) == 1:
-            followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "跟进候选人"},
+        if len(applications) == 1:
+            application_id = applications[0]
+            followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "飞书修改状态"},
                              "type": "default", "width": "fill",
                              "behaviors": [{"type": "open_url", "default_url":
-                                 f"{self.website_base_url}/applications?application_id={applications[0]}"}]})
+                                 f"{self.runtime.base_url}?table={self.table_ids['应聘记录']}&record={application_id}"}]})
+            if self.website_base_url:
+                followup.append({"tag": "button", "text": {"tag": "plain_text", "content": "跟进候选人"},
+                                 "type": "default", "width": "fill",
+                                 "behaviors": [{"type": "open_url", "default_url":
+                                     f"{self.website_base_url}/applications?application_id={application_id}"}]})
         return {
             "schema": "2.0",
             "card_link": {"url": resume_url},

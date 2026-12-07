@@ -523,7 +523,7 @@ function ResumeRow({ resume, onEdit, onManage, editable, manageable, busy }: {
             )}
             {(editable || manageable) && (
               <div className="mt-2 flex flex-wrap gap-2">
-                {manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onManage(resume)} disabled={busy}>
+                {manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onManage(resume)}>
                   跟进候选人
                 </Button>}
                 {editable && !manageable && <Button type="button" variant="secondary" className="px-2.5 py-1 text-xs" onClick={() => onEdit(resume)} disabled={busy}>
