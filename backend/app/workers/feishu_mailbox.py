@@ -380,17 +380,10 @@ class MailboxPoller:
         if (not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict)
                 or not isinstance(files[0].get("file_token"), str)):
             raise MailboxError("简历通知没有唯一可查看的原始附件")
-        inbox_view = next((view for view in self.schema.get("daily_views", [])
-                           if view["table_name"] == "投递来源" and view["name"] == "简历收件箱"), None)
-        if inbox_view is None:
-            raise MailboxError("简历收件箱视图配置缺失，通知需人工核对")
         mentions = " ".join(f"<at id={owner}></at>" for owner in owners)
         resume_url = f"{self.runtime.base_url}?table={self.table_ids['简历版本']}&record={resume_id}"
-        inbox_url = (f"{self.runtime.base_url}?table={self.table_ids['投递来源']}"
-                     f"&view={inbox_view['view_id']}&record={source_id}")
-        # 查看按钮直达具体附件预览，卡片本身仍可回飞书档案；预览入口逐次核对登录权限。
-        preview_url = (f"{self.website_base_url}/api/feishu-recruitment/resumes/{source_id}/preview/0?scope=all"
-                       if self.website_base_url else inbox_url)
+        # 简历原件只保存在飞书，查看按钮直接打开附件所在的简历版本记录。
+        preview_url = resume_url
         applications = bitable_links(source.get("关联应聘"), target_table_id=self.table_ids["应聘记录"])
         followup = []
         card_url = resume_url

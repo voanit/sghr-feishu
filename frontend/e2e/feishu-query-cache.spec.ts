@@ -47,7 +47,8 @@ test("returning to inbox shows cached resumes immediately and refreshes them in 
         items: [{ source_id: "rec_source", mailbox_id: "rec_mail", mailbox_email: "hr@example.com", owners: [],
           received_at: null, filename: "resume.pdf", candidate_name: current === 1 ? "缓存候选人" : "更新候选人",
           position_title: "研发", position_category: "技术", original_position_title: "", parse_status: "已解析",
-          source_status: "已导入", can_update_stage: false, can_manage_actions: false, attachments: [] }],
+          source_status: "已导入", can_update_stage: false, can_manage_actions: false,
+          attachments: [{ name: "resume.pdf", url: "https://team.feishu.cn/wiki/recruitment?table=tbl_resumes&record=rec_resume" }] }],
         total: 1, mailboxes: [{ id: "rec_mail", email: "hr@example.com", can_pull: false }],
         stage_options: [], can_update_stage: false,
       } });
@@ -61,6 +62,9 @@ test("returning to inbox shows cached resumes immediately and refreshes them in 
   });
   await page.goto("http://localhost/");
   await expect(page.getByText("缓存候选人", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "飞书查看resume.pdf", exact: true })).toHaveAttribute(
+    "href", "https://team.feishu.cn/wiki/recruitment?table=tbl_resumes&record=rec_resume",
+  );
   await page.getByRole("link", { name: "招聘进度", exact: true }).click();
   await expect(page.getByRole("heading", { name: "招聘进度", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "简历收件箱", exact: true }).click();

@@ -9,11 +9,11 @@ from contextvars import copy_context
 from datetime import datetime
 from itertools import islice
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from redis.exceptions import LockError
 
@@ -475,10 +475,10 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                                 (name, filename, position_title, position_category, original_title)):
                 continue
             files = []
-            for index, attachment in enumerate(_attachments(resume_fields)):
+            for attachment in _attachments(resume_fields):
                 attachment_name = _attachment_name(attachment, resume_fields)
                 files.append({"name": attachment_name,
-                              "url": f"/api/feishu-recruitment/resumes/{source_id}/preview/{index}?scope={scope}"})
+                              "url": f"{runtime.base_url}?{urlencode({'table': tables['简历版本'], 'record': resume_ids[source_id]})}"})
             items.append({
                 "source_id": source_id, "mailbox_id": box, "mailbox_email": mailboxes[box]["email"],
                 "owners": mailboxes[box]["owners"],
@@ -814,13 +814,10 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
         attachments = _attachments(resume)
         if index >= len(attachments):
             raise HTTPException(404, "飞书上没有这份简历附件")
-        file = attachments[index]
-        definitions = runtime._schema(tables["简历版本"], {"简历附件": 17})
-        data = client.download_bitable_file(file["file_token"], table_id=tables["简历版本"],
-                                           field_id=definitions["简历附件"]["field_id"], record_id=resume_id)
-        # 原件下载与预览使用同一来源核权，原文件名仅进入 RFC 5987 编码后的响应头。
-        return Response(data, media_type="application/octet-stream", headers={
-            "Content-Disposition": f"attachment; filename=resume; filename*=UTF-8''{quote(_attachment_name(file, resume), safe='')}",
+        _attachment_name(attachments[index], resume)
+        # 兼容旧页面中的下载地址，核权后直接交给飞书打开附件所在记录。
+        target = f"{runtime.base_url}?{urlencode({'table': tables['简历版本'], 'record': resume_id})}"
+        return RedirectResponse(target, status_code=303, headers={
             "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         })

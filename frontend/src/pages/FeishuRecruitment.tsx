@@ -539,10 +539,10 @@ function ResumeRow({ resume, onEdit, onManage, editable, manageable, busy }: {
           <ul className="space-y-1.5">
             {resume.attachments.map((file, index) => (
               <li key={index}>
-                {/* 点击时由服务端交换当前附件的飞书临时直链。 */}
+                {/* 简历原件保存在飞书，直接打开附件所在的简历版本记录。 */}
                 <a className="inline-flex max-w-full items-baseline gap-2 underline-offset-2 hover:underline"
                   href={file.url} target="_blank" rel="noopener noreferrer">
-                  <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">打开附件</span>
+                  <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">飞书查看</span>
                   <span className="min-w-0 wrap-anywhere">{file.name}</span>
                 </a>
               </li>
