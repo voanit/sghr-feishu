@@ -23,6 +23,7 @@ _RESULT_STATUSES = {"updated", "already_done", "needs_review"}
 _REVIEW_REASONS = {
     "analysis_context_changed", "analyzer_evidence_invalid", "analyzer_no_unique_job",
     "analyzer_result_invalid", "analyzer_unavailable", "application_already_assigned",
+    "automatic_job_pending_verification",
     "application_candidate_invalid", "application_changed", "application_number_conflict",
     "filename_missing", "incomplete_relation", "job_context_changed", "job_context_invalid",
     "job_unresolved", "mailbox_owner_changed", "mapping_conflict", "mapping_requires_review",

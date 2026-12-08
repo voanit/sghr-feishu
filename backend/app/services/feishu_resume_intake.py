@@ -30,6 +30,10 @@ _NUMBERS = {"投递来源": "来源编号", "简历版本": "简历编号", "候
             "岗位库": "岗位编号", "渠道岗位映射": "映射编号", "应聘记录": "应聘编号",
             "操作任务与发送记录": "操作编号"}
 _JOB_RETRY_REASON = "岗位分析暂不可用，保留原件等待确认归岗"
+_AUTO_JOB_SOURCE = "邮箱自动归岗-v1"
+_AUTO_JOB_REVIEW = "automatic_job_pending_verification"
+_AUTO_JOB_CATEGORIES = {"教研", "区域运营", "伴学师", "技术"}
+_JOB_BATCH_SUFFIX = r"(?:秋招岗|春招岗|校招岗|社招岗|秋招|春招|校招|社招)$"
 JOB_RETRY_RECEIPT_STRATEGY = "title-v1"
 
 
@@ -138,6 +142,58 @@ def _job_keyword(title: str) -> str:
     )
     keyword = re.sub(r"(开发|研发)工程师$", r"\1", keyword)
     return (keyword or title).casefold()
+
+
+def _job_name_key(title: str) -> str:
+    """标准岗位名只忽略空白和全半角标点，避免把不同职责误归为同名。"""
+    return re.sub(r"\s+", "", title).replace("（", "(").replace("）", ")").casefold()
+
+
+def _specific_job_name(title: str | None) -> str | None:
+    """模型不可用时只规范明确职位，保留方向并剔除招聘批次词。"""
+    value = re.sub(r"\s+", "", title or "").replace("（", "(").replace("）", ")").strip("-_，,、")
+    if not value:
+        return None
+    match = re.fullmatch(r"(?P<base>[^()]+?)(?:\((?P<details>[^()]*)\))?", value)
+    if match is None:
+        return None
+    base = match["base"].removesuffix("岗位").removesuffix("岗").strip("-_，,、")
+    details = match["details"]
+    if details:
+        parts = [part.strip() for part in re.split(r"[，,、/]", details) if part.strip()]
+        directions = [part for part in parts if part.endswith("方向") and len(part) > 2]
+        batch_terms = {"秋招", "秋招岗", "春招", "春招岗", "校招", "校招岗", "社招", "社招岗"}
+        if len(directions) == 1 and all(part == directions[0] or part in batch_terms for part in parts):
+            value = f"{base}-{directions[0]}"
+        elif parts and all(part in batch_terms for part in parts):
+            value = base
+        else:
+            return None
+    else:
+        value = re.sub(_JOB_BATCH_SUFFIX, "", base).strip("-_，,、")
+        direction = re.fullmatch(
+            r"(?P<base>.+(?:工程师|专员|经理|主管|顾问|会计|开发|研发|测试|设计|运营|教师|老师|师|员))"
+            r"(?P<direction>[A-Za-z0-9\u4e00-\u9fff]{1,16}方向)",
+            value,
+        )
+        if direction:
+            value = f"{direction['base']}-{direction['direction']}"
+    if (not 2 <= len(value) <= 64
+            or value in {"教研", "技术", "运营", "研发", "开发", "岗位", "新业务岗位", "待确认岗位"}
+            or ("-" not in value and re.search(
+                r"(?:师|员|工程师|专员|经理|主管|顾问|会计|开发|研发|测试|设计|运营)$", value,
+            ) is None)):
+        return None
+    return value
+
+
+def _fallback_job_name(title: str | None) -> str | None:
+    """无模型时只对明确括号条件或具体方向职位自动建岗。"""
+    normalized = re.sub(r"\s+", "", title or "").replace("（", "(").replace("）", ")")
+    specific = _specific_job_name(title)
+    if "(" in normalized and normalized.endswith(")"):
+        return specific
+    return specific if re.search(r"方向(?:秋招岗|春招岗|校招岗|社招岗|秋招|春招|校招|社招)?$", normalized) else None
 
 
 class FeishuResumeIntake:
@@ -528,20 +584,121 @@ class FeishuResumeIntake:
         candidate = self._create("候选人", f"candidate:{_key(email, phone, digest if not (email or phone) else '')}", fields)[0]
         return self._acl("候选人", candidate)
 
+    @staticmethod
+    def _mapping_rows(rows: Sequence[dict], title: str | None, city: str | None,
+                      mailbox: str, channel: str) -> tuple[list[dict], list[dict]]:
+        matching = [row for row in rows
+                    if _text(row["fields"].get("渠道")) == channel
+                    and _text(row["fields"].get("招聘账号或邮箱范围")) == mailbox
+                    and _text(row["fields"].get("原始职位名")) == (title or "")
+                    and not _text(row["fields"].get("来源职位ID"))
+                    and row["fields"].get("状态") != "停用"]
+        applicable = [row for row in matching
+                      if (not _text(row["fields"].get("适用城市"))
+                          or _text(row["fields"].get("适用城市")) == (city or ""))
+                      and not _text(row["fields"].get("适用部门"))
+                      and not _text(row["fields"].get("用工条件"))]
+        return matching, applicable
+
+    def _auto_job(
+        self, *, name: str, category: str, title: str | None, city: str | None,
+        mailbox: str, channel: str, reason: str, evidence: list[str],
+        analysis_rows: dict | None,
+    ) -> tuple[dict | None, str | None, str, bool, str | None]:
+        """锁内重查后创建待核实岗位和来源映射，不产生招聘需求。"""
+        live_jobs = self._rows("岗位库")
+        live_mappings = self._rows("渠道岗位映射")
+        matching, applicable = self._mapping_rows(live_mappings, title, city, mailbox, channel)
+        by_id = {row["record_id"]: row for row in live_jobs}
+        confirmed = [row for row in applicable if row["fields"].get("状态") == "已确认"]
+        if confirmed:
+            ids = {job_id for row in confirmed for job_id in _links(row["fields"].get("关联岗位"))}
+            demands = {demand_id for row in confirmed for demand_id in _links(row["fields"].get("关联需求"))}
+            job = by_id.get(next(iter(ids))) if len(ids) == 1 else None
+            if (job and len(demands) <= 1 and job["fields"].get("状态") == "启用"
+                    and job["fields"].get("核实状态") == "已核实"
+                    and not _links(job["fields"].get("归并目标"))):
+                return job, next(iter(demands), None), "已确认的渠道岗位映射", False, None
+            return None, None, "渠道岗位映射存在冲突或关联岗位不可用", True, "mapping_conflict"
+        if any(row["fields"].get("状态") != "自动待核实" for row in matching):
+            return (None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗",
+                    True, "mapping_requires_review")
+
+        automatic_ids = {job_id for row in applicable if row["fields"].get("状态") == "自动待核实"
+                         for job_id in _links(row["fields"].get("关联岗位"))}
+        managed_ids = {job_id for job_id in automatic_ids if job_id in by_id
+                       and _text(by_id[job_id]["fields"].get("建档来源")) == _AUTO_JOB_SOURCE}
+        managed_jobs = [by_id[job_id] for job_id in managed_ids
+                        if by_id[job_id]["fields"].get("状态") == "启用"
+                        and by_id[job_id]["fields"].get("核实状态") == "自动创建／待核实"
+                        and not _links(by_id[job_id]["fields"].get("归并目标"))]
+        if automatic_ids:
+            if len(managed_jobs) == 1 and managed_ids == automatic_ids:
+                return (managed_jobs[0], None, "复用当前来源的自动待核实岗位",
+                        True, _AUTO_JOB_REVIEW)
+            return None, None, "自动岗位映射存在冲突或关联岗位不可用", True, "mapping_conflict"
+
+        mapping_number = f"auto-map-v1:{_key(channel, mailbox, title or '', city or '')}"
+        numbered_mappings = [row for row in live_mappings
+                             if _text(row["fields"].get("映射编号")) == mapping_number]
+        if numbered_mappings:
+            # 稳定编号记录被人工改过范围或关联时不能静默覆盖，也不能先创建孤立岗位。
+            return None, None, "自动岗位映射已被修改，等待人工归岗", True, "mapping_conflict"
+
+        name_key = _job_name_key(name)
+        verified = [row for row in live_jobs if row["fields"].get("状态") == "启用"
+                    and row["fields"].get("核实状态") == "已核实"
+                    and not _links(row["fields"].get("归并目标"))
+                    and _job_name_key(_text(row["fields"].get("标准名称"))) == name_key]
+        if len(verified) == 1:
+            return verified[0], None, "自动建岗前发现同名已核实岗位，直接复用", False, None
+        if len(verified) > 1:
+            return None, None, "同名已核实岗位不唯一，等待人工归岗", True, "mapping_conflict"
+
+        pending = [row for row in live_jobs if row["fields"].get("状态") == "启用"
+                   and row["fields"].get("核实状态") == "自动创建／待核实"
+                   and _text(row["fields"].get("建档来源")) == _AUTO_JOB_SOURCE
+                   and not _links(row["fields"].get("归并目标"))
+                   and _job_name_key(_text(row["fields"].get("标准名称"))) == name_key]
+        if len(pending) > 1:
+            return None, None, "同名自动岗位不唯一，等待人工归岗", True, "mapping_conflict"
+        job_number = f"auto-job-v1:{_key(name_key)}"
+        numbered_jobs = [row for row in live_jobs
+                         if _text(row["fields"].get("岗位编号")) == job_number]
+        if len(numbered_jobs) > 1:
+            return None, None, "自动岗位业务编号不唯一，等待人工归岗", True, "mapping_conflict"
+        if numbered_jobs and numbered_jobs[0] not in pending:
+            return None, None, "自动岗位已被修改，等待人工归岗", True, "mapping_conflict"
+        if pending:
+            job = pending[0]
+        else:
+            job, _ = self._create("岗位库", job_number, {
+                "标准名称": name, "岗位类别": category, "岗位职责": "", "状态": "启用",
+                "建档来源": _AUTO_JOB_SOURCE, "核实状态": "自动创建／待核实",
+                **({"负责人": self.owners} if self.owners else {}),
+            })
+
+        basis = f"{reason.strip()}；原文依据：{'；'.join(evidence)}"[:2000]
+        mapping, _ = self._create("渠道岗位映射", mapping_number, {
+            "渠道": channel, "招聘账号或邮箱范围": mailbox, "来源职位ID": "",
+            "原始职位名": title or "", "适用城市": city or "", "适用部门": "", "用工条件": "",
+            "关联岗位": [job["record_id"]], "匹配依据": basis, "状态": "自动待核实",
+        })
+        if (_links(mapping["fields"].get("关联岗位")) != [job["record_id"]]
+                or mapping["fields"].get("状态") != "自动待核实"):
+            return None, None, "自动岗位映射写入结果不一致", True, "mapping_conflict"
+        if analysis_rows is not None:
+            analysis_rows["jobs"] = self._rows("岗位库")
+            analysis_rows["mappings"] = self._rows("渠道岗位映射")
+        return (job, None, f"自动创建待核实岗位：{name}；{basis}",
+                True, _AUTO_JOB_REVIEW)
+
     def _job(self, title: str | None, city: str | None, mailbox: str, channel: str, *,
              filename: str = "", raw_text: str = "", analysis_rows: dict | None = None,
-             propagate_analyzer_error: bool = False,
+             propagate_analyzer_error: bool = False, allow_auto_create: bool = True,
              ) -> tuple[dict | None, str | None, str, bool, str | None]:
         mapping_rows = analysis_rows["mappings"] if analysis_rows is not None else self._rows("渠道岗位映射")
-        mappings = [r for r in mapping_rows
-                    if _text(r["fields"].get("渠道")) == channel
-                    and _text(r["fields"].get("招聘账号或邮箱范围")) == mailbox
-                    and _text(r["fields"].get("原始职位名")) == title
-                    and not _text(r["fields"].get("来源职位ID"))
-                    and r["fields"].get("状态") != "停用"]
-        applicable = [r for r in mappings
-                      if (not _text(r["fields"].get("适用城市")) or _text(r["fields"].get("适用城市")) == (city or ""))
-                      and not _text(r["fields"].get("适用部门")) and not _text(r["fields"].get("用工条件"))]
+        mappings, applicable = self._mapping_rows(mapping_rows, title, city, mailbox, channel)
         confirmed = [r for r in applicable if r["fields"].get("状态") == "已确认"]
         # 只允许归入人工维护的标准岗位；渠道原名及旧自动建岗记录保留为来源证据。
         job_rows = analysis_rows["jobs"] if analysis_rows is not None else self._rows("岗位库")
@@ -557,6 +714,20 @@ class FeishuResumeIntake:
                 if job:
                     return job, next(iter(demands), None), "已确认的渠道岗位映射", False, None
             return None, None, "渠道岗位映射存在冲突或关联岗位不可用", True, "mapping_conflict"
+        automatic_ids = {job_id for row in applicable if row["fields"].get("状态") == "自动待核实"
+                         for job_id in _links(row["fields"].get("关联岗位"))}
+        automatic_by_id = {row["record_id"]: row for row in job_rows if row["record_id"] in automatic_ids}
+        managed_ids = {job_id for job_id, row in automatic_by_id.items()
+                       if _text(row["fields"].get("建档来源")) == _AUTO_JOB_SOURCE}
+        managed_jobs = [automatic_by_id[job_id] for job_id in managed_ids
+                        if automatic_by_id[job_id]["fields"].get("状态") == "启用"
+                        and automatic_by_id[job_id]["fields"].get("核实状态") == "自动创建／待核实"
+                        and not _links(automatic_by_id[job_id]["fields"].get("归并目标"))]
+        if managed_ids:
+            if len(managed_jobs) == 1 and managed_ids == automatic_ids:
+                return (managed_jobs[0], None, "复用当前来源的自动待核实岗位",
+                        True, _AUTO_JOB_REVIEW)
+            return None, None, "自动岗位映射存在冲突或关联岗位不可用", True, "mapping_conflict"
         if any(r["fields"].get("状态") != "自动待核实" for r in mappings):
             # 有明确适用条件或人工标记的冲突时，自动归岗不能绕过尚未满足的来源约束。
             return (None, None, "渠道映射存在未确认的适用条件或冲突，等待人工归岗",
@@ -576,7 +747,16 @@ class FeishuResumeIntake:
             return matches[0], None, "标题规范化后唯一匹配标准岗位", False, None
         unresolved_reason = ("标题对应多个启用岗位，等待人工归岗" if len(matches) > 1
                              else "尚未唯一匹配标准岗位，保留原件等待确认归岗")
-        if not jobs or self.job_analyzer is None:
+        specific_name = _specific_job_name(title)
+        fallback_name = _fallback_job_name(title)
+        if self.job_analyzer is None:
+            if fallback_name and allow_auto_create:
+                evidence = [title] if title else []
+                return self._auto_job(
+                    name=fallback_name, category="", title=title, city=city, mailbox=mailbox,
+                    channel=channel, reason="模型未配置，按明确原始职位名规范建岗", evidence=evidence,
+                    analysis_rows=analysis_rows,
+                )
             review_reason = "standard_jobs_unavailable" if not jobs else "analyzer_unavailable"
             return None, None, unresolved_reason, True, review_reason
         context = {"filename": filename, "raw_text": raw_text, "title": title or "", "jobs": [
@@ -588,19 +768,52 @@ class FeishuResumeIntake:
         except Exception:
             if propagate_analyzer_error:
                 raise
+            if fallback_name and allow_auto_create:
+                evidence = [title] if title else []
+                return self._auto_job(
+                    name=fallback_name, category="", title=title, city=city, mailbox=mailbox,
+                    channel=channel, reason="岗位模型暂不可用，按明确原始职位名规范建岗", evidence=evidence,
+                    analysis_rows=analysis_rows,
+                )
             return None, None, _JOB_RETRY_REASON, True, "analyzer_unavailable"
         if not isinstance(analysis, dict):
             return None, None, "岗位分析结果格式无效，等待确认归岗", True, "analyzer_result_invalid"
-        job_id, evidence, reason = analysis.get("job_id"), analysis.get("evidence"), analysis.get("reason")
-        if job_id is None:
-            return None, None, "岗位分析未取得唯一结论，等待确认归岗", True, "analyzer_no_unique_job"
+        job_id, new_job = analysis.get("job_id"), analysis.get("new_job")
+        evidence, reason = analysis.get("evidence"), analysis.get("reason")
+        if job_id is not None and new_job is not None:
+            return None, None, "岗位分析同时返回两个目标，等待确认归岗", True, "analyzer_result_invalid"
         # 模型提示允许引用原始职位标题，入库校验必须使用同一份证据范围。
-        if (not isinstance(job_id, str) or job_id not in by_id
-                or not isinstance(reason, str) or not reason.strip() or len(reason) > 2000
-                or not isinstance(evidence, list) or not 1 <= len(evidence) <= 10
-                or any(not isinstance(quote, str) or not quote.strip() or len(quote) > 1000
-                       or (quote not in filename and quote not in (title or "") and quote not in raw_text)
-                       for quote in evidence)):
+        evidence_valid = (
+            isinstance(reason, str) and bool(reason.strip()) and len(reason) <= 2000
+            and isinstance(evidence, list) and 1 <= len(evidence) <= 10
+            and all(isinstance(quote, str) and bool(quote.strip()) and len(quote) <= 1000
+                    and (quote in filename or quote in (title or "") or quote in raw_text)
+                    for quote in evidence)
+        )
+        if not evidence_valid:
+            return (None, None, "岗位分析缺少可核对的原文证据，等待确认归岗",
+                    True, "analyzer_evidence_invalid")
+        if job_id is None:
+            if new_job is None:
+                return None, None, "岗位分析未取得唯一结论，等待确认归岗", True, "analyzer_no_unique_job"
+            if (not isinstance(new_job, dict) or not isinstance(new_job.get("name"), str)
+                    or not new_job["name"].strip() or len(new_job["name"].strip()) > 64
+                    or not isinstance(new_job.get("category", ""), str)):
+                return None, None, "新岗位分析结果格式无效，等待确认归岗", True, "analyzer_result_invalid"
+            if specific_name is None:
+                return (None, None, "原始职位名不足以安全创建具体岗位，等待人工归岗",
+                        True, "analyzer_evidence_invalid")
+            if not allow_auto_create:
+                return (None, None, "模型建议新岗位，历史记录等待人工归岗",
+                        True, _AUTO_JOB_REVIEW)
+            category = new_job.get("category", "").strip()
+            if category not in _AUTO_JOB_CATEGORIES:
+                category = ""
+            return self._auto_job(
+                name=specific_name, category=category, title=title, city=city, mailbox=mailbox,
+                channel=channel, reason=reason, evidence=evidence, analysis_rows=analysis_rows,
+            )
+        if not isinstance(job_id, str) or job_id not in by_id:
             return (None, None, "岗位分析缺少可核对的原文证据，等待确认归岗",
                     True, "analyzer_evidence_invalid")
         self._renew()
@@ -928,7 +1141,7 @@ class FeishuResumeIntake:
             if application is None:
                 return {"status": "needs_review", "reason": "incomplete_relation", "source_count": 1}
             application_id = application["record_id"]
-            # title-v1 可能已写入应聘但尚未完成来源，继续原事务可避免遗留半完成状态。
+            # 已有版本回执可能已写入应聘但尚未完成来源，继续原事务可避免遗留半完成状态。
             receipt_key = f"{self.prefix}:job-retry:{JOB_RETRY_RECEIPT_STRATEGY}:{application_id}"
             receipt = self._load(receipt_key)
             if receipt is not None:
@@ -987,7 +1200,7 @@ class FeishuResumeIntake:
                     job, demand, reason, review, review_reason = self._job(
                         meta.job_title, meta.city, _text(grouped_mailbox["fields"].get("邮箱地址")),
                         _text(grouped_source["fields"].get("渠道")), filename=filename, raw_text=raw_text,
-                        analysis_rows=analysis_rows,
+                        analysis_rows=analysis_rows, allow_auto_create=False,
                     )
                     demand_id = self._demand_id(job, demand, meta.city, analysis_rows)
                 except (IntakeReview, TypeError, ValueError):

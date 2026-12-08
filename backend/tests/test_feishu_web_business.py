@@ -413,7 +413,7 @@ def received_at(hour: int, minute: int = 0, second: int = 0, *, day: int = 7) ->
     return int(datetime(2026, 12, day, hour, minute, second, tzinfo=_SHANGHAI).timestamp() * 1000)
 
 
-def test_daily_report_waits_until_1830_and_counts_original_boss_titles(tmp_path, monkeypatch):
+def test_daily_report_sends_1830_1900_and_2000_snapshots_with_original_boss_titles(tmp_path, monkeypatch):
     base, service = daily_report_service(tmp_path, monkeypatch)
     base.records["tbl_sources"].update({
         "rec_ai_1": {"接收时间": received_at(9), "原始职位名": "AI全栈工程师"},
@@ -421,6 +421,8 @@ def test_daily_report_waits_until_1830_and_counts_original_boss_titles(tmp_path,
         "rec_finance": {"接收时间": received_at(12), "原始职位名": "财务运营专员(资金方向，秋招岗)"},
         "rec_missing": {"接收时间": received_at(16), "原始职位名": ""},
         "rec_after_cutoff": {"接收时间": received_at(18, 30, 1), "原始职位名": "AI全栈工程师"},
+        "rec_at_1900": {"接收时间": received_at(19), "原始职位名": "安卓开发工程师"},
+        "rec_after_1900": {"接收时间": received_at(19, 0, 1), "原始职位名": "产品经理"},
         "rec_previous_day": {"接收时间": received_at(23, day=6), "原始职位名": "AI全栈工程师"},
     })
 
@@ -435,8 +437,46 @@ def test_daily_report_waits_until_1830_and_counts_original_boss_titles(tmp_path,
     assert uuid == "df5c90a9bf9ad84cfc0ac4db904c8656"
     assert "共收到</font> **4 份**" in summary
     assert "00:00–18:30" in summary
+    assert "18:30" in card["header"]["title"]["content"]
     assert details.splitlines() == [
         "AI全栈工程师　**2 份**",
+        "岗位名称缺失　**1 份**",
+        "财务运营专员(资金方向，秋招岗)　**1 份**",
+    ]
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 59, 59, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 1
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 19, 0, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 2
+    _chat_id, card, uuid = base.sent[1]
+    summary, details = (element["content"] for element in card["body"]["elements"] if "content" in element)
+    assert uuid != base.sent[0][2]
+    assert "共收到</font> **6 份**" in summary
+    assert "00:00–19:00" in summary
+    assert "19:00" in card["header"]["title"]["content"]
+    assert details.splitlines() == [
+        "AI全栈工程师　**3 份**",
+        "安卓开发工程师　**1 份**",
+        "岗位名称缺失　**1 份**",
+        "财务运营专员(资金方向，秋招岗)　**1 份**",
+    ]
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 19, 59, 59, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 2
+
+    service._send_daily_resume_report(datetime(2026, 12, 7, 20, 0, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 3
+    _chat_id, card, uuid = base.sent[2]
+    summary, details = (element["content"] for element in card["body"]["elements"] if "content" in element)
+    assert uuid not in {base.sent[0][2], base.sent[1][2]}
+    assert "共收到</font> **7 份**" in summary
+    assert "00:00–20:00" in summary
+    assert "20:00" in card["header"]["title"]["content"]
+    assert details.splitlines() == [
+        "AI全栈工程师　**3 份**",
+        "产品经理　**1 份**",
+        "安卓开发工程师　**1 份**",
         "岗位名称缺失　**1 份**",
         "财务运营专员(资金方向，秋招岗)　**1 份**",
     ]
@@ -453,18 +493,76 @@ def test_daily_report_sends_zero_report_and_never_repeats_after_restart(tmp_path
     restarted._send_daily_resume_report(now)
 
     assert len(base.sent) == 1
-    summary, details = (element["content"] for element in base.sent[0][1]["body"]["elements"]
-                        if "content" in element)
-    assert "共收到</font> **0 份**" in summary
-    assert details == "今日没有新简历"
-    state = json.loads(service.runtime.redis.get(service._daily_report_key(now.date())))
-    assert state["state"] == "sent" and state["message_id"] == "om_1"
+    for _chat_id, card, _uuid in base.sent:
+        summary, details = (element["content"] for element in card["body"]["elements"]
+                            if "content" in element)
+        assert "共收到</font> **0 份**" in summary
+        assert details == "今日没有新简历"
+    first = json.loads(service.runtime.redis.get(service._daily_report_key(now.date(), (18, 30))))
+    assert first["state"] == "sent" and first["message_id"] == "om_1" and first["total"] == 0
+    for cutoff in [(19, 0), (20, 0)]:
+        state = json.loads(service.runtime.redis.get(service._daily_report_key(now.date(), cutoff)))
+        assert state == {"state": "skipped", "total": 0, "record_ids": []}
+
+
+def test_daily_report_2000_sends_resume_imported_after_skipped_1900_snapshot(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    service._send_daily_resume_report(datetime(2026, 12, 7, 19, 0, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 1
+
+    # 邮箱偶发延迟时，19:00 后入表的简历仍保留邮件原始接收时间。
+    base.records["tbl_sources"]["rec_late_import"] = {
+        "接收时间": received_at(18, 45), "原始职位名": "AI全栈工程师",
+    }
+    service._send_daily_resume_report(datetime(2026, 12, 7, 20, 0, tzinfo=_SHANGHAI))
+
+    assert len(base.sent) == 2
+    summary = next(element["content"] for element in base.sent[1][1]["body"]["elements"]
+                   if "共收到" in element.get("content", ""))
+    assert "00:00–20:00" in summary and "共收到</font> **1 份**" in summary
+
+
+def test_daily_report_2000_rechecks_skipped_snapshot_during_mailbox_grace(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    service._send_daily_resume_report(datetime(2026, 12, 7, 20, 0, tzinfo=_SHANGHAI))
+    assert len(base.sent) == 1
+
+    base.records["tbl_sources"]["rec_late_import"] = {
+        "接收时间": received_at(19, 59), "原始职位名": "财务运营专员资金方向秋招岗",
+    }
+    service._send_daily_resume_report(datetime(2026, 12, 7, 20, 5, tzinfo=_SHANGHAI))
+
+    assert len(base.sent) == 2
+    summary = next(element["content"] for element in base.sent[1][1]["body"]["elements"]
+                   if "共收到" in element.get("content", ""))
+    assert "00:00–20:00" in summary and "共收到</font> **1 份**" in summary
+
+
+def test_daily_report_2000_recovers_records_after_1900_exhausts_retries(tmp_path, monkeypatch):
+    base, service = daily_report_service(tmp_path, monkeypatch)
+    service._send_daily_resume_report(datetime(2026, 12, 7, 18, 30, tzinfo=_SHANGHAI))
+    base.records["tbl_sources"]["rec_new"] = {
+        "接收时间": received_at(18, 45), "原始职位名": "安卓开发工程师",
+    }
+    base.send_failure = FeishuError("temporary", outcome_unknown=False, http_status=503)
+    for minute in (0, 5, 10):
+        service._send_daily_resume_report(datetime(2026, 12, 7, 19, minute, tzinfo=_SHANGHAI))
+    failed = json.loads(service.runtime.redis.get(service._daily_report_key(
+        datetime(2026, 12, 7).date(), (19, 0))))
+    assert failed["state"] == "failed" and failed["attempts"] == 3
+
+    base.send_failure = None
+    service._send_daily_resume_report(datetime(2026, 12, 7, 20, 0, tzinfo=_SHANGHAI))
+
+    state = json.loads(service.runtime.redis.get(service._daily_report_key(
+        datetime(2026, 12, 7).date(), (20, 0))))
+    assert state["state"] == "sent" and state["total"] == 1
 
 
 def test_daily_report_does_not_resend_an_interrupted_sending_state(tmp_path, monkeypatch):
     base, service = daily_report_service(tmp_path, monkeypatch)
     now = datetime(2026, 12, 7, 18, 35, tzinfo=_SHANGHAI)
-    service.runtime.redis.set(service._daily_report_key(now.date()), json.dumps({
+    service.runtime.redis.set(service._daily_report_key(now.date(), (18, 30)), json.dumps({
         "state": "sending", "attempts": 1, "uuid": "stable",
     }))
 
@@ -483,14 +581,15 @@ def test_daily_report_retries_confirmed_failure_but_quarantines_unknown_result(t
     base.send_failure = None
     service._send_daily_resume_report(datetime(2026, 12, 7, 18, 35, tzinfo=_SHANGHAI))
     assert len(base.sent) == 2
-    state = json.loads(service.runtime.redis.get(service._daily_report_key(datetime(2026, 12, 7).date())))
+    state = json.loads(service.runtime.redis.get(
+        service._daily_report_key(datetime(2026, 12, 7).date(), (18, 30))))
     assert state["state"] == "sent" and state["attempts"] == 2
 
     next_day = datetime(2026, 12, 8, 18, 30, tzinfo=_SHANGHAI)
     base.send_failure = FeishuError("unknown", outcome_unknown=True)
     service._send_daily_resume_report(next_day)
     base.send_failure = None
-    service._send_daily_resume_report(next_day.replace(hour=20))
+    service._send_daily_resume_report(next_day.replace(hour=18, minute=35))
     assert len(base.sent) == 3
-    state = json.loads(service.runtime.redis.get(service._daily_report_key(next_day.date())))
+    state = json.loads(service.runtime.redis.get(service._daily_report_key(next_day.date(), (18, 30))))
     assert state["state"] == "unknown"

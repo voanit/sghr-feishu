@@ -444,6 +444,89 @@ def test_unknown_title_keeps_review_without_creating_jobs_or_demands(runtime):
     assert runtime.client.rows["投递来源"][0]["fields"]["处理状态"] == "待确认归岗"
 
 
+def test_specific_finance_title_creates_pending_job_mapping_and_links_application(runtime):
+    standard_job(runtime)
+    title = "财务运营专员(资金方向，秋招岗)"
+    runtime.job_analyzer = lambda context: {
+        "job_id": None,
+        "new_job": {"name": "财务运营专员-资金方向", "category": ""},
+        "evidence": [context["title"]],
+        "reason": "岗位库缺少该具体财务资金职责",
+    }
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "needs_review"
+    automatic = [row for row in runtime.client.rows["岗位库"]
+                 if row["fields"].get("核实状态") == "自动创建／待核实"]
+    assert len(automatic) == 1
+    assert automatic[0]["fields"] == {
+        "岗位编号": automatic[0]["fields"]["岗位编号"],
+        "标准名称": "财务运营专员-资金方向", "岗位类别": "", "岗位职责": "",
+        "状态": "启用", "建档来源": "邮箱自动归岗-v1", "核实状态": "自动创建／待核实",
+        "负责人": [{"id": "ou_owner"}],
+    }
+    mappings = runtime.client.rows["渠道岗位映射"]
+    assert len(mappings) == 1
+    assert mappings[0]["fields"]["原始职位名"] == title
+    assert mappings[0]["fields"]["状态"] == "自动待核实"
+    assert mappings[0]["fields"]["关联岗位"] == [automatic[0]["record_id"]]
+    application = runtime.client.rows["应聘记录"][0]["fields"]
+    assert application["岗位"] == [automatic[0]["record_id"]]
+    assert "招聘需求" not in application and application["流程状态"] == "储备"
+    assert runtime.client.rows["投递来源"][0]["fields"]["处理状态"] == "待确认归岗"
+    assert not runtime.client.rows["招聘需求"]
+
+
+def test_unbracketed_finance_title_creates_specific_pending_job(runtime):
+    title = "财务运营专员资金方向秋招岗"
+    runtime.job_analyzer = lambda context: {
+        "job_id": None, "new_job": {"name": "财务运营专员-资金方向", "category": ""},
+        "evidence": [context["title"]], "reason": "原始职位明确为财务资金方向",
+    }
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "needs_review"
+    job = runtime.client.rows["岗位库"][0]
+    assert job["fields"]["标准名称"] == "财务运营专员-资金方向"
+    assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [job["record_id"]]
+
+
+def test_specific_title_falls_back_without_model_and_reuses_same_source_mapping(runtime):
+    title = "财务运营专员（资金方向，秋招岗）"
+    runtime.job_analyzer = None
+    first = run(runtime, fetched(title=title))
+    second = run(runtime, fetched(uid="102", title=title, data=b"Email: second@example.com"), operation="batch2")
+
+    assert first.messages[0].status == second.messages[0].status == "needs_review"
+    assert len(runtime.client.rows["岗位库"]) == 1
+    assert len(runtime.client.rows["渠道岗位映射"]) == 1
+    job_id = runtime.client.rows["岗位库"][0]["record_id"]
+    assert runtime.client.rows["岗位库"][0]["fields"]["标准名称"] == "财务运营专员-资金方向"
+    assert all(row["fields"]["岗位"] == [job_id] for row in runtime.client.rows["应聘记录"])
+    assert not runtime.client.rows["招聘需求"]
+
+
+def test_invalid_automatic_mapping_does_not_create_a_replacement_job(runtime):
+    title = "财务运营专员（资金方向，秋招岗）"
+    disabled = runtime.client.create_record("岗位库", {
+        "岗位编号": "disabled-auto", "标准名称": "财务运营专员-资金方向",
+        "状态": "停用", "核实状态": "自动创建／待核实", "建档来源": "邮箱自动归岗-v1",
+    })
+    runtime.client.create_record("渠道岗位映射", {
+        "映射编号": "stale", "渠道": "BOSS", "招聘账号或邮箱范围": "hr@example.com",
+        "原始职位名": title, "关联岗位": [disabled["record_id"]], "状态": "自动待核实",
+    })
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "needs_review"
+    assert len(runtime.client.rows["岗位库"]) == 1
+    assert len(runtime.client.rows["渠道岗位映射"]) == 1
+    assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
+
+
 def test_oversize_attachment_is_saved_as_failure_without_upload(runtime):
     result = run(runtime, fetched(data=b"x" * (20 * 1024 * 1024 + 1)))
     assert result.messages[0].status == "failed" and result.safe_last_uid == 100
@@ -640,6 +723,29 @@ def test_analyzer_reconsiders_unverified_mapping_using_real_text(runtime):
     assert runtime.client.rows["应聘记录"][0]["fields"]["岗位"] == [job["record_id"]]
     assert "英语课程研发" in runtime.client.rows["投递来源"][0]["fields"]["归岗依据"]
     assert len(runtime.client.rows["岗位库"]) == 2 and len(runtime.client.rows["渠道岗位映射"]) == 1
+
+
+def test_legacy_automatic_mapping_does_not_create_a_second_mapping_for_new_job(runtime):
+    title = "财务运营专员资金方向秋招岗"
+    old = runtime.client.create_record("岗位库", {
+        "岗位编号": "old", "标准名称": "财务运营专员", "状态": "启用",
+        "核实状态": "自动创建／待核实",
+    })
+    runtime.client.create_record("渠道岗位映射", {
+        "映射编号": "old-map", "渠道": "BOSS", "招聘账号或邮箱范围": "hr@example.com",
+        "原始职位名": title, "关联岗位": [old["record_id"]], "状态": "自动待核实",
+    })
+    runtime.job_analyzer = lambda context: {
+        "job_id": None, "new_job": {"name": "财务运营专员-资金方向", "category": ""},
+        "evidence": [context["title"]], "reason": "岗位库缺少具体资金方向",
+    }
+
+    result = run(runtime, fetched(title=title))
+
+    assert result.messages[0].status == "needs_review"
+    assert len(runtime.client.rows["岗位库"]) == 1
+    assert len(runtime.client.rows["渠道岗位映射"]) == 1
+    assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
 
 
 def test_missing_title_can_be_resolved_from_resume_with_valid_original_evidence(runtime):
@@ -1136,6 +1242,34 @@ def test_retry_job_analysis_calls_model_once_and_keeps_review_when_unavailable(r
     assert result["status"] == "needs_review" and result["reason"] == "job_unresolved"
     assert result["review_reason"] == "analyzer_unavailable"
     assert len(calls) == 1
+    assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
+
+
+def test_retry_job_analysis_does_not_auto_create_pending_job(runtime):
+    runtime.job_analyzer = lambda _context: (_ for _ in ()).throw(RuntimeError("quota"))
+    run(runtime, fetched(title="渠道岗位"))
+    mailbox(runtime)
+    source = runtime.client.rows["投递来源"][0]
+    resume = runtime.client.rows["简历版本"][0]
+    source["fields"]["原始职位名"] = "财务运营专员资金方向秋招岗"
+    resume["fields"].update({
+        "原始文件名": "【财务运营专员资金方向秋招岗】张三.txt",
+        "结构化经历与技能": json.dumps({"meta": {}}),
+    })
+    runtime.job_analyzer = lambda context: {
+        "job_id": None, "new_job": {"name": "财务运营专员-资金方向", "category": ""},
+        "evidence": [context["title"]], "reason": "建议建立具体财务岗位",
+    }
+
+    result = runtime.retry_job_analysis(source["record_id"])
+
+    assert result == {
+        "status": "needs_review", "reason": "job_unresolved",
+        "review_reason": "automatic_job_pending_verification", "source_count": 1,
+    }
+    assert not runtime.client.rows["岗位库"]
+    assert not runtime.client.rows["渠道岗位映射"]
+    assert "岗位" not in runtime.client.rows["应聘记录"][0]["fields"]
     assert source["fields"]["归岗依据"] == "岗位分析暂不可用，保留原件等待确认归岗"
 
 

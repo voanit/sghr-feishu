@@ -36,8 +36,8 @@ _FIELDS = ["邮箱地址", "用途", "飞书所有人", "默认分配负责人",
 _SMTP_FIELDS = ("SMTP主机", "SMTP端口", "SMTP加密方式", "SMTP登录账号", "发件名称", "SMTP授权码密文")
 _SMTP_ENCRYPTION = {"隐式TLS": "ssl", "ssl": "ssl", "STARTTLS": "starttls", "starttls": "starttls"}
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_DAILY_REPORT_HOUR = 18
-_DAILY_REPORT_MINUTE = 30
+_DAILY_REPORT_TIMES = ((18, 30), (19, 0), (20, 0))
+_FINAL_REPORT_GRACE_SECONDS = 10 * 60
 
 
 class MailboxSettings(BaseModel):
@@ -561,17 +561,20 @@ class MailboxService:
             self._scheduler = None
         self._fingerprint = fingerprints
 
-    def _daily_report_key(self, report_day: date) -> str:
-        return f"{self.runtime.prefix}:daily-resume-report:1830-original-title:{report_day.isoformat()}"
+    def _daily_report_key(self, report_day: date, cutoff: tuple[int, int]) -> str:
+        slot = f"{cutoff[0]:02d}{cutoff[1]:02d}"
+        return f"{self.runtime.prefix}:daily-resume-report:{slot}-original-title:{report_day.isoformat()}"
 
-    def _daily_resume_counts(self, report_day: date) -> tuple[list[tuple[str, int]], int]:
+    def _daily_resume_snapshot(
+        self, report_day: date, cutoff: tuple[int, int],
+    ) -> tuple[list[tuple[str, int]], int, list[str]]:
         start = datetime.combine(report_day, datetime_time.min, tzinfo=_SHANGHAI)
-        cutoff = datetime.combine(
-            report_day, datetime_time(_DAILY_REPORT_HOUR, _DAILY_REPORT_MINUTE), tzinfo=_SHANGHAI)
-        start_millis, cutoff_millis = int(start.timestamp() * 1000), int(cutoff.timestamp() * 1000)
+        cutoff_at = datetime.combine(report_day, datetime_time(*cutoff), tzinfo=_SHANGHAI)
+        start_millis, cutoff_millis = int(start.timestamp() * 1000), int(cutoff_at.timestamp() * 1000)
         source_rows = self.runtime.client.search_records(
             self.tables["投递来源"], field_names=["接收时间", "原始职位名"])
         counts = {}
+        record_ids = []
         for row in source_rows:
             fields = row["fields"]
             received_at = fields.get("接收时间")
@@ -580,21 +583,27 @@ class MailboxService:
             # 原始职位名由 BOSS 附件文件名【】内容解析而来，日报不再经过标准岗位归并。
             title = _plain(fields.get("原始职位名")).strip() or "岗位名称缺失"
             counts[title] = counts.get(title, 0) + 1
-        return sorted(counts.items(), key=lambda item: (-item[1], item[0])), sum(counts.values())
+            record_ids.append(row["record_id"])
+        return (sorted(counts.items(), key=lambda item: (-item[1], item[0])),
+                sum(counts.values()), sorted(record_ids))
 
-    def _daily_resume_report_card(self, report_day: date, rows: list[tuple[str, int]], total: int) -> dict:
+    def _daily_resume_report_card(
+        self, report_day: date, cutoff: tuple[int, int], rows: list[tuple[str, int]], total: int,
+    ) -> dict:
         inbox_view = next((view for view in self.daily_views
                            if view["table_name"] == "投递来源" and view["name"] == "简历收件箱"), None)
         inbox_url = f"{self.runtime.base_url}?table={self.tables['投递来源']}"
         if inbox_view:
             inbox_url += f"&view={inbox_view['view_id']}"
+        cutoff_text = f"{cutoff[0]:02d}:{cutoff[1]:02d}"
         details = "\n".join(f"{title}　**{count} 份**" for title, count in rows) or "今日没有新简历"
         return {
             "schema": "2.0",
             "card_link": {"url": inbox_url},
             "config": {"width_mode": "compact", "summary": {"content": f"今日简历统计 · {total} 份"}},
             "header": {
-                "title": {"tag": "plain_text", "content": f"今日简历统计｜{report_day.month}月{report_day.day}日"},
+                "title": {"tag": "plain_text", "content": (
+                    f"今日简历统计｜{report_day.month}月{report_day.day}日 {cutoff_text}")},
                 "template": "blue",
                 "icon": {"tag": "standard_icon", "token": "hirelogo_colorful"},
             },
@@ -602,8 +611,7 @@ class MailboxService:
                 "direction": "vertical", "padding": "12px 12px 20px 12px", "vertical_spacing": "8px",
                 "elements": [
                     {"tag": "markdown", "content": (
-                        f"<font color='grey'>统计时段</font> 00:00–{_DAILY_REPORT_HOUR}:"
-                        f"{_DAILY_REPORT_MINUTE:02d}\n"
+                        f"<font color='grey'>统计时段</font> 00:00–{cutoff_text}\n"
                         f"<font color='grey'>共收到</font> **{total} 份**")},
                     {"tag": "hr"},
                     {"tag": "markdown", "content": details},
@@ -611,17 +619,36 @@ class MailboxService:
             },
         }
 
-    def _send_daily_resume_report(self, now: datetime) -> None:
-        if self.env.get("FEISHU_MAILBOX_NOTIFY_ENABLED", "0") != "1":
-            return
-        chat_id = self.env.get("FEISHU_MAILBOX_NOTIFY_CHAT_ID", "").strip()
-        if not chat_id:
-            return
-        now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
-        if (now.hour, now.minute) < (_DAILY_REPORT_HOUR, _DAILY_REPORT_MINUTE):
-            return
+    def _daily_report_baseline_ids(self, report_day: date, cutoff_index: int) -> list[str] | None:
+        """失败中的前序时点先重试，确定失败后回退到最近可能已送达的快照。"""
+        for previous_cutoff in reversed(_DAILY_REPORT_TIMES[:cutoff_index]):
+            raw = self.runtime.redis.get(self._daily_report_key(report_day, previous_cutoff))
+            if raw is None:
+                continue
+            try:
+                state = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(state, dict):
+                continue
+            if state.get("state") == "failed":
+                if type(state.get("attempts")) is int and state["attempts"] < 3:
+                    return None
+                continue
+            if state.get("state") not in {"sending", "sent", "unknown", "skipped"}:
+                continue
+            record_ids = state.get("record_ids")
+            if (isinstance(record_ids, list)
+                    and all(isinstance(value, str) for value in record_ids)):
+                return record_ids
+            return self._daily_resume_snapshot(report_day, previous_cutoff)[2]
+        return []
+
+    def _send_daily_resume_report_at(
+        self, now: datetime, chat_id: str, cutoff: tuple[int, int],
+    ) -> None:
         report_day = now.date()
-        key = self._daily_report_key(report_day)
+        key = self._daily_report_key(report_day, cutoff)
         try:
             with self.runtime.redis.lock(f"{key}:lock", timeout=120, blocking_timeout=0):
                 raw = self.runtime.redis.get(key)
@@ -632,7 +659,7 @@ class MailboxService:
                     except (TypeError, ValueError):
                         state = None
                     if not isinstance(state, dict) or state.get("state") not in {
-                            "sending", "sent", "unknown", "failed"}:
+                            "sending", "sent", "unknown", "failed", "skipped"}:
                         # 防重凭证损坏时无法证明消息未发送，按未知结果隔离。
                         self.runtime.redis.set(key, json.dumps({"state": "unknown"}))
                         return
@@ -641,18 +668,40 @@ class MailboxService:
                         return
                     if state["state"] in {"sent", "unknown"}:
                         return
-                    attempts = state.get("attempts")
-                    retry_at = state.get("retry_at", 0)
-                    if (type(attempts) is not int or attempts < 1 or attempts >= 3
-                            or type(retry_at) is not int or retry_at > int(now.timestamp())):
-                        return
+                    if state["state"] == "skipped":
+                        cutoff_at = datetime.combine(report_day, datetime_time(*cutoff), tzinfo=_SHANGHAI)
+                        if (cutoff != _DAILY_REPORT_TIMES[-1]
+                                or now.timestamp() > cutoff_at.timestamp() + _FINAL_REPORT_GRACE_SECONDS):
+                            return
+                        # 最后一个时点在邮箱轮询宽限期内继续观察晚入表记录。
+                        state = None
+                    if state is not None:
+                        attempts = state.get("attempts")
+                        retry_at = state.get("retry_at", 0)
+                        if (type(attempts) is not int or attempts < 1 or attempts >= 3
+                                or type(retry_at) is not int or retry_at > int(now.timestamp())):
+                            return
                 attempts = (state["attempts"] if state else 0) + 1
-                rows, total = self._daily_resume_counts(report_day)
-                card = self._daily_resume_report_card(report_day, rows, total)
+                cutoff_index = _DAILY_REPORT_TIMES.index(cutoff)
+                previous_cutoff = _DAILY_REPORT_TIMES[cutoff_index - 1] if cutoff_index else None
+                rows, total, record_ids = self._daily_resume_snapshot(report_day, cutoff)
+                if previous_cutoff:
+                    previous_ids = self._daily_report_baseline_ids(report_day, cutoff_index)
+                    if previous_ids is None:
+                        return
+                    if not set(record_ids).difference(previous_ids):
+                        # 后续时点比较实际入表记录，晚到的邮箱数据仍会在下一时点触发播报。
+                        self.runtime.redis.set(key, json.dumps({
+                            "state": "skipped", "total": total, "record_ids": record_ids,
+                        }))
+                        return
+                card = self._daily_resume_report_card(report_day, cutoff, rows, total)
+                slot = f"{cutoff[0]:02d}{cutoff[1]:02d}"
                 uuid = hashlib.sha256(
-                    f"daily-resume-report:1830-original-title:{report_day.isoformat()}:{chat_id}".encode()
+                    f"daily-resume-report:{slot}-original-title:{report_day.isoformat()}:{chat_id}".encode()
                 ).hexdigest()[:32]
-                sending = {"state": "sending", "attempts": attempts, "uuid": uuid}
+                sending = {"state": "sending", "attempts": attempts, "uuid": uuid,
+                           "total": total, "record_ids": record_ids}
                 if not self.runtime.redis.set(key, json.dumps(sending)):
                     return
                 try:
@@ -676,6 +725,18 @@ class MailboxService:
                                                         "message_id": result["message_id"]}))
         except LockError:
             return
+
+    def _send_daily_resume_report(self, now: datetime) -> None:
+        if self.env.get("FEISHU_MAILBOX_NOTIFY_ENABLED", "0") != "1":
+            return
+        chat_id = self.env.get("FEISHU_MAILBOX_NOTIFY_CHAT_ID", "").strip()
+        if not chat_id:
+            return
+        now = now.replace(tzinfo=_SHANGHAI) if now.tzinfo is None else now.astimezone(_SHANGHAI)
+        # 18:30 固定播报，19:00 和 20:00 仅在上一快照后有新增简历时播报当天累计数据。
+        for cutoff in _DAILY_REPORT_TIMES:
+            if (now.hour, now.minute) >= cutoff:
+                self._send_daily_resume_report_at(now, chat_id, cutoff)
 
     def start(self) -> None:
         def heartbeat():
@@ -702,7 +763,7 @@ class MailboxService:
                     if time.monotonic() >= self._next_daily_report_check:
                         self._next_daily_report_check = time.monotonic() + 30
                         try:
-                            # 汇总在本轮邮箱采集后执行，晚启动也只统计到当天固定 18:30。
+                            # 汇总在本轮邮箱采集后执行，晚间三个时点按各自快照规则独立防重。
                             self._send_daily_resume_report(datetime.now(_SHANGHAI))
                         except Exception:
                             logger.error("每日简历统计本轮未完成，将在下一轮重试")

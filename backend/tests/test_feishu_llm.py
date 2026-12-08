@@ -190,6 +190,31 @@ def test_job_analysis_uses_active_shared_model_and_limits_resume_text():
     assert sent["jobs"] == payload["jobs"]
 
 
+def test_job_analysis_can_propose_specific_missing_job():
+    response = {
+        "job_id": None,
+        "new_job": {"name": "财务运营专员-资金方向", "category": ""},
+        "evidence": ["财务运营专员(资金方向，秋招岗)"],
+        "reason": "当前标准岗位清单缺少该具体职责",
+    }
+
+    def provider(request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(
+            response, ensure_ascii=False,
+        )}}]})
+
+    service, client, _ = site(provider)
+    created = client.post(URL, json={"name": "归岗模型", "api_key": MODEL_KEY, "model": "test-model"}).json()
+    client.post(f"{URL}/{created['id']}/activate")
+
+    result = service.analyze_job("ou_user", {
+        "filename": "【财务运营专员(资金方向，秋招岗)】张三.pdf",
+        "title": "财务运营专员(资金方向，秋招岗)", "raw_text": "财务资金管理经验", "jobs": [],
+    })
+
+    assert result == response
+
+
 def test_job_analysis_rejects_invalid_model_json():
     def provider(request):
         return httpx.Response(200, json={"choices": [{"message": {"content": "不是JSON"}}]})
