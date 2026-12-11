@@ -35,6 +35,7 @@ from app.services.feishu_recruitment import (
     mailbox_scope,
     person_ids,
 )
+from app.services.feishu_training_camp import TrainingCamp, TrainingCampChange
 from app.services.feishu_web_notifications import (
     NotificationPreview,
     NotificationSend,
@@ -131,6 +132,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
     router = APIRouter()
     client = runtime.client
     session_actor = session_principal or principal
+    training_camp = TrainingCamp(runtime, tables=tables)
 
     def linked_id(fields: dict, name: str, target: str) -> str | None:
         try:
@@ -599,15 +601,17 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
             if receipt and receipt.get("open_id") == open_id:
                 pending_schedule = receipt["request"]
         # 核权已经完成，候选人详情、字段选项和面试官名单可在同一批次读取。
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=5) as executor:
             context_request = executor.submit(copy_context().run, application_context, application_id, open_id, fields)
             stages_request = executor.submit(copy_context().run, stage_options)
             interviewers_request = executor.submit(copy_context().run, enabled_interviewers)
             methods_request = executor.submit(copy_context().run, runtime._schema, tables["面试记录"], {"面试方式": 3})
+            camp_request = executor.submit(copy_context().run, training_camp.context, application_id, fields)
             context = context_request.result()
             stages, interviewers, methods = stages_request.result(), interviewers_request.result(), methods_request.result()
         context.pop("access")
         return {**context, "stage_options": stages, "confirmation_options": _CONFIRMATIONS,
+                "training_camp": camp_request.result(),
                 "pending_interview_schedule": pending_schedule,
                 "interviewer_options": interviewers,
                 "interview_method_options": [item["name"] for item in methods["面试方式"]["property"]["options"]],
@@ -618,6 +622,21 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                      "reason": "展开候选人邮件后核对本人发件邮箱和飞书模板" if mailbox_settings is not None
                      else "候选人邮件发件配置尚未接通"},
                 ]}
+
+    @router.patch("/applications/{application_id}/training-camp", dependencies=[Depends(require_origin)])
+    def change_training_camp(body: TrainingCampChange, application_id: str = Path(pattern=_RECORD_ID),
+                             open_id: str = Depends(principal)):
+        # 复用应聘锁和实时人员核权，避免网站内更换当前简历时写到旧候选人。
+        lock = runtime.redis.lock(f"{runtime.prefix}:web-stage:lock:{application_id}", timeout=90, blocking_timeout=0)
+        try:
+            with lock:
+                fields = managed_application(application_id, open_id)
+                # 同一份简历的不同岗位应聘共用候选人锁，集训营设置不能并发覆盖。
+                with runtime.redis.lock(f"{runtime.prefix}:training-camp:lock:{body.candidate_id}",
+                                        timeout=90, blocking_timeout=0):
+                    return training_camp.change(application_id, fields, body)
+        except LockError:
+            raise HTTPException(409, "该候选人正在跟进，请稍后刷新") from None
 
     @router.post("/applications/{application_id}/interviews", dependencies=[Depends(require_origin)])
     def schedule_interview(body: InterviewSchedule, application_id: str = Path(pattern=_RECORD_ID),
@@ -775,6 +794,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     save(stage_key, {"status": "done", "updates": updates})
                     runtime.redis.delete(pending_stage_key)
                 runtime.redis.delete(active_key)
+                training_camp.sync_stage(application)
                 return {"interview": interview_item(record_id, fields), **_stage(application)}
         except LockError:
             raise HTTPException(409, "该应聘正在安排或更新，请稍后重试本次请求") from None
@@ -863,6 +883,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                         raise HTTPException(409, "上次阶段更新尚未核实，请在飞书核对原记录")
                     runtime.redis.delete(pending_key)
                 if _stage(fields)["stage"] == body.stage:
+                    training_camp.sync_stage(fields)
                     return _stage(fields)
                 if _stage(fields)["stage"] != body.expected_stage:
                     raise HTTPException(409, "应聘阶段已变化，请刷新后选择")
@@ -889,6 +910,7 @@ def create_web_resume_router(runtime, *, tables, principal, require_origin, conn
                     raise HTTPException(404, "该应聘记录已不可见")
                 if source_id is None:
                     managed_application(application_id, open_id)
+                training_camp.sync_stage(observed)
                 return _stage(observed)
         except LockError:
             raise HTTPException(409, "该应聘阶段正在更新，请刷新后查看") from None

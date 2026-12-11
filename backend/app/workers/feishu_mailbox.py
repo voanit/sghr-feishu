@@ -39,6 +39,7 @@ from app.services.feishu_recruitment import (
     person_ids,
 )
 from app.services.feishu_resume_intake import intake_target_generation
+from app.services.feishu_training_camp import TrainingCamp
 
 logger = logging.getLogger("feishu_mailbox")
 _ENQUEUE_NOTIFICATION = """
@@ -292,6 +293,7 @@ class MailboxPoller:
         self.notify_enabled = notify_enabled
         self.notify_chat_id, self.default_owner_id = notify_chat_id, default_owner_id
         self.website_base_url = website_base_url
+        self.training_camp = TrainingCamp(runtime, tables=table_ids)
         self.prefix = mailbox_scope(runtime.app_id, connection_id)
         self.target_generation = intake_target_generation(base_scope, table_ids)
         # 网页控制队列沿用邮箱 scope，游标和通知按目标表隔离以支持原表删除后的重新入库。
@@ -596,6 +598,11 @@ class MailboxPoller:
         if any(message.status in {"failed", "pending"} and uid <= safe_uid
                for uid, message in statuses.items()):
             raise MailboxError("邮箱入库安全游标越过待处理来信，本轮未推进且未通知成功")
+        # 推进邮箱游标前补齐候选人管理，重试按原简历 ID 复用记录并保留 HR 集训营设置。
+        if self.training_camp.table:
+            for source_id in dict.fromkeys(source for message in statuses.values() for source in message.source_record_ids):
+                self.ensure_lease()
+                self.training_camp.sync_source(source_id)
         self._queue_resume_notifications(statuses.values())
         self._catchup_resume_notifications(state_key)
         for uid, message in sorted(statuses.items()):

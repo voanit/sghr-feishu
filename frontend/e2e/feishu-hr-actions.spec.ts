@@ -81,3 +81,68 @@ for (const status of [409, 422]) {
     expect(requests[1]).toEqual(requests[0]);
   });
 }
+
+test("training camp saves participation to the mapped candidate and keeps follow-up open", async ({ page }) => {
+  const requests: Record<string, unknown>[] = [];
+  let camp = { available: true, candidate_id: "rec_roster", attendance: "待确认", starts_at: null as number | null,
+    decline_reason: "", options: ["待确认", "参加", "不参加"], record_url: "https://team.feishu.cn/base/recruitment?record=rec_roster" };
+  await page.route("http://localhost/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith("/hr-context")) {
+      await route.fulfill({ json: { ...contextData, training_camp: camp } });
+    } else if (pathname.endsWith("/training-camp")) {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      camp = { ...camp, attendance: body.attendance, starts_at: body.starts_at, decline_reason: body.decline_reason };
+      await route.fulfill({ json: camp });
+    } else if (pathname === "/actions.js") {
+      await route.fulfill({ contentType: "application/javascript", body: script });
+    } else {
+      await route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script src="/actions.js"></script>' });
+    }
+  });
+  await page.goto("http://localhost/");
+  const attendance = page.getByRole("combobox", { name: "是否参加集训营", exact: true });
+  await expect(attendance).toHaveValue("待确认");
+  await expect(page.getByRole("button", { name: "保存集训营设置", exact: true })).toBeDisabled();
+  await attendance.selectOption("参加");
+  await page.getByLabel("参加时间（选填）", { exact: true }).fill("2026-12-22");
+  await page.getByRole("button", { name: "保存集训营设置", exact: true }).click();
+  await expect(page.getByText("集训营设置已保存到飞书候选人管理，名单视图已同步更新。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "候选人跟进", exact: true })).toBeVisible();
+  expect(requests[0]).toEqual({ candidate_id: "rec_roster", attendance: "参加", expected_attendance: "待确认",
+    starts_at: new Date("2026-12-22T00:00:00+08:00").getTime(), expected_starts_at: null,
+    decline_reason: "", expected_decline_reason: "" });
+  await expect(page.getByRole("link", { name: "飞书候选人记录", exact: true })).toHaveAttribute("href", camp.record_url);
+
+  await attendance.selectOption("不参加");
+  await page.getByLabel("不参加原因（选填）", { exact: true }).fill("时间冲突");
+  await page.getByRole("button", { name: "保存集训营设置", exact: true }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  expect(requests[1]).toMatchObject({ candidate_id: "rec_roster", attendance: "不参加", expected_attendance: "参加",
+    starts_at: null, decline_reason: "时间冲突" });
+  await expect(page.getByRole("button", { name: "保存集训营设置", exact: true })).toBeDisabled();
+});
+
+test("training camp conflict retains the form and reports the concurrent change", async ({ page }) => {
+  await page.route("http://localhost/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith("/hr-context")) {
+      await route.fulfill({ json: { ...contextData, training_camp: { available: true, candidate_id: "rec_roster",
+        attendance: "待确认", starts_at: null, decline_reason: "", options: ["待确认", "参加", "不参加"],
+        record_url: "https://team.feishu.cn/base/recruitment?record=rec_roster" } } });
+    } else if (pathname.endsWith("/training-camp")) {
+      await route.fulfill({ status: 409, json: { detail: "集训营设置已被修改，请刷新后核对" } });
+    } else if (pathname === "/actions.js") {
+      await route.fulfill({ contentType: "application/javascript", body: script });
+    } else {
+      await route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script src="/actions.js"></script>' });
+    }
+  });
+  await page.goto("http://localhost/");
+  await page.getByRole("combobox", { name: "是否参加集训营", exact: true }).selectOption("参加");
+  await page.getByRole("button", { name: "保存集训营设置", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("集训营设置已被修改，请刷新后核对");
+  await expect(page.getByRole("combobox", { name: "是否参加集训营", exact: true })).toHaveValue("参加");
+  await expect(page.getByRole("heading", { name: "候选人跟进", exact: true })).toBeVisible();
+});

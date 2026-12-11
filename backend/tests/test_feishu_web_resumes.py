@@ -14,6 +14,7 @@ from app.integrations.feishu import FeishuError
 from app.services.feishu_login import FeishuLogin
 from app.services.feishu_recruitment import RecruitmentError, mailbox_scope
 from app.services.feishu_skill_api import create_skill_app
+from app.services.feishu_training_camp import TrainingCamp
 from app.services.feishu_web_resumes import create_web_resume_router
 
 
@@ -552,6 +553,89 @@ def test_hr_context_and_application_stage_authorize_current_participants():
         assert viewer.post("/applications/rec_app/notifications/preview", json={
             "kind": "onboarding", "expected_stage": "待联系", "start_at": 1796198400000,
         }).status_code == 403
+
+
+def test_training_camp_updates_exact_resume_and_checks_current_values_permissions_and_retries():
+    base = hr_base()
+    base.relations["当前简历"] = "简历版本"
+    base.tables["应聘记录"]["rec_app"]["当前简历"] = ["rec_resume"]
+    base.tables["候选人管理"] = {
+        "rec_roster": {"原简历记录ID": "rec_resume", "原应聘记录ID": "rec_app",
+                       "是否参加集训营": "待确认"},
+        # 同名候选人的集训营历史通过记录 ID 区分，不能按姓名匹配。
+        "rec_other_roster": {"姓名": "测试候选人", "原集训营记录ID": "rec_source_camp",
+                             "是否参加集训营": "不参加"},
+    }
+    client, _ = site(base)
+    runtime = client.app.state.runtime
+    schema = runtime._schema
+    runtime._schema = lambda table, required: ({"是否参加集训营": {"property": {"options": [
+        {"name": name} for name in ["待确认", "参加", "不参加"]
+    ]}}} if table == "候选人管理" else schema(table, required))
+    url = "/applications/rec_app/training-camp"
+    context = client.get("/applications/rec_app/hr-context").json()["training_camp"]
+    assert context["candidate_id"] == "rec_roster"
+    assert context["attendance"] == "待确认"
+    body = {"candidate_id": "rec_roster", "attendance": "参加", "expected_attendance": "待确认",
+            "starts_at": 1797868800000}
+    assert client.patch(url, json={**body, "candidate_id": "rec_other_roster"}).status_code == 409
+    assert client.patch(url, json={**body, "expected_attendance": "不参加"}).status_code == 409
+    assert client.patch(url, json={**body, "attendance": "错误"}).status_code == 422
+    response = client.patch(url, json=body)
+    assert response.status_code == 200
+    assert response.json()["attendance"] == "参加"
+    assert response.json()["starts_at"] == 1797868800000
+    assert base.tables["应聘记录"]["rec_app"]["阶段"] == "待联系"
+    assert base.tables["候选人管理"]["rec_other_roster"]["是否参加集训营"] == "不参加"
+    assert client.patch(url, json=body).status_code == 200
+    assert base.writes == [("候选人管理", "rec_roster")]
+
+    assert client.patch("/applications/rec_app/stage", json={"stage": "已联系", "expected_stage": "待联系"}).status_code == 200
+    assert base.tables["候选人管理"]["rec_roster"]["招聘状态"] == "已沟通"
+    # 同一简历对应新的岗位应聘时，沿用这一份候选人集训营设置。
+    base.tables["应聘记录"]["rec_second_app"] = deepcopy(base.tables["应聘记录"]["rec_app"])
+    second = client.get("/applications/rec_second_app/hr-context").json()["training_camp"]
+    assert second["candidate_id"] == "rec_roster"
+    assert second["attendance"] == "参加"
+
+    decline = {**body, "attendance": "不参加", "expected_attendance": "参加",
+               "starts_at": None, "expected_starts_at": 1797868800000, "decline_reason": "时间冲突"}
+    base.update_error = FeishuError("response lost", outcome_unknown=True)
+    base.persist_failed_update = True
+    response = client.patch(url, json=decline)
+    assert response.status_code == 200
+    assert response.json()["attendance"] == "不参加"
+    assert response.json()["starts_at"] is None
+    assert response.json()["decline_reason"] == "时间冲突"
+    assert not any("training-camp:pending" in key for key in client.app.state.pending)
+
+    base.tables["应聘记录"]["rec_app"].update({"可访问人员": [], "招聘负责人": []})
+    assert client.patch(url, json=decline).status_code == 403
+    assert base.writes[-1] == ("候选人管理", "rec_roster")
+
+
+def test_candidate_roster_sync_reuses_feishu_attachment_and_preserves_existing_camp_settings():
+    base = hr_base()
+    base.tables["候选人管理"] = {}
+    base.tables["投递来源"]["rec_source"].update({"渠道": "BOSS", "接收时间": 1797868800000})
+    client, _ = site(base)
+    runtime = client.app.state.runtime
+    camp = TrainingCamp(runtime, tables={name: name for name in base.tables})
+    created = camp.sync_source("rec_source")
+    fields = base.tables["候选人管理"][created["record_id"]]
+    assert fields["原简历记录ID"] == "rec_resume"
+    assert fields["原应聘记录ID"] == "rec_app"
+    assert fields["姓名"] == "测试候选人"
+    assert fields["简历附件"] == [{"file_token": "asset1"}]
+    assert fields["来源人"] == [{"id": "ou_mine"}]
+    assert fields["招聘状态"] == "待联系"
+    fields.update({"是否参加集训营": "参加", "参加时间": 1797868800000})
+    second = camp.sync_source("rec_other_source")
+    assert second["record_id"] == created["record_id"]
+    assert fields["是否参加集训营"] == "参加"
+    assert fields["参加时间"] == 1797868800000
+    assert len(base.creates) == 1
+    assert base.downloads == []
 
 
 def test_hr_context_parallel_reads_start_after_application_authorization():

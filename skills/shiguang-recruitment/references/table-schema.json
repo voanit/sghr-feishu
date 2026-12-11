@@ -2,6 +2,21 @@
   "schema_version": 2,
   "daily_views": [
     {
+      "name": "全部候选人",
+      "table_name": "候选人管理",
+      "view_id": "vewxrUU9Ep"
+    },
+    {
+      "name": "集训营名单",
+      "table_name": "候选人管理",
+      "view_id": "vewVrqNSvQ"
+    },
+    {
+      "name": "参加集训营",
+      "table_name": "候选人管理",
+      "view_id": "vewJL2Z37H"
+    },
+    {
       "name": "简历收件箱",
       "table_name": "投递来源",
       "view_id": "vewppZ2L9B"

@@ -43,6 +43,25 @@ type HRContext = {
   interview_method_options: string[];
   pending_interview_schedule: ScheduleRequest | null;
   notification_channels: { channel: "feishu_group" | "email"; available: boolean; reason?: string }[];
+  training_camp?: TrainingCamp;
+};
+type TrainingCamp = { available: false; reason: string } | {
+  available: true;
+  candidate_id: string;
+  attendance: string;
+  starts_at: number | null;
+  decline_reason: string;
+  options: string[];
+  record_url: string;
+};
+type CampDraft = {
+  candidateId: string;
+  expectedAttendance: string;
+  expectedStartsAt: number | null;
+  expectedDeclineReason: string;
+  attendance: string;
+  startsAt: string;
+  declineReason: string;
 };
 type StatusAction = { stage: string } | { interview: Interview; confirmation: string };
 type StatusResult = { stage: string; phase: string } | { confirmation: string };
@@ -97,6 +116,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const [previewState, setPreviewState] = useState<PreviewState | null>(null);
   const [emailPending, setEmailPending] = useState(false);
   const [emailPreviewOpen, setEmailPreviewOpen] = useState(false);
+  const [campDraft, setCampDraft] = useState<CampDraft | null>(null);
   const freshRead = useRef(false);
   const context = useQuery({
     queryKey: ["feishu-recruitment", "hr-context", target.applicationId],
@@ -150,6 +170,42 @@ export function FeishuHRActions({ target, onClose, onResult }: {
   const scheduleComplete = Number.isFinite(interviewStartMillis) && Number.isFinite(interviewEndMillis)
     && interviewEndMillis > interviewStartMillis && roundName.trim() !== "" && selectedMethod !== ""
     && interviewLocation.trim() !== "" && interviewerIds.length > 0;
+  const camp = data?.training_camp?.available ? data.training_camp : undefined;
+  const campValues = campDraft ?? {
+    candidateId: camp?.candidate_id ?? "",
+    expectedAttendance: camp?.attendance ?? "待确认",
+    expectedStartsAt: camp?.starts_at ?? null,
+    expectedDeclineReason: camp?.decline_reason ?? "",
+    attendance: camp?.attendance ?? "待确认",
+    startsAt: camp?.starts_at ? new Date(camp.starts_at + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) : "",
+    declineReason: camp?.decline_reason ?? "",
+  };
+  const campStartsAt = campValues.attendance === "参加" && campValues.startsAt
+    ? new Date(`${campValues.startsAt}T00:00:00+08:00`).getTime() : null;
+  const campDeclineReason = campValues.attendance === "不参加" ? campValues.declineReason.trim() : "";
+  const campChanged = camp && (campValues.attendance !== camp.attendance || campStartsAt !== camp.starts_at
+    || campDeclineReason !== camp.decline_reason);
+  const campStale = camp && (campValues.candidateId !== camp.candidate_id
+    || campValues.expectedAttendance !== camp.attendance || campValues.expectedStartsAt !== camp.starts_at
+    || campValues.expectedDeclineReason !== camp.decline_reason);
+  const saveCamp = useMutation({
+    mutationFn: () => {
+      if (!camp) throw new Error("请先读取候选人的集训营设置。");
+      // 记录标识与原值来自后端精确映射，保存时可发现飞书内同时进行的修改。
+      return fetchJSON<TrainingCamp>(`${API}/applications/${encodeURIComponent(target.applicationId)}/training-camp`, {
+        method: "PATCH", body: JSON.stringify({ candidate_id: campValues.candidateId,
+          attendance: campValues.attendance, expected_attendance: campValues.expectedAttendance,
+          starts_at: campStartsAt, expected_starts_at: campValues.expectedStartsAt,
+          decline_reason: campDeclineReason, expected_decline_reason: campValues.expectedDeclineReason }),
+      });
+    },
+    onSuccess: async (result) => {
+      client.setQueryData<HRContext>(["feishu-recruitment", "hr-context", target.applicationId],
+        (previous) => previous ? { ...previous, training_camp: result } : previous);
+      setCampDraft(null);
+      setLocalNotice("集训营设置已保存到飞书候选人管理，名单视图已同步更新。");
+    },
+  });
   const status = useMutation<StatusResult, Error, StatusAction>({
     mutationFn: (action: StatusAction) => {
       if (expectedStage === undefined) throw new Error("应聘阶段尚未读取，请稍后重试。");
@@ -238,7 +294,7 @@ export function FeishuHRActions({ target, onClose, onResult }: {
       void client.invalidateQueries({ queryKey: ["feishu-recruitment", "hr-context", target.applicationId] });
     },
   });
-  const pending = status.isPending || schedule.isPending || preview.isPending || send.isPending || emailPending;
+  const pending = status.isPending || schedule.isPending || preview.isPending || send.isPending || emailPending || saveCamp.isPending;
   const actionsBlocked = pending || scheduleRequest !== null || emailPreviewOpen;
 
   function saveSchedule() {
@@ -333,6 +389,34 @@ export function FeishuHRActions({ target, onClose, onResult }: {
                 onClick={() => status.mutate({ stage: selectedStage })}>保存阶段</Button>
             </div>
           </section>
+          {data.training_camp && <section className="space-y-3" aria-label="集训营设置">
+            <div className="flex items-center justify-between gap-3">
+              <h4 className="text-sm font-semibold">集训营</h4>
+              {camp && <a className="text-sm underline underline-offset-2" href={camp.record_url}
+                target="_blank" rel="noopener noreferrer">飞书候选人记录</a>}
+            </div>
+            {camp ? <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1.5 text-sm">是否参加集训营
+                  <select className={SELECT_STYLE} value={campValues.attendance} disabled={!writable || actionsBlocked}
+                    onChange={(event) => { setCampDraft({ ...campValues, attendance: event.target.value }); saveCamp.reset(); }}>
+                    {camp.options.map((option) => <option key={option} value={option}>{option}</option>)}
+                  </select>
+                </label>
+                {campValues.attendance === "参加" && <Input label="参加时间（选填）" type="date" name="hr-camp-start"
+                  value={campValues.startsAt} disabled={!writable || actionsBlocked}
+                  onChange={(event) => { setCampDraft({ ...campValues, startsAt: event.target.value }); saveCamp.reset(); }} />}
+                {campValues.attendance === "不参加" && <Input label="不参加原因（选填）" name="hr-camp-decline-reason"
+                  value={campValues.declineReason} maxLength={1000} disabled={!writable || actionsBlocked}
+                  onChange={(event) => { setCampDraft({ ...campValues, declineReason: event.target.value }); saveCamp.reset(); }} />}
+              </div>
+              {campStale && <p role="alert" className={ERROR_STYLE}>候选人或集训营设置已变化，请关闭后重新打开跟进。</p>}
+              <Button type="button" variant="secondary" disabled={!writable || actionsBlocked || !campChanged || campStale}
+                onClick={() => saveCamp.mutate()}>{saveCamp.isPending ? "正在保存…" : "保存集训营设置"}</Button>
+              {saveCamp.isError && <p role="alert" className={ERROR_STYLE}>{saveCamp.error instanceof ApiError
+                ? saveCamp.error.message : "未能确认保存结果，请在飞书核对后重新打开跟进。"}</p>}
+            </> : <p className={`text-sm ${SECONDARY}`}>{data.training_camp.available ? "" : data.training_camp.reason}</p>}
+          </section>}
           <section className="space-y-3" aria-label="面试参加确认">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-semibold">面试安排与参加确认</h4>
